@@ -350,6 +350,7 @@ struct BracketPlaceholderUITextView: UIViewRepresentable {
     var isExpanded: Bool = false
     var isActiveHost: Bool = true
     var isHoldToDictateIntercepting: Bool = false
+    var isHiddenInComposer: Bool = false
     var maxCollapsedLines: Int = 5
     var fontSize: CGFloat = 16
     var textContainerInset: UIEdgeInsets = UIEdgeInsets(top: 11, left: 14, bottom: 11, right: 14)
@@ -388,6 +389,7 @@ struct BracketPlaceholderUITextView: UIViewRepresentable {
         textView.showsHorizontalScrollIndicator = false
         textView.isDirectionalLockEnabled = false
         textView.clipsToBounds = true
+        textView.isHidden = isHiddenInComposer
         textView.visualLineThresholdForCallback = visualLineThreshold
         textView.onVisualLineThresholdChanged = onVisualLineThresholdChanged
         textView.onPasteImages = onPasteImages
@@ -438,6 +440,14 @@ struct BracketPlaceholderUITextView: UIViewRepresentable {
             uiView.isUserInteractionEnabled = !isHoldToDictateIntercepting
         }
         uiView.isExpandedMode = isExpanded
+        if uiView.isHidden != isHiddenInComposer {
+            UIView.performWithoutAnimation {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                uiView.isHidden = isHiddenInComposer
+                CATransaction.commit()
+            }
+        }
         uiView.visualLineThresholdForCallback = visualLineThreshold
         uiView.onVisualLineThresholdChanged = onVisualLineThresholdChanged
         uiView.onPasteImages = onPasteImages

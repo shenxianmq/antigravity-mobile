@@ -2804,95 +2804,6 @@ func TestLiveSummaryTitleTranslations_LocaleIsolationAndCachePartition(t *testin
 	}
 }
 
-func TestTranslationLeakedPromptAndDirectMT(t *testing.T) {
-	// 1. Prompt leak & placeholder corruption MUST be rejected across all validators
-	src := "Checking gateway cache eviction behavior."
-	badOutputs := []string{
-		"将 JSON 数组中的每个技术推理段落或工具摘要翻译成自然,准确,简洁的简体中文 (zh-Hans)。规则:1. 保留代码标识符,文件名,@mentions,状态标签(例如[done],[stall]),CLI标志,API名称,模型名称(例如Carbon,Turbo,Gemini,Claude),以及原始形式的路径。2. 保留任何占位符,如[[MG],[[[MG]],[[[MG]],[[[MG]]",
-		"将以下技术文本翻译成自然、准确、简洁的简体中文(zh-Hans ) 。保留代码标识符、文件名。",
-		"将以下部分翻译成中文,无需额外解释。检查网关缓存驱逐行为。",
-		"让我们先检查 @ @ XBT0@@ 中的网关缓存驱逐逻辑。",
-		"检查[[[MGY_0]]文件并继续执行。",
-	}
-	for _, bad := range badOutputs {
-		if isTranslationAcceptable(src, bad, "zh-Hans") {
-			t.Errorf("expected isTranslationAcceptable to reject leaked/corrupted output: %q", bad)
-		}
-		if isStepDetailTranslationAcceptable(src, bad, "zh-Hans") {
-			t.Errorf("expected isStepDetailTranslationAcceptable to reject leaked/corrupted output: %q", bad)
-		}
-	}
-
-	// Valid translation with intact [[MGY_0]] placeholder MUST still pass
-	origPH := "Check the [[MGY_0]] file and run [[MGY_1]]."
-	if !isStepDetailTranslationAcceptable(origPH, "检查 [[MGY_0]] 文件并运行 [[MGY_1]]。", "zh-Hans") {
-		t.Fatal("expected intact [[MGY_*]] translation to pass")
-	}
-
-	// 2. hy-mt2-dev MUST send bare source text (no JSON/Rules prompt wrapper)
-	var receivedPrompts []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Model    string `json:"model"`
-			Messages []struct {
-				Role    string `json:"role"`
-				Content string `json:"content"`
-			} `json:"messages"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		if len(req.Messages) > 0 {
-			receivedPrompts = append(receivedPrompts, req.Messages[0].Content)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"正在检查网关缓存驱逐行为。"}}]}`))
-	}))
-	defer srv.Close()
-
-	t.Setenv("HOME", t.TempDir())
-
-	p := &Proxy{}
-	on := true
-	mode := AIAssistEngineOpenAI
-	baseURL := srv.URL + "/v1"
-	model := "hy-mt2-dev"
-	key := "sk-test-hymt-123456"
-	if _, err := p.aiAssistPrefs.Update(AIAssistPrefsPatch{
-		StepDetailTranslateEnabled: &on,
-		EngineMode:                 &mode,
-		CustomBaseURL:              &baseURL,
-		CustomModel:                &model,
-		CustomAPIKey:               &key,
-	}); err != nil {
-		t.Fatalf("update prefs: %v", err)
-	}
-	if !p.prefersDirectMTTranslation("zh-Hans") {
-		t.Fatal("expected prefersDirectMTTranslation to be true for hy-mt2-dev -> zh-Hans")
-	}
-	if p.prefersDirectMTTranslation("ja") {
-		t.Fatal("expected prefersDirectMTTranslation to be false for non-zh/en targetLang")
-	}
-
-	body := `{"targetLang":"zh-Hans","items":[{"id":"t1","kind":"thought","text":"Checking gateway cache eviction behavior."}]}`
-	rec := httptest.NewRecorder()
-	p.HandleAIAssistTranslate(rec, httptest.NewRequest(http.MethodPost, "/gateway/ai-assist/translate", strings.NewReader(body)))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if len(receivedPrompts) != 1 || receivedPrompts[0] != "Checking gateway cache eviction behavior." {
-		t.Fatalf("expected bare source text sent to hy-mt2-dev, got %#v", receivedPrompts)
-	}
-	var resp AIAssistTranslateResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	if got := resp.Translations["t1"]; got != "正在检查网关缓存驱逐行为。" {
-		t.Fatalf("unexpected translation: %q", got)
-	}
-}
-
 func TestSummariesDeltaLocaleFilterEnglishHostAutoTranslate(t *testing.T) {
 	prevNative := i18n.GetNativeLocale()
 	t.Cleanup(func() { i18n.SetNativeLocale(prevNative) })
@@ -3688,11 +3599,11 @@ func TestTitleTranslator_BackgroundReactiveStreamWithoutClients(t *testing.T) {
 
 	// Step 3: PC generates English title for conv-pc-new alongside ineligible entries (old, subagent, disk-renamed, offline remote mirror).
 	p.applyReactiveSummaryUpdates(41234, "tok", map[string]json.RawMessage{
-		"conv-pc-new": json.RawMessage(fmt.Sprintf(`{"status":"CASCADE_RUN_STATUS_RUNNING","summary":"Refactor Gateway Retry Loop","createdTime":%q,"lastModifiedTime":%q}`, futureStr, futureStr)),
-		"conv-pc-old": json.RawMessage(fmt.Sprintf(`{"status":"CASCADE_RUN_STATUS_IDLE","summary":"Historical Session Before Enable","createdTime":%q,"lastModifiedTime":%q}`, beforeStr, futureStr)),
-		"conv-pc-subagent": json.RawMessage(fmt.Sprintf(`{"status":"CASCADE_RUN_STATUS_RUNNING","summary":"Research Subagent Task","trajectoryMetadata":{"parentConversationId":"conv-pc-new"},"createdTime":%q,"lastModifiedTime":%q}`, futureStr, futureStr)),
+		"conv-pc-new":          json.RawMessage(fmt.Sprintf(`{"status":"CASCADE_RUN_STATUS_RUNNING","summary":"Refactor Gateway Retry Loop","createdTime":%q,"lastModifiedTime":%q}`, futureStr, futureStr)),
+		"conv-pc-old":          json.RawMessage(fmt.Sprintf(`{"status":"CASCADE_RUN_STATUS_IDLE","summary":"Historical Session Before Enable","createdTime":%q,"lastModifiedTime":%q}`, beforeStr, futureStr)),
+		"conv-pc-subagent":     json.RawMessage(fmt.Sprintf(`{"status":"CASCADE_RUN_STATUS_RUNNING","summary":"Research Subagent Task","trajectoryMetadata":{"parentConversationId":"conv-pc-new"},"createdTime":%q,"lastModifiedTime":%q}`, futureStr, futureStr)),
 		"conv-pc-disk-renamed": json.RawMessage(fmt.Sprintf(`{"status":"CASCADE_RUN_STATUS_IDLE","summary":"Auto Generated English Summary","createdTime":%q,"lastModifiedTime":%q}`, futureStr, futureStr)),
-		"conv-rc-mirror": json.RawMessage(fmt.Sprintf(`{"status":"CASCADE_RUN_STATUS_IDLE","summary":"Cached Peer Mirror Session","offlineRemoteControlCache":true,"createdTime":%q,"lastModifiedTime":%q}`, futureStr, futureStr)),
+		"conv-rc-mirror":       json.RawMessage(fmt.Sprintf(`{"status":"CASCADE_RUN_STATUS_IDLE","summary":"Cached Peer Mirror Session","offlineRemoteControlCache":true,"createdTime":%q,"lastModifiedTime":%q}`, futureStr, futureStr)),
 	}, false)
 
 	select {
@@ -3893,6 +3804,535 @@ func TestTitleTranslator_BackgroundWatcherSnapshotFallback(t *testing.T) {
 	}
 }
 
+func TestIsDesktopDiskTitleUserEdit(t *testing.T) {
+	longSummary := "Investigating Very Long Conversation Summary Title That Exceeds Thirty Six Runes For Mobile Sidebar"
+	cases := []struct {
+		name            string
+		diskTitle       string
+		upstreamSummary string
+		want            bool
+	}{
+		{
+			name:            "auto-persisted title matches upstream summary",
+			diskTitle:       "Check Issue 184",
+			upstreamSummary: "Check Issue 184",
+			want:            false,
+		},
+		{
+			name:            "disk title matches sanitized upstream summary",
+			diskTitle:       SanitizeTitle(longSummary),
+			upstreamSummary: longSummary,
+			want:            false,
+		},
+		{
+			name:            "disk title is auto-truncated prefix of upstream summary",
+			diskTitle:       "Investigating Very Long Conversation...",
+			upstreamSummary: longSummary,
+			want:            false,
+		},
+		{
+			name:            "disk pbtxt arrives before upstream summary",
+			diskTitle:       "Check Issue 184",
+			upstreamSummary: "",
+			want:            false,
+		},
+		{
+			name:            "placeholder disk title is ignored",
+			diskTitle:       "Untitled",
+			upstreamSummary: "Check Issue 184",
+			want:            false,
+		},
+		{
+			name:            "placeholder upstream summary does not trigger user edit",
+			diskTitle:       "Check Issue 184",
+			upstreamSummary: "New Chat",
+			want:            false,
+		},
+		{
+			name:            "slash command raw prompt upstream summary does not trigger user edit",
+			diskTitle:       "Proxy Routing Availability Check",
+			upstreamSummary: "/swarm investigate proxy routing",
+			want:            false,
+		},
+		{
+			name:            "filesystem path raw prompt upstream summary does not trigger user edit",
+			diskTitle:       "Fix Config Parser",
+			upstreamSummary: "Please check /Users/dev/project/config.yaml",
+			want:            false,
+		},
+		{
+			name:            "overlong raw prompt upstream summary does not trigger user edit",
+			diskTitle:       "Proxy Routing Availability Check",
+			upstreamSummary: strings.Repeat("排查本地网络代理分流规则为什么可以正常访问目标服务", 5),
+			want:            false,
+		},
+		{
+			name:            "short raw prompt diverges from generated title and falls back to tentative guard",
+			diskTitle:       "Proxy Routing Availability Check",
+			upstreamSummary: "帮我排查一下本地网络代理分流规则为什么可以正常访问目标服务。",
+			want:            true,
+		},
+		{
+			name:            "manual desktop rename diverges from upstream summary",
+			diskTitle:       "My Custom English Title",
+			upstreamSummary: "Auto Generated Summary",
+			want:            true,
+		},
+		{
+			name:            "manual desktop rename to another English title",
+			diskTitle:       "Issue 184 Followup",
+			upstreamSummary: "Check Issue 184",
+			want:            true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isDesktopDiskTitleUserEdit(tc.diskTitle, tc.upstreamSummary); got != tc.want {
+				t.Fatalf("isDesktopDiskTitleUserEdit(%q, %q) = %v, want %v", tc.diskTitle, tc.upstreamSummary, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDiskTitleMatchesUpstreamSummary(t *testing.T) {
+	longSummary := "Investigating Very Long Conversation Summary Title That Exceeds Thirty Six Runes For Mobile Sidebar"
+	cases := []struct {
+		name            string
+		diskTitle       string
+		upstreamSummary string
+		want            bool
+	}{
+		{name: "exact match", diskTitle: "Proxy Routing Availability Check", upstreamSummary: "Proxy Routing Availability Check", want: true},
+		{name: "sanitized match", diskTitle: SanitizeTitle(longSummary), upstreamSummary: longSummary, want: true},
+		{name: "auto-truncated prefix match", diskTitle: "Investigating Very Long Conversation...", upstreamSummary: longSummary, want: true},
+		{name: "empty upstream summary never matches", diskTitle: "My Custom Title", upstreamSummary: "", want: false},
+		{name: "placeholder upstream summary never matches", diskTitle: "My Custom Title", upstreamSummary: "New Chat", want: false},
+		{name: "placeholder disk title never matches", diskTitle: "Untitled", upstreamSummary: "Untitled", want: false},
+		{name: "divergent title does not match", diskTitle: "My Custom Title", upstreamSummary: "Auto Generated Summary", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := diskTitleMatchesUpstreamSummary(tc.diskTitle, tc.upstreamSummary); got != tc.want {
+				t.Fatalf("diskTitleMatchesUpstreamSummary(%q, %q) = %v, want %v", tc.diskTitle, tc.upstreamSummary, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTitleTranslator_DesktopWatcherAutoPersistedPbtxtDoesNotBlockAutoTranslate(t *testing.T) {
+	t.Setenv("MULTIGRAVITY_DATA_DIR", t.TempDir())
+	home := testutil.TempHome(t)
+	ClearNewestAnnotationCache()
+
+	oldDebounce := titleTranslateDebounce
+	titleTranslateDebounce = 140 * time.Millisecond
+	t.Cleanup(func() { titleTranslateDebounce = oldDebounce })
+
+	annDir := filepath.Join(home, ".gemini", "antigravity", "annotations")
+	if err := os.MkdirAll(annDir, 0o700); err != nil {
+		t.Fatalf("mkdir annotations: %v", err)
+	}
+
+	const (
+		autoCID      = "conv-ag242-auto"
+		diskFirstCID = "conv-ag242-disk-first"
+		renamedCID   = "conv-ag242-desktop-renamed"
+	)
+	t.Cleanup(func() {
+		for _, cid := range []string{autoCID, diskFirstCID, renamedCID} {
+			invalidateAnnotationCache(cid)
+			setCachedCascadeTitle(cid, "")
+		}
+	})
+
+	p := NewProxy(inspector.NewInspector(time.Second))
+	t.Cleanup(p.Shutdown)
+
+	enableReq := httptest.NewRequest(http.MethodPost, "/gateway/ai-assist/prefs",
+		strings.NewReader(`{"engineMode":"builtin","titleTranslateEnabled":true,"titleTranslateLang":"zh-Hans","titleTranslateLangName":"Simplified Chinese"}`))
+	enableRec := httptest.NewRecorder()
+	p.HandleAIAssistPrefs(enableRec, enableReq)
+	if enableRec.Code != http.StatusOK {
+		t.Fatalf("enable prefs status = %d: %s", enableRec.Code, enableRec.Body.String())
+	}
+
+	var mu sync.Mutex
+	written := map[string]string{}
+	writeCh := make(chan string, 8)
+	p.titleWriteHook = func(ctx context.Context, cascadeID, title string) error {
+		mu.Lock()
+		written[cascadeID] = title
+		mu.Unlock()
+		writeCh <- cascadeID
+		return nil
+	}
+
+	translateMap := map[string]string{
+		"Check Issue 184":          "检查 Issue 184",
+		"Debug Windows Title Sync": "调试 Windows 标题同步",
+	}
+	p.lsModelResponseHook = func(ctx context.Context, prompt, modelEnum string) (string, error) {
+		if idx := strings.Index(prompt, "Input JSON:\n"); idx >= 0 {
+			var items []struct {
+				ID    string `json:"id"`
+				Title string `json:"title"`
+			}
+			if err := json.Unmarshal([]byte(strings.TrimSpace(prompt[idx+len("Input JSON:\n"):])), &items); err == nil {
+				out := make(map[string]string, len(items))
+				for _, it := range items {
+					if tr, ok := translateMap[it.Title]; ok {
+						out[it.ID] = tr
+					} else {
+						out[it.ID] = "误翻标题"
+					}
+				}
+				b, _ := json.Marshal(out)
+				return string(b), nil
+			}
+		}
+		for src, tr := range translateMap {
+			if strings.Contains(prompt, src) {
+				return tr, nil
+			}
+		}
+		return "误翻标题", nil
+	}
+
+	// Start real Desktop annotations watcher polling much faster than titleTranslateDebounce
+	// so scanPass() is guaranteed to observe every .pbtxt write BEFORE debounce fires.
+	watchCtx, watchCancel := context.WithCancel(context.Background())
+	defer watchCancel()
+	go p.startDesktopFocusWatcherWithInterval(watchCtx, 15*time.Millisecond)
+	time.Sleep(45 * time.Millisecond)
+
+	futureStr := time.Now().Add(5 * time.Second).UTC().Format(time.RFC3339Nano)
+
+	// Scenario B setup: Desktop writes auto-generated .pbtxt slightly BEFORE Jetbox summary arrives.
+	diskFirstPath := filepath.Join(annDir, diskFirstCID+".pbtxt")
+	if err := os.WriteFile(diskFirstPath, []byte("title:\"Debug Windows Title Sync\" last_user_view_time:{seconds:1797838851 nanos:0}\n"), 0o600); err != nil {
+		t.Fatalf("write disk-first pbtxt: %v", err)
+	}
+	time.Sleep(45 * time.Millisecond) // Let watcher scan diskFirstCID while LookupSummaryRaw is empty.
+
+	// Scenario A & C setup: Jetbox delivers summaries for autoCID, diskFirstCID, and renamedCID.
+	p.applyReactiveSummaryUpdates(41234, "tok", map[string]json.RawMessage{
+		autoCID:      json.RawMessage(fmt.Sprintf(`{"status":"CASCADE_RUN_STATUS_RUNNING","summary":"Check Issue 184","annotations":{"title":"Check Issue 184"},"createdTime":%q,"lastModifiedTime":%q}`, futureStr, futureStr)),
+		diskFirstCID: json.RawMessage(fmt.Sprintf(`{"status":"CASCADE_RUN_STATUS_IDLE","summary":"Debug Windows Title Sync","annotations":{"title":"Debug Windows Title Sync"},"createdTime":%q,"lastModifiedTime":%q}`, futureStr, futureStr)),
+		renamedCID:   json.RawMessage(fmt.Sprintf(`{"status":"CASCADE_RUN_STATUS_IDLE","summary":"Auto Generated Summary","createdTime":%q,"lastModifiedTime":%q}`, futureStr, futureStr)),
+	}, false)
+
+	// Inside the 140ms debounce window:
+	// 1. Antigravity 2.42+ auto-persists title:"Check Issue 184" + last_user_view_time to autoCID.pbtxt.
+	autoPath := filepath.Join(annDir, autoCID+".pbtxt")
+	if err := os.WriteFile(autoPath, []byte("title:\"Check Issue 184\" last_user_view_time:{seconds:1797838851 nanos:570000000} marked_as_unread:false\n"), 0o600); err != nil {
+		t.Fatalf("write auto pbtxt: %v", err)
+	}
+	// 2. User genuinely manually renames renamedCID on Desktop to a different English title.
+	renamedPath := filepath.Join(annDir, renamedCID+".pbtxt")
+	if err := os.WriteFile(renamedPath, []byte("title:\"My Custom English Name\" last_user_view_time:{seconds:1797838852 nanos:0}\n"), 0o600); err != nil {
+		t.Fatalf("write renamed pbtxt: %v", err)
+	}
+	// Bump view timestamp on autoCID again inside the debounce window to verify view-only updates never poison handled.
+	time.Sleep(35 * time.Millisecond)
+	if err := os.WriteFile(autoPath, []byte("title:\"Check Issue 184\" last_user_view_time:{seconds:1797838859 nanos:123000000} marked_as_unread:false\n"), 0o600); err != nil {
+		t.Fatalf("update auto pbtxt view time: %v", err)
+	}
+
+	gotIDs := map[string]bool{}
+	deadline := time.After(3 * time.Second)
+	for len(gotIDs) < 2 {
+		select {
+		case cid := <-writeCh:
+			gotIDs[cid] = true
+		case <-deadline:
+			mu.Lock()
+			t.Fatalf("timed out waiting for auto-translations; written=%+v", written)
+			mu.Unlock()
+		}
+	}
+
+	// Give any stray timers a moment to settle and also verify subsequent client list fetch
+	// never overwrites renamedCID.
+	p.MaybeAutoTranslateSummaries(map[string]map[string]interface{}{
+		renamedCID: {
+			"status":           "CASCADE_RUN_STATUS_IDLE",
+			"summary":          "Auto Generated Summary",
+			"createdTime":      futureStr,
+			"lastModifiedTime": futureStr,
+		},
+	})
+	time.Sleep(200 * time.Millisecond)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if written[autoCID] != "检查 Issue 184" {
+		t.Fatalf("expected %s translated to %q, got %+v", autoCID, "检查 Issue 184", written)
+	}
+	if written[diskFirstCID] != "调试 Windows 标题同步" {
+		t.Fatalf("expected %s translated to %q, got %+v", diskFirstCID, "调试 Windows 标题同步", written)
+	}
+	if _, overwritten := written[renamedCID]; overwritten {
+		t.Fatalf("expected manual Desktop rename %s NOT to be overwritten, got %+v", renamedCID, written)
+	}
+}
+
+func TestTitleTranslator_DiskAheadOfJetboxRaceSelfHealsAndProtectsManualRenames(t *testing.T) {
+	t.Setenv("MULTIGRAVITY_DATA_DIR", t.TempDir())
+	home := testutil.TempHome(t)
+	ClearNewestAnnotationCache()
+
+	oldDebounce := titleTranslateDebounce
+	titleTranslateDebounce = 120 * time.Millisecond
+	t.Cleanup(func() { titleTranslateDebounce = oldDebounce })
+
+	annDir := filepath.Join(home, ".gemini", "antigravity", "annotations")
+	if err := os.MkdirAll(annDir, 0o700); err != nil {
+		t.Fatalf("mkdir annotations: %v", err)
+	}
+
+	const (
+		raceShortPromptCID = "conv-issue214-short-prompt"
+		raceTwoStepDiskCID = "conv-issue214-two-step-disk"
+		watcherHealCID     = "conv-issue214-watcher-heal"
+		manualRenameCID    = "conv-issue214-manual-rename"
+		inFlightRenameCID  = "conv-issue214-inflight-rename"
+	)
+	allCIDs := []string{raceShortPromptCID, raceTwoStepDiskCID, watcherHealCID, manualRenameCID, inFlightRenameCID}
+	t.Cleanup(func() {
+		for _, cid := range allCIDs {
+			invalidateAnnotationCache(cid)
+			setCachedCascadeTitle(cid, "")
+		}
+	})
+
+	p := NewProxy(inspector.NewInspector(time.Second))
+	t.Cleanup(p.Shutdown)
+
+	enableReq := httptest.NewRequest(http.MethodPost, "/gateway/ai-assist/prefs",
+		strings.NewReader(`{"engineMode":"builtin","titleTranslateEnabled":true,"titleTranslateLang":"zh-Hans","titleTranslateLangName":"Simplified Chinese"}`))
+	enableRec := httptest.NewRecorder()
+	p.HandleAIAssistPrefs(enableRec, enableReq)
+	if enableRec.Code != http.StatusOK {
+		t.Fatalf("enable prefs status = %d: %s", enableRec.Code, enableRec.Body.String())
+	}
+
+	var mu sync.Mutex
+	written := map[string]string{}
+	writeCh := make(chan string, 16)
+	p.titleWriteHook = func(ctx context.Context, cascadeID, title string) error {
+		mu.Lock()
+		written[cascadeID] = title
+		mu.Unlock()
+		writeCh <- cascadeID
+		return nil
+	}
+
+	inFlightStarted := make(chan struct{}, 1)
+	releaseInFlight := make(chan struct{})
+	var releaseOnce sync.Once
+	t.Cleanup(func() { releaseOnce.Do(func() { close(releaseInFlight) }) })
+
+	translateMap := map[string]string{
+		"Proxy Routing Availability Check": "代理路由可用性检查",
+		"Fix Proxy Timeout":                "修复代理超时",
+		"Build Release Pipeline":           "构建发布流水线",
+		"Slow InFlight Auto Title":         "慢速在途自动标题",
+	}
+	p.lsModelResponseHook = func(ctx context.Context, prompt, modelEnum string) (string, error) {
+		if strings.Contains(prompt, "Slow InFlight Auto Title") {
+			select {
+			case inFlightStarted <- struct{}{}:
+			default:
+			}
+			select {
+			case <-releaseInFlight:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+		if idx := strings.Index(prompt, "Input JSON:\n"); idx >= 0 {
+			var items []struct {
+				ID    string `json:"id"`
+				Title string `json:"title"`
+			}
+			if err := json.Unmarshal([]byte(strings.TrimSpace(prompt[idx+len("Input JSON:\n"):])), &items); err == nil {
+				out := make(map[string]string, len(items))
+				for _, it := range items {
+					if tr, ok := translateMap[it.Title]; ok {
+						out[it.ID] = tr
+					} else {
+						out[it.ID] = "误翻标题"
+					}
+				}
+				b, _ := json.Marshal(out)
+				return string(b), nil
+			}
+		}
+		for src, tr := range translateMap {
+			if strings.Contains(prompt, src) {
+				return tr, nil
+			}
+		}
+		return "误翻标题", nil
+	}
+
+	watchCtx, watchCancel := context.WithCancel(context.Background())
+	defer watchCancel()
+	go p.startDesktopFocusWatcherWithInterval(watchCtx, 15*time.Millisecond)
+	time.Sleep(45 * time.Millisecond)
+
+	futureStr := time.Now().Add(5 * time.Second).UTC().Format(time.RFC3339Nano)
+
+	// Step 1: Initial Jetbox frames cache non-empty raw first-turn prompts (<= 90 runes) for
+	// raceShortPromptCID & raceTwoStepDiskCID, plus an auto-generated title for manualRenameCID.
+	p.applyReactiveSummaryUpdates(41234, "tok", map[string]json.RawMessage{
+		raceShortPromptCID: json.RawMessage(fmt.Sprintf(`{"status":"CASCADE_RUN_STATUS_RUNNING","summary":"帮我排查一下本地网络代理分流规则为什么可以正常访问目标服务。","createdTime":%q,"lastModifiedTime":%q}`, futureStr, futureStr)),
+		raceTwoStepDiskCID: json.RawMessage(fmt.Sprintf(`{"status":"CASCADE_RUN_STATUS_RUNNING","summary":"先排查代理超时问题","createdTime":%q,"lastModifiedTime":%q}`, futureStr, futureStr)),
+		manualRenameCID:    json.RawMessage(fmt.Sprintf(`{"status":"CASCADE_RUN_STATUS_IDLE","summary":"Auto Generated Summary","createdTime":%q,"lastModifiedTime":%q}`, futureStr, futureStr)),
+	}, false)
+
+	// Step 2: Desktop writes .pbtxt BEFORE Jetbox updates summary:
+	// - raceShortPromptCID: single disk write with final English title while summariesHub still holds 30-rune Chinese prompt.
+	// - raceTwoStepDiskCID: two sequential disk writes (draft -> final English title) while summariesHub still holds initial prompt.
+	// - manualRenameCID: genuine Desktop manual rename diverging from upstream summary.
+	shortPath := filepath.Join(annDir, raceShortPromptCID+".pbtxt")
+	if err := os.WriteFile(shortPath, []byte("title:\"Proxy Routing Availability Check\" last_user_view_time:{seconds:1797838900 nanos:0}\n"), 0o600); err != nil {
+		t.Fatalf("write short prompt race pbtxt: %v", err)
+	}
+	twoStepPath := filepath.Join(annDir, raceTwoStepDiskCID+".pbtxt")
+	if err := os.WriteFile(twoStepPath, []byte("title:\"Draft Raw Title\" last_user_view_time:{seconds:1797838900 nanos:0}\n"), 0o600); err != nil {
+		t.Fatalf("write two-step draft pbtxt: %v", err)
+	}
+	manualPath := filepath.Join(annDir, manualRenameCID+".pbtxt")
+	if err := os.WriteFile(manualPath, []byte("title:\"My Custom English Name\" last_user_view_time:{seconds:1797838900 nanos:0}\n"), 0o600); err != nil {
+		t.Fatalf("write manual rename pbtxt: %v", err)
+	}
+	time.Sleep(55 * time.Millisecond)
+
+	// Second .pbtxt write for raceTwoStepDiskCID (still before Jetbox updates summary).
+	if err := os.WriteFile(twoStepPath, []byte("title:\"Fix Proxy Timeout\" last_user_view_time:{seconds:1797838901 nanos:0}\n"), 0o600); err != nil {
+		t.Fatalf("write two-step final pbtxt: %v", err)
+	}
+	time.Sleep(55 * time.Millisecond)
+
+	// Verify watcher recorded tentative disk edits rather than permanently poisoning ts.handled.
+	p.titleTranslator.mu.Lock()
+	if p.titleTranslator.handled[raceShortPromptCID] || p.titleTranslator.handled[raceTwoStepDiskCID] || p.titleTranslator.handled[manualRenameCID] {
+		p.titleTranslator.mu.Unlock()
+		t.Fatalf("expected watcher-detected .pbtxt divergences to remain tentative, not permanently handled: handled=%+v", p.titleTranslator.handled)
+	}
+	if p.titleTranslator.tentativeDiskEdits[raceShortPromptCID] != "Proxy Routing Availability Check" ||
+		p.titleTranslator.tentativeDiskEdits[raceTwoStepDiskCID] != "Fix Proxy Timeout" ||
+		p.titleTranslator.tentativeDiskEdits[manualRenameCID] != "My Custom English Name" {
+		got := map[string]string{}
+		for k, v := range p.titleTranslator.tentativeDiskEdits {
+			got[k] = v
+		}
+		p.titleTranslator.mu.Unlock()
+		t.Fatalf("unexpected tentativeDiskEdits before Jetbox catch-up: %+v", got)
+	}
+	p.titleTranslator.mu.Unlock()
+
+	// Step 3: Verify empty/placeholder Jetbox frames and list-enrichment s["summary"] backfill
+	// NEVER clear manualRenameCID's tentative protection.
+	p.applyReactiveSummaryUpdates(41234, "tok", map[string]json.RawMessage{
+		manualRenameCID: json.RawMessage(fmt.Sprintf(`{"status":"CASCADE_RUN_STATUS_IDLE","summary":"","createdTime":%q,"lastModifiedTime":%q}`, futureStr, futureStr)),
+	}, false)
+	p.applyReactiveSummaryUpdates(41234, "tok", map[string]json.RawMessage{
+		manualRenameCID: json.RawMessage(fmt.Sprintf(`{"status":"CASCADE_RUN_STATUS_IDLE","summary":"New Chat","createdTime":%q,"lastModifiedTime":%q}`, futureStr, futureStr)),
+	}, false)
+	// Simulate proxy_rpc_trajectories.go overwriting s["summary"] with disk title while passing
+	// authentic upstream summary in rawTitlesForTranslate.
+	p.maybeAutoTranslateSummaries(map[string]map[string]interface{}{
+		manualRenameCID: {
+			"status":           "CASCADE_RUN_STATUS_IDLE",
+			"summary":          "My Custom English Name",
+			"annotations":      map[string]interface{}{"title": "My Custom English Name"},
+			"createdTime":      futureStr,
+			"lastModifiedTime": futureStr,
+		},
+	}, map[string]rawSummaryTitles{
+		manualRenameCID: {
+			annTitle:     "My Custom English Name",
+			summaryTitle: "Auto Generated Summary",
+		},
+	})
+
+	// Step 4: Jetbox delivers matching upstream summaries for raceShortPromptCID & raceTwoStepDiskCID.
+	// Both must self-heal immediately and auto-translate.
+	p.applyReactiveSummaryUpdates(41234, "tok", map[string]json.RawMessage{
+		raceShortPromptCID: json.RawMessage(fmt.Sprintf(`{"status":"CASCADE_RUN_STATUS_IDLE","summary":"Proxy Routing Availability Check","annotations":{"title":"Proxy Routing Availability Check"},"createdTime":%q,"lastModifiedTime":%q}`, futureStr, futureStr)),
+		raceTwoStepDiskCID: json.RawMessage(fmt.Sprintf(`{"status":"CASCADE_RUN_STATUS_IDLE","summary":"Fix Proxy Timeout","annotations":{"title":"Fix Proxy Timeout"},"createdTime":%q,"lastModifiedTime":%q}`, futureStr, futureStr)),
+	}, false)
+
+	// Step 5: Verify watcher fallback path (maybeAutoTranslateWatcherSummaries) also self-heals.
+	p.MarkConversationTitleTentativeDiskEdit(watcherHealCID, "Build Release Pipeline")
+	p.maybeAutoTranslateWatcherSummaries(map[string]map[string]interface{}{
+		watcherHealCID: {
+			"status":           "CASCADE_RUN_STATUS_IDLE",
+			"summary":          "Build Release Pipeline",
+			"annotations":      map[string]interface{}{"title": "Build Release Pipeline"},
+			"createdTime":      futureStr,
+			"lastModifiedTime": futureStr,
+		},
+		manualRenameCID: {
+			"status":           "CASCADE_RUN_STATUS_IDLE",
+			"summary":          "Auto Generated Summary",
+			"createdTime":      futureStr,
+			"lastModifiedTime": futureStr,
+		},
+	}, nil, nil)
+
+	gotIDs := map[string]bool{}
+	deadline := time.After(3 * time.Second)
+	for len(gotIDs) < 3 {
+		select {
+		case cid := <-writeCh:
+			gotIDs[cid] = true
+		case <-deadline:
+			mu.Lock()
+			t.Fatalf("timed out waiting for self-healed auto-translations; written=%+v", written)
+			mu.Unlock()
+		}
+	}
+
+	// Step 6: Verify a genuine Desktop manual rename landing while an auto-translation LLM call is
+	// already in-flight aborts applyTranslatedTitle instead of overwriting the user's title.
+	p.applyReactiveSummaryUpdates(41234, "tok", map[string]json.RawMessage{
+		inFlightRenameCID: json.RawMessage(fmt.Sprintf(`{"status":"CASCADE_RUN_STATUS_IDLE","summary":"Slow InFlight Auto Title","createdTime":%q,"lastModifiedTime":%q}`, futureStr, futureStr)),
+	}, false)
+	select {
+	case <-inFlightStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for in-flight LLM call on %s", inFlightRenameCID)
+	}
+	inFlightPath := filepath.Join(annDir, inFlightRenameCID+".pbtxt")
+	if err := os.WriteFile(inFlightPath, []byte("title:\"Renamed While Translating\" last_user_view_time:{seconds:1797838905 nanos:0}\n"), 0o600); err != nil {
+		t.Fatalf("write inflight rename pbtxt: %v", err)
+	}
+	time.Sleep(55 * time.Millisecond)
+	releaseOnce.Do(func() { close(releaseInFlight) })
+	time.Sleep(220 * time.Millisecond)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if written[raceShortPromptCID] != "代理路由可用性检查" {
+		t.Fatalf("expected %s self-healed and translated to %q, got %+v", raceShortPromptCID, "代理路由可用性检查", written)
+	}
+	if written[raceTwoStepDiskCID] != "修复代理超时" {
+		t.Fatalf("expected %s self-healed after two disk writes to %q, got %+v", raceTwoStepDiskCID, "修复代理超时", written)
+	}
+	if written[watcherHealCID] != "构建发布流水线" {
+		t.Fatalf("expected %s self-healed via watcher path to %q, got %+v", watcherHealCID, "构建发布流水线", written)
+	}
+	if _, overwritten := written[manualRenameCID]; overwritten {
+		t.Fatalf("expected manual Desktop rename %s NOT to be overwritten, got %+v", manualRenameCID, written)
+	}
+	if _, overwritten := written[inFlightRenameCID]; overwritten {
+		t.Fatalf("expected in-flight manual Desktop rename %s NOT to be overwritten, got %+v", inFlightRenameCID, written)
+	}
+}
+
 func TestAIAssistSaveAndTest_Readable429AndAuthErrors(t *testing.T) {
 	t.Setenv("MULTIGRAVITY_DATA_DIR", t.TempDir())
 	t.Setenv("MGY_ALLOW_LOCALHOST_AI_ASSIST", "1")
@@ -4007,5 +4447,394 @@ func TestAIAssistSaveAndTest_Readable429AndAuthErrors(t *testing.T) {
 	msgSTT429 := formatAIAssistTestError(fmt.Errorf("STT HTTP 429: too many audio requests"), "", "en")
 	if !strings.Contains(msgSTT429, "Upstream API rate limit or quota exceeded (HTTP 429)") || !strings.Contains(msgSTT429, "too many audio requests") {
 		t.Fatalf("expected readable STT 429 message, got %q", msgSTT429)
+	}
+}
+
+func TestTranslationLeakedPromptAndDirectMT(t *testing.T) {
+	// 1. Prompt leak (both zh and en) & placeholder corruption MUST be rejected across all validators.
+	src := "Checking gateway cache eviction behavior."
+	badOutputs := []string{
+		"将 JSON 数组中的每个技术推理段落或工具摘要翻译成自然,准确,简洁的简体中文 (zh-Hans)。规则:1. 保留代码标识符,文件名,@mentions,状态标签(例如[done],[stall]),CLI标志,API名称,模型名称(例如Carbon,Turbo,Gemini,Claude),以及原始形式的路径。2. 保留任何占位符,如[[MG],[[[MG]],[[[MG]],[[[MG]]",
+		"将以下技术文本翻译成自然、准确、简洁的简体中文(zh-Hans ) 。保留代码标识符、文件名。",
+		"将以下部分翻译成中文,无需额外解释。检查网关缓存驱逐行为。",
+		"Translate each item in the JSON array into natural Japanese. Preserve code identifiers and no extra explanation.",
+		"You are a precise UI translator. Keep placeholder token intact.",
+		"让我们先检查 @ @ XBT0@@ 中的网关缓存驱逐逻辑。",
+		"检查[[[MGY_0]]文件并继续执行。",
+		"检查 [MGY_0]] 文件并继续执行。",
+		"检查 [[MGY 0]] 文件并继续执行。",
+		"检查 [[MG_0]] 文件并继续执行。",
+	}
+	for _, bad := range badOutputs {
+		if isTranslationAcceptable(src, bad, "zh-Hans") {
+			t.Errorf("expected isTranslationAcceptable to reject leaked/corrupted output: %q", bad)
+		}
+		if isStepDetailTranslationAcceptable(src, bad, "zh-Hans") {
+			t.Errorf("expected isStepDetailTranslationAcceptable to reject leaked/corrupted output: %q", bad)
+		}
+	}
+
+	// Corrupted bracket wrapping even when source legitimately contains [[MGY_0]] MUST be rejected.
+	origPH := "Check the [[MGY_0]] file and run [[MGY_1]]."
+	if isStepDetailTranslationAcceptable(origPH, "检查 [[[MGY_0]] 文件并运行 [[MGY_1]]。", "zh-Hans") {
+		t.Fatal("expected extra-bracket corrupted [[[MGY_0]] to be rejected even when source has [[MGY_0]]")
+	}
+	if !isStepDetailTranslationAcceptable(origPH, "检查 [[MGY_0]] 文件并运行 [[MGY_1]]。", "zh-Hans") {
+		t.Fatal("expected intact [[MGY_*]] translation to pass")
+	}
+
+	// Ordinary technical prose about prompts/identifiers/placeholders MUST NOT be false-positived.
+	legitCases := [][2]string{
+		{"Update the prompt so it outputs only the translation without extra explanation.", "更新提示词以只输出译文，无需额外解释。"},
+		{"Ensure the formatter preserves code identifiers and placeholder tokens.", "确保格式化器保留代码标识符和占位符令牌。"},
+	}
+	for _, tc := range legitCases {
+		if !isTranslationAcceptable(tc[0], tc[1], "zh-Hans") {
+			t.Errorf("expected normal technical translation to pass isTranslationAcceptable: %q -> %q", tc[0], tc[1])
+		}
+		if !isStepDetailTranslationAcceptable(tc[0], tc[1], "zh-Hans") {
+			t.Errorf("expected normal technical translation to pass isStepDetailTranslationAcceptable: %q -> %q", tc[0], tc[1])
+		}
+	}
+
+	// 2. hy-mt2-dev MUST send bare source text (no JSON/Rules prompt wrapper).
+	var receivedPrompts []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model    string `json:"model"`
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if len(req.Messages) > 0 {
+			receivedPrompts = append(receivedPrompts, req.Messages[0].Content)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"正在检查网关缓存驱逐行为。"}}]}`))
+	}))
+	defer srv.Close()
+
+	t.Setenv("MULTIGRAVITY_DATA_DIR", t.TempDir())
+	testutil.TempHome(t)
+
+	p := &Proxy{}
+	on := true
+	mode := AIAssistEngineOpenAI
+	baseURL := srv.URL + "/v1"
+	model := "hy-mt2-dev"
+	key := "test-key-placeholder"
+	if _, err := p.aiAssistPrefs.Update(AIAssistPrefsPatch{
+		StepDetailTranslateEnabled: &on,
+		EngineMode:                 &mode,
+		CustomBaseURL:              &baseURL,
+		CustomModel:                &model,
+		CustomAPIKey:               &key,
+	}); err != nil {
+		t.Fatalf("update prefs: %v", err)
+	}
+	if !p.prefersDirectMTTranslation("zh-Hans") {
+		t.Fatal("expected prefersDirectMTTranslation to be true for hy-mt2-dev -> zh-Hans")
+	}
+	if p.prefersDirectMTTranslation("ja") {
+		t.Fatal("expected prefersDirectMTTranslation to be false for non-zh/en targetLang in auto mode")
+	}
+
+	body := `{"targetLang":"zh-Hans","items":[{"id":"t1","kind":"thought","text":"Checking gateway cache eviction behavior."}]}`
+	rec := httptest.NewRecorder()
+	p.HandleAIAssistTranslate(rec, httptest.NewRequest(http.MethodPost, "/gateway/ai-assist/translate", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(receivedPrompts) != 1 || receivedPrompts[0] != "Checking gateway cache eviction behavior." {
+		t.Fatalf("expected bare source text sent to hy-mt2-dev, got %#v", receivedPrompts)
+	}
+	var resp AIAssistTranslateResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if got := resp.Translations["t1"]; got != "正在检查网关缓存驱逐行为。" {
+		t.Fatalf("unexpected translation: %q", got)
+	}
+
+	// 3. Explicit translationProtocol="chat_json" overrides built-in hy-mt2-* heuristic.
+	chatJSON := "chat_json"
+	if _, err := p.aiAssistPrefs.Update(AIAssistPrefsPatch{TranslationProtocol: &chatJSON}); err != nil {
+		t.Fatalf("update protocol to chat_json: %v", err)
+	}
+	if p.prefersDirectMTTranslation("zh-Hans") {
+		t.Fatal("expected explicit chat_json to disable direct_mt even for hy-mt2-dev")
+	}
+
+	// 4. Explicit translationProtocol="direct_mt" works for custom NMT model aliases and any target language.
+	customNMT := "custom-nmt-router"
+	directMT := "direct_mt"
+	if _, err := p.aiAssistPrefs.Update(AIAssistPrefsPatch{
+		TranslateEngineMode:    &mode,
+		TranslateCustomBaseURL: &baseURL,
+		TranslateCustomModel:   &customNMT,
+		TranslateCustomAPIKey:  &key,
+		TranslationProtocol:    &directMT,
+	}); err != nil {
+		t.Fatalf("update dedicated translate engine + direct_mt: %v", err)
+	}
+	if !p.prefersDirectMTTranslation("ja") {
+		t.Fatal("expected explicit direct_mt to enable direct MT for custom alias and any targetLang")
+	}
+}
+
+func TestAIAssist_OpenAITemperatureLockedFallbackAndCache(t *testing.T) {
+	t.Setenv("MULTIGRAVITY_DATA_DIR", t.TempDir())
+	testutil.TempHome(t)
+
+	// 1. Detection matrix for temperature rejection responses (positive & negative).
+	posBodies := []string{
+		`{"error":{"message":"invalid temperature: only 1 is allowed for this model","type":"invalid_request_error"}}`,
+		`{"error":{"message":"Unsupported value: 'temperature' does not support 0.2 with this model. Only the default (1) value is supported.","param":"temperature","code":"unsupported_value"}}`,
+		`{"error":{"message":"Unsupported parameter: 'temperature' is not supported with this model."}}`,
+		`{"error":{"message":"only 1 is allowed for this model","param":"temperature"}}`,
+		`{"detail":[{"type":"extra_forbidden","loc":["body","temperature"],"msg":"Extra inputs are not permitted"}]}`,
+		`{"error":{"message":"temperature must be 1 when thinking is enabled"}}`,
+		`{"error":{"message":"该模型不支持设置 temperature 参数"}}`,
+		`{"error":{"message":"\u8be5\u6a21\u578b\u4e0d\u652f\u6301 temperature \u53c2\u6570"}}`,
+	}
+	for _, raw := range posBodies {
+		if !isOpenAITemperatureRejectionResponse([]byte(raw)) {
+			t.Errorf("expected temperature rejection detected for %s", raw)
+		}
+	}
+	negBodies := []string{
+		`{"error":{"message":"Invalid API key provided"}}`,
+		`{"error":{"message":"Unsupported value: 'minimal' is not supported for reasoning_effort"}}`,
+		`{"error":{"message":"unknown parameter: enable_thinking"}}`,
+		`{"error":{"message":"model 'kimi-k2.5' not found"}}`,
+		`{"error":{"message":"Content policy violation: prompt mentions temperature"}}`,
+	}
+	for _, raw := range negBodies {
+		if isOpenAITemperatureRejectionResponse([]byte(raw)) {
+			t.Errorf("unexpected temperature rejection false positive for %s", raw)
+		}
+	}
+
+	// 2. Non-o1/o3/o4/gpt-5/gpt-6/reasoner model (e.g. kimi-k2.5) rejects temperature=0.2 with HTTP 400,
+	//    retries without temperature and succeeds, caches by mode|host|modelID, and leaves sibling models untouched.
+	var mu sync.Mutex
+	var kimiTempSeen []bool
+	var siblingTempSeen []bool
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		model, _ := body["model"].(string)
+		_, hasTemp := body["temperature"]
+		mu.Lock()
+		if model == "kimi-k2.5" {
+			kimiTempSeen = append(kimiTempSeen, hasTemp)
+		} else {
+			siblingTempSeen = append(siblingTempSeen, hasTemp)
+		}
+		mu.Unlock()
+		if model == "kimi-k2.5" && hasTemp {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"invalid temperature: only 1 is allowed for this model","type":"invalid_request_error"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"OK"}}]}`))
+	}))
+	defer mockSrv.Close()
+
+	kimiKey := thinkingFallbackCacheKey(AIAssistEngineOpenAI, mockSrv.URL, "kimi-k2.5")
+	t.Cleanup(func() {
+		customTemperatureOmitFallback.Delete(kimiKey)
+		customThinkingParamFallback.Delete(kimiKey)
+	})
+
+	// End-to-end save + testConnection flow (same path as user clicking Save & Test).
+	p := NewProxy(inspector.NewInspector(time.Second))
+	saveBody := fmt.Sprintf(`{"engineMode":"openai","customBaseUrl":%q,"customModel":"kimi-k2.5","customApiKey":"sk-kimi-test-1234567890","testConnection":true}`, mockSrv.URL)
+	rec := httptest.NewRecorder()
+	p.HandleAIAssistPrefs(rec, httptest.NewRequest(http.MethodPost, "/gateway/ai-assist/prefs", strings.NewReader(saveBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save+test status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var st AIAssistStatusResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if st.TestOK == nil || !*st.TestOK {
+		t.Fatalf("expected save+test to succeed after stripping temperature, got ok=%v msg=%q", st.TestOK, st.TestMessage)
+	}
+
+	// Second call to same model MUST directly omit temperature in 1 single request.
+	out2, _, err := callCustomAIAssistEndpointWithUsage(context.Background(), mockSrv.Client(), AIAssistEngineOpenAI, "sk-kimi-test-1234567890", mockSrv.URL, "kimi-k2.5", "Reply OK.")
+	if err != nil || out2 != "OK" {
+		t.Fatalf("expected cached second call to succeed, got %q err=%v", out2, err)
+	}
+	// Sibling model on the same host MUST still send temperature.
+	outSibling, _, err := callCustomAIAssistEndpointWithUsage(context.Background(), mockSrv.Client(), AIAssistEngineOpenAI, "sk-kimi-test-1234567890", mockSrv.URL, "kimi-k2-turbo", "Reply OK.")
+	if err != nil || outSibling != "OK" {
+		t.Fatalf("expected sibling model call to succeed, got %q err=%v", outSibling, err)
+	}
+
+	mu.Lock()
+	gotKimi := append([]bool(nil), kimiTempSeen...)
+	gotSibling := append([]bool(nil), siblingTempSeen...)
+	mu.Unlock()
+	if len(gotKimi) != 3 || !gotKimi[0] || gotKimi[1] || gotKimi[2] {
+		t.Fatalf("expected kimi-k2.5 temperature sequence [true false false], got %v", gotKimi)
+	}
+	if len(gotSibling) != 1 || !gotSibling[0] {
+		t.Fatalf("expected sibling model to still send temperature [true], got %v", gotSibling)
+	}
+
+	// 3. Coexistence with thinking-disable parameter on a thinking-suppression host (SiliconFlow):
+	//    3a) temperature rejected while enable_thinking accepted -> only temperature stripped, enable_thinking preserved.
+	const sfBase = "https://api.siliconflow.cn/v1"
+	const sfModelA = "moonshotai/kimi-k2.5-temp-only"
+	sfKeyA := thinkingFallbackCacheKey(AIAssistEngineOpenAI, sfBase, sfModelA)
+	t.Cleanup(func() {
+		customTemperatureOmitFallback.Delete(sfKeyA)
+		customThinkingParamFallback.Delete(sfKeyA)
+	})
+	type seenPair struct {
+		hasTemp     bool
+		hasThinking bool
+	}
+	var seenA []seenPair
+	clientA := &http.Client{Transport: machineTransport(func(req *http.Request) (int, string) {
+		var body map[string]interface{}
+		_ = json.NewDecoder(req.Body).Decode(&body)
+		_, hasTemp := body["temperature"]
+		_, hasThinking := body["enable_thinking"]
+		seenA = append(seenA, seenPair{hasTemp: hasTemp, hasThinking: hasThinking})
+		if hasTemp {
+			return http.StatusBadRequest, `{"error":{"message":"invalid temperature: only 1 is allowed for this model"}}`
+		}
+		return http.StatusOK, `{"choices":[{"message":{"content":"OK-A"}}]}`
+	})}
+	if out, _, err := callCustomAIAssistEndpointWithUsage(context.Background(), clientA, AIAssistEngineOpenAI, "sk-sf-test", sfBase, sfModelA, "hi"); err != nil || out != "OK-A" {
+		t.Fatalf("3a first call failed: out=%q err=%v", out, err)
+	}
+	if out, _, err := callCustomAIAssistEndpointWithUsage(context.Background(), clientA, AIAssistEngineOpenAI, "sk-sf-test", sfBase, sfModelA, "hi"); err != nil || out != "OK-A" {
+		t.Fatalf("3a cached call failed: out=%q err=%v", out, err)
+	}
+	wantA := []seenPair{
+		{hasTemp: true, hasThinking: true},
+		{hasTemp: false, hasThinking: true},
+		{hasTemp: false, hasThinking: true},
+	}
+	if len(seenA) != len(wantA) || seenA[0] != wantA[0] || seenA[1] != wantA[1] || seenA[2] != wantA[2] {
+		t.Fatalf("3a expected %+v, got %+v", wantA, seenA)
+	}
+
+	//    3b) temperature rejected first (400), then enable_thinking rejected (422) -> converges in 3 attempts & caches both.
+	const sfModelB = "moonshotai/kimi-k2.5-temp-then-think"
+	sfKeyB := thinkingFallbackCacheKey(AIAssistEngineOpenAI, sfBase, sfModelB)
+	t.Cleanup(func() {
+		customTemperatureOmitFallback.Delete(sfKeyB)
+		customThinkingParamFallback.Delete(sfKeyB)
+	})
+	var seenB []seenPair
+	clientB := &http.Client{Transport: machineTransport(func(req *http.Request) (int, string) {
+		var body map[string]interface{}
+		_ = json.NewDecoder(req.Body).Decode(&body)
+		_, hasTemp := body["temperature"]
+		_, hasThinking := body["enable_thinking"]
+		seenB = append(seenB, seenPair{hasTemp: hasTemp, hasThinking: hasThinking})
+		if hasTemp {
+			return http.StatusBadRequest, `{"error":{"message":"invalid temperature: only 1 is allowed for this model"}}`
+		}
+		if hasThinking {
+			return http.StatusUnprocessableEntity, `{"error":{"message":"unknown parameter: enable_thinking"}}`
+		}
+		return http.StatusOK, `{"choices":[{"message":{"content":"OK-B"}}]}`
+	})}
+	if out, _, err := callCustomAIAssistEndpointWithUsage(context.Background(), clientB, AIAssistEngineOpenAI, "sk-sf-test", sfBase, sfModelB, "hi"); err != nil || out != "OK-B" {
+		t.Fatalf("3b first call failed: out=%q err=%v", out, err)
+	}
+	if out, _, err := callCustomAIAssistEndpointWithUsage(context.Background(), clientB, AIAssistEngineOpenAI, "sk-sf-test", sfBase, sfModelB, "hi"); err != nil || out != "OK-B" {
+		t.Fatalf("3b cached call failed: out=%q err=%v", out, err)
+	}
+	wantB := []seenPair{
+		{hasTemp: true, hasThinking: true},
+		{hasTemp: false, hasThinking: true},
+		{hasTemp: false, hasThinking: false},
+		{hasTemp: false, hasThinking: false},
+	}
+	if len(seenB) != len(wantB) {
+		t.Fatalf("3b expected %+v, got %+v", wantB, seenB)
+	}
+	for i := range wantB {
+		if seenB[i] != wantB[i] {
+			t.Fatalf("3b step %d expected %+v, got %+v (all=%+v)", i, wantB[i], seenB[i], seenB)
+		}
+	}
+
+	//    3c) enable_thinking rejected first (400), then temperature rejected (422) -> converges in 3 attempts & caches both.
+	const sfModelC = "moonshotai/kimi-k2.5-think-then-temp"
+	sfKeyC := thinkingFallbackCacheKey(AIAssistEngineOpenAI, sfBase, sfModelC)
+	t.Cleanup(func() {
+		customTemperatureOmitFallback.Delete(sfKeyC)
+		customThinkingParamFallback.Delete(sfKeyC)
+	})
+	var seenC []seenPair
+	clientC := &http.Client{Transport: machineTransport(func(req *http.Request) (int, string) {
+		var body map[string]interface{}
+		_ = json.NewDecoder(req.Body).Decode(&body)
+		_, hasTemp := body["temperature"]
+		_, hasThinking := body["enable_thinking"]
+		seenC = append(seenC, seenPair{hasTemp: hasTemp, hasThinking: hasThinking})
+		if hasThinking {
+			return http.StatusBadRequest, `{"error":{"message":"unknown parameter: enable_thinking"}}`
+		}
+		if hasTemp {
+			return http.StatusUnprocessableEntity, `{"detail":[{"type":"extra_forbidden","loc":["body","temperature"],"msg":"Extra inputs are not permitted"}]}`
+		}
+		return http.StatusOK, `{"choices":[{"message":{"content":"OK-C"}}]}`
+	})}
+	if out, _, err := callCustomAIAssistEndpointWithUsage(context.Background(), clientC, AIAssistEngineOpenAI, "sk-sf-test", sfBase, sfModelC, "hi"); err != nil || out != "OK-C" {
+		t.Fatalf("3c first call failed: out=%q err=%v", out, err)
+	}
+	if out, _, err := callCustomAIAssistEndpointWithUsage(context.Background(), clientC, AIAssistEngineOpenAI, "sk-sf-test", sfBase, sfModelC, "hi"); err != nil || out != "OK-C" {
+		t.Fatalf("3c cached call failed: out=%q err=%v", out, err)
+	}
+	wantC := []seenPair{
+		{hasTemp: true, hasThinking: true},
+		{hasTemp: true, hasThinking: false},
+		{hasTemp: false, hasThinking: false},
+		{hasTemp: false, hasThinking: false},
+	}
+	if len(seenC) != len(wantC) {
+		t.Fatalf("3c expected %+v, got %+v", wantC, seenC)
+	}
+	for i := range wantC {
+		if seenC[i] != wantC[i] {
+			t.Fatalf("3c step %d expected %+v, got %+v (all=%+v)", i, wantC[i], seenC[i], seenC)
+		}
+	}
+
+	// 4. Non-temperature HTTP 400 MUST NOT retry or cache temperature omission.
+	const errHost = "https://plain-err.invalid/v1"
+	const errModel = "kimi-k2.5-non-temp-err"
+	errKey := thinkingFallbackCacheKey(AIAssistEngineOpenAI, errHost, errModel)
+	t.Cleanup(func() { customTemperatureOmitFallback.Delete(errKey) })
+	var errHits atomic.Int32
+	clientErr := &http.Client{Transport: machineTransport(func(req *http.Request) (int, string) {
+		errHits.Add(1)
+		return http.StatusBadRequest, `{"error":{"message":"context length exceeded"}}`
+	})}
+	if _, _, err := callCustomAIAssistEndpointWithUsage(context.Background(), clientErr, AIAssistEngineOpenAI, "sk-test", errHost, errModel, "hi"); err == nil {
+		t.Fatal("expected non-temperature 400 to fail")
+	}
+	if errHits.Load() != 1 || shouldOmitOpenAITemperature(errKey) {
+		t.Fatalf("expected 1 attempt and no cached temperature omission, hits=%d cached=%v", errHits.Load(), shouldOmitOpenAITemperature(errKey))
 	}
 }

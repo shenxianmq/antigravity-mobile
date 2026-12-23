@@ -54,6 +54,7 @@ func newMockArchivedUpstreamProxy(t *testing.T, summaries map[string]map[string]
 		},
 	}
 	p := NewProxy(stub)
+	t.Cleanup(p.Shutdown)
 	return p, srv.Close
 }
 
@@ -226,6 +227,7 @@ func TestArchivedConversations_PreservesCloudEmptyDraftsTopLevelAndDiskTitles(t 
 	if err := os.WriteFile(filepath.Join(annDir, localID+".pbtxt"), []byte(`title:"Custom Disk Vault Title" archived:true`+"\n"), 0o600); err != nil {
 		t.Fatalf("write pbtxt: %v", err)
 	}
+	invalidateAnnotationCache(localID)
 
 	oldTS := time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339)
 	summaries := map[string]map[string]interface{}{

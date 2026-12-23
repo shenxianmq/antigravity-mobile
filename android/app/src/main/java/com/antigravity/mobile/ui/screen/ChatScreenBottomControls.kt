@@ -1,6 +1,7 @@
 package com.antigravity.mobile.ui.screen
 
 import com.antigravity.mobile.ui.util.loc
+import com.antigravity.mobile.ui.util.requestFocusSafely
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.runtime.snapshotFlow
@@ -19,7 +20,17 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import com.antigravity.mobile.ui.viewmodel.SendDeliveryOverride
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -58,6 +69,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardHide
 import androidx.compose.material.icons.filled.LinearScale
@@ -122,8 +134,11 @@ import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -273,6 +288,9 @@ internal fun ColumnScope.ChatScreenBottomControls(
                             rawError = inlineErr,
                             onTapTroubleshoot = { showErrorTroubleshootSheet = true },
                             onDismiss = { viewModel.clearError() },
+                            onRetry = if (uiState.failedDocumentDownload != null) {
+                                { viewModel.retryFailedDocumentDownload() }
+                            } else null,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -565,7 +583,10 @@ internal fun ColumnScope.ChatScreenBottomControls(
                                 onSelectSuggestion = { chosen ->
                                     viewModel.dismissPredictedSuggestion(chosen)
                                     viewModel.onInputTextChanged(chosen)
-                                    focusRequester.requestFocus()
+                                    composerState.requestInlineInputFocus(
+                                        showKeyboard = true,
+                                        revealTextEditor = true
+                                    )
                                 },
                                 onSendSuggestion = { chosen ->
                                     dismissKeyboard()
@@ -778,7 +799,7 @@ internal fun ColumnScope.ChatScreenBottomControls(
                                         if (img.bitmap != null) {
                                             Image(
                                                 bitmap = img.bitmap.asImageBitmap(),
-                                                contentDescription = "Attachment preview",
+                                                contentDescription = "附件预览".loc,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier
                                                     .size(52.dp)
@@ -797,7 +818,7 @@ internal fun ColumnScope.ChatScreenBottomControls(
                                                     .data(previewData)
                                                     .crossfade(true)
                                                     .build(),
-                                                contentDescription = "Attachment preview",
+                                                contentDescription = "附件预览".loc,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier
                                                     .size(52.dp)
@@ -860,62 +881,236 @@ internal fun ColumnScope.ChatScreenBottomControls(
                             }
                         }
 
-                        // Active dictation status bar (hold-to-talk / slide-up cancel / tap-to-dictate)
-                        if (isDictating) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(
-                                        colors.accentRed.copy(alpha = if (isDictationCancelling) 0.16f else 0.10f)
-                                    )
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                if (isDictationCancelling) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = null,
-                                        tint = colors.accentRed,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                } else {
-                                    Box(
+                        // Active dictation bar / live transcript preview card (scoped so interim updates don't recompose LazyColumn)
+                        ChatScopedBoundary {
+                            val enableWeChatHoldToTalkBar by voicePrefs.enableWeChatHoldToTalkFlow.collectAsState()
+                            val dictationHoldToTalkAutoSendBar by voicePrefs.dictationHoldToTalkAutoSendFlow.collectAsState()
+                            val wechatVoiceBarActiveBar by voicePrefs.wechatVoiceBarActiveFlow.collectAsState()
+                            val liveCommittedText by dictationManager.liveCommittedText.collectAsState()
+                            val liveInterimText by dictationManager.liveInterimText.collectAsState()
+                            val isWeChatHoldOverlay = enableVoiceMode &&
+                                enableWeChatHoldToTalkBar &&
+                                wechatVoiceBarActiveBar &&
+                                dictationTriggerSource == com.antigravity.mobile.ui.util.DictationTriggerSource.INPUT_BOX
+                            val shouldShowDictationBar = isDictating ||
+                                (isWeChatHoldOverlay && dictationHoldToTalkAutoSendBar && isDictationFinalizing)
+                            val isFinalizingOnly = !isDictating && isDictationFinalizing
+                            val hasLivePreviewText = liveCommittedText.isNotEmpty() || liveInterimText.isNotEmpty()
+                            val shouldShowTranscriptCard = isWeChatHoldOverlay && hasLivePreviewText
+                            val holdPromptText = if (isWeChatHoldOverlay && dictationHoldToTalkAutoSendBar) {
+                                "松手发送 · 上滑取消".loc
+                            } else {
+                                "正在转文字，松手完成 · 上滑取消".loc
+                            }
+
+                            if (shouldShowDictationBar) {
+                                if (shouldShowTranscriptCard) {
+                                    val transcriptScrollState = rememberScrollState()
+                                    LaunchedEffect(liveCommittedText, liveInterimText) {
+                                        transcriptScrollState.scrollTo(transcriptScrollState.maxValue)
+                                    }
+                                    val committedColor = if (isDictationCancelling) {
+                                        colors.textPrimary.copy(alpha = 0.45f)
+                                    } else {
+                                        colors.textPrimary
+                                    }
+                                    val interimColor = if (isDictationCancelling) {
+                                        colors.textPrimary.copy(alpha = 0.40f)
+                                    } else if (liveCommittedText.isEmpty()) {
+                                        colors.textPrimary.copy(alpha = 0.84f)
+                                    } else {
+                                        colors.textPrimary.copy(alpha = 0.66f)
+                                    }
+                                    Column(
                                         modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(colors.accentRed)
-                                    )
-                                }
-                                Text(
-                                    text = when {
-                                        isDictationCancelling -> "松手取消本次语音".loc
-                                        isDictationHoldActive -> "正在转文字，松手完成 · 上滑取消".loc
-                                        else -> "按住流式听写中，松开结束...".loc
-                                    },
-                                    color = if (isDictationCancelling) colors.accentRed else colors.textPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (!isDictationCancelling) {
-                                    Text(
-                                        text = "完成".loc,
-                                        color = colors.accentIndigo,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .clickable {
-                                                haptic.light()
-                                                dictationManager.stop()
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(
+                                                if (isDictationCancelling) colors.accentRed.copy(alpha = 0.11f)
+                                                else colors.surface
+                                            )
+                                            .border(
+                                                width = 0.75.dp,
+                                                color = if (isDictationCancelling) colors.accentRed.copy(alpha = 0.38f)
+                                                else colors.accentIndigo.copy(alpha = 0.24f),
+                                                shape = RoundedCornerShape(14.dp)
+                                            )
+                                            .padding(horizontal = 13.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(max = 112.dp)
+                                                .verticalScroll(transcriptScrollState)
+                                        ) {
+                                            Text(
+                                                text = buildAnnotatedString {
+                                                    if (liveCommittedText.isNotEmpty()) {
+                                                        withStyle(SpanStyle(color = committedColor)) {
+                                                            append(liveCommittedText)
+                                                        }
+                                                    }
+                                                    if (liveInterimText.isNotEmpty()) {
+                                                        withStyle(SpanStyle(color = interimColor)) {
+                                                            append(liveInterimText)
+                                                        }
+                                                    }
+                                                },
+                                                fontSize = 15.sp,
+                                                lineHeight = 21.sp,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = colors.separator.copy(alpha = 0.45f)
+                                        )
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 18.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            when {
+                                                isDictationCancelling -> {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Close,
+                                                        contentDescription = null,
+                                                        tint = colors.accentRed,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                    Text(
+                                                        text = "松手取消本次语音".loc,
+                                                        color = colors.accentRed,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                }
+                                                isFinalizingOnly -> {
+                                                    CircularProgressIndicator(
+                                                        color = colors.accentIndigo,
+                                                        strokeWidth = 1.8.dp,
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                    Text(
+                                                        text = "正在定稿发送…".loc,
+                                                        color = colors.textSecondary,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                }
+                                                else -> {
+                                                    Icon(
+                                                        imageVector = Icons.Default.GraphicEq,
+                                                        contentDescription = null,
+                                                        tint = colors.accentIndigo,
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
+                                                    Text(
+                                                        text = holdPromptText,
+                                                        color = colors.textSecondary,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                }
                                             }
-                                            .padding(horizontal = 4.dp, vertical = 2.dp)
-                                    )
+                                        }
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp)
+                                            .clip(RoundedCornerShape(11.dp))
+                                            .background(
+                                                if (isDictationCancelling) colors.accentRed.copy(alpha = 0.14f)
+                                                else colors.accentIndigo.copy(alpha = 0.09f)
+                                            )
+                                            .border(
+                                                width = 0.75.dp,
+                                                color = if (isDictationCancelling) colors.accentRed.copy(alpha = 0.30f)
+                                                else colors.accentIndigo.copy(alpha = 0.20f),
+                                                shape = RoundedCornerShape(11.dp)
+                                            )
+                                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        when {
+                                            isDictationCancelling -> {
+                                                Icon(
+                                                    imageVector = Icons.Default.Close,
+                                                    contentDescription = null,
+                                                    tint = colors.accentRed,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                            isFinalizingOnly -> {
+                                                CircularProgressIndicator(
+                                                    color = colors.accentIndigo,
+                                                    strokeWidth = 1.8.dp,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                            }
+                                            isDictationHoldActive -> {
+                                                Icon(
+                                                    imageVector = Icons.Default.GraphicEq,
+                                                    contentDescription = null,
+                                                    tint = colors.accentIndigo,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                            else -> {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(8.dp)
+                                                        .clip(CircleShape)
+                                                        .background(colors.accentRed)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = when {
+                                                isDictationCancelling -> "松手取消本次语音".loc
+                                                isFinalizingOnly -> "正在定稿发送…".loc
+                                                isDictationHoldActive -> holdPromptText
+                                                else -> "按住流式听写中，松开结束...".loc
+                                            },
+                                            color = if (isDictationCancelling) colors.accentRed else colors.textPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (!isDictationCancelling && !isFinalizingOnly && !isDictationHoldActive) {
+                                            Text(
+                                                text = "完成".loc,
+                                                color = colors.accentIndigo,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .clickable {
+                                                        haptic.light()
+                                                        dictationManager.stop()
+                                                    }
+                                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -924,23 +1119,251 @@ internal fun ColumnScope.ChatScreenBottomControls(
                         // Isolated in ChatScopedBoundary so typing recomposes only the input bar, never LazyColumn/MessageBubble.
                         ChatScopedBoundary {
                             val inputText by viewModel.inputText.collectAsStateWithLifecycle()
+                            val enableWeChatHoldToTalk by voicePrefs.enableWeChatHoldToTalkFlow.collectAsState()
+                            val dictationHoldToTalkAutoSend by voicePrefs.dictationHoldToTalkAutoSendFlow.collectAsState()
+                            val wechatVoiceBarActive by voicePrefs.wechatVoiceBarActiveFlow.collectAsState()
                             val inputFieldValue = composerState.fieldValue
                             var isInputBoxHoldingLocal by remember { mutableStateOf(false) }
                             var inlineInputLineCount by remember(cascadeId) { mutableStateOf(1) }
                             val holdDensity = LocalDensity.current
                             val cancelDragThresholdPx = with(holdDensity) { 44.dp.toPx() }
                             val slopMoveThresholdPx = with(holdDensity) { 16.dp.toPx() }
-                            val isHoldVoiceReady = !isInputFocused && inputText.isEmpty() && enableVoiceMode && !isInVoiceCall
+                            val isWeChatFeatureEnabled = enableVoiceMode && enableWeChatHoldToTalk
+                            val suppressDraftTextBox = composerState.suppressDraftTextBox
+                            val stayInTextEditor = composerState.stayInTextEditor
+                            val isWeChatVoiceBarVisible = remember(
+                                isWeChatFeatureEnabled,
+                                isInVoiceCall,
+                                wechatVoiceBarActive,
+                                isDictating,
+                                isDictationFinalizing,
+                                dictationTriggerSource,
+                                dictationHoldToTalkAutoSend,
+                                suppressDraftTextBox,
+                                stayInTextEditor,
+                                inputText
+                            ) {
+                                shouldShowWeChatVoiceBar(
+                                    isWeChatFeatureEnabled = isWeChatFeatureEnabled,
+                                    isInVoiceCall = isInVoiceCall,
+                                    wechatVoiceBarActive = wechatVoiceBarActive,
+                                    isDictatingFromInputBox = isDictating &&
+                                        dictationTriggerSource == com.antigravity.mobile.ui.util.DictationTriggerSource.INPUT_BOX,
+                                    isDictationFinalizing = isDictationFinalizing,
+                                    dictationHoldToTalkAutoSend = dictationHoldToTalkAutoSend,
+                                    suppressDraftTextBox = suppressDraftTextBox,
+                                    stayInTextEditor = stayInTextEditor,
+                                    inputText = inputText
+                                )
+                            }
+                            LaunchedEffect(inputText) {
+                                if (inputText.isEmpty() && composerState.suppressDraftTextBox) {
+                                    composerState.suppressDraftTextBox = false
+                                }
+                            }
+                            LaunchedEffect(uiState.isAwaitingResponse) {
+                                if (uiState.isAwaitingResponse) {
+                                    composerState.stayInTextEditor = false
+                                    composerState.suppressDraftTextBox = false
+                                }
+                            }
+                            val isHoldVoiceReady = !isInputFocused && inputText.isEmpty() && enableVoiceMode && !isWeChatFeatureEnabled && !isInVoiceCall
                             val isHoldingInputBox = isInputBoxHoldingLocal || (isDictating && dictationTriggerSource == com.antigravity.mobile.ui.util.DictationTriggerSource.INPUT_BOX)
-                            val showInlineMic = enableVoiceMode && !isInVoiceCall && !isHoldingInputBox && (isInputFocused || inputText.isNotEmpty() || dictationTriggerSource == com.antigravity.mobile.ui.util.DictationTriggerSource.INLINE_MIC)
+                            val showInlineMic = enableVoiceMode && !isWeChatFeatureEnabled && !isInVoiceCall && !isHoldingInputBox && (isInputFocused || inputText.isNotEmpty() || dictationTriggerSource == com.antigravity.mobile.ui.util.DictationTriggerSource.INLINE_MIC)
                             val isInlineMicActive = isDictating && dictationTriggerSource == com.antigravity.mobile.ui.util.DictationTriggerSource.INLINE_MIC
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp),
                                 verticalAlignment = Alignment.Bottom,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(if (isWeChatFeatureEnabled) 8.dp else 10.dp)
                             ) {
+                                if (isWeChatFeatureEnabled) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(bottom = 3.dp)
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.surfaceVariant)
+                                            .border(0.8.dp, colors.border.copy(alpha = 0.7f), CircleShape)
+                                            .clickable(enabled = !isInVoiceCall) {
+                                                haptic.light()
+                                                if (isWeChatVoiceBarVisible) {
+                                                    composerState.suppressDraftTextBox = false
+                                                    composerState.stayInTextEditor = false
+                                                    voicePrefs.wechatVoiceBarActive = false
+                                                    composerState.requestInlineInputFocus(showKeyboard = true)
+                                                } else {
+                                                    dismissKeyboard()
+                                                    composerState.stayInTextEditor = false
+                                                    voicePrefs.wechatVoiceBarActive = true
+                                                    composerState.suppressDraftTextBox = inputText.isNotEmpty()
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isWeChatVoiceBarVisible) Icons.Default.Keyboard else Icons.Default.Mic,
+                                            contentDescription = if (isInVoiceCall) "语音通话中".loc else if (isWeChatVoiceBarVisible) "切换为键盘输入".loc else "切换为按住说话".loc,
+                                            tint = if (isInVoiceCall) colors.textMuted.copy(alpha = 0.5f) else colors.textPrimary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+
+                                if (isWeChatVoiceBarVisible) {
+                                    val barRecording = isHoldingInputBox && !isDictationCancelling
+                                    val barCancelling = isHoldingInputBox && isDictationCancelling
+                                    val barFinalizing = !isHoldingInputBox && isDictationFinalizing
+                                    val barBg = when {
+                                        barCancelling -> colors.accentRed.copy(alpha = 0.16f)
+                                        barRecording -> colors.accentIndigo.copy(alpha = 0.18f)
+                                        barFinalizing -> colors.accentIndigo.copy(alpha = 0.10f)
+                                        else -> colors.surfaceVariant
+                                    }
+                                    val barBorder = when {
+                                        barCancelling -> colors.accentRed.copy(alpha = 0.55f)
+                                        barRecording -> colors.accentIndigo.copy(alpha = 0.45f)
+                                        barFinalizing -> colors.accentIndigo.copy(alpha = 0.30f)
+                                        else -> colors.border.copy(alpha = 0.7f)
+                                    }
+                                    val barFg = when {
+                                        barCancelling -> colors.accentRed
+                                        barRecording || barFinalizing -> colors.accentIndigo
+                                        else -> colors.textPrimary
+                                    }
+                                    val barLabel = when {
+                                        barCancelling -> "松开手指，取消发送".loc
+                                        barRecording -> if (dictationHoldToTalkAutoSend) "松开 发送 · 上滑取消".loc else "松开 转文字 · 上滑取消".loc
+                                        barFinalizing -> "正在整理语音…".loc
+                                        else -> "按住 说话".loc
+                                    }
+                                    val currentAutoSend by rememberUpdatedState(dictationHoldToTalkAutoSend)
+                                    val currentFinalizing by rememberUpdatedState(isDictationFinalizing)
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(44.dp)
+                                            .clip(RoundedCornerShape(22.dp))
+                                            .background(barBg)
+                                            .border(if (barRecording || barCancelling) 1.2.dp else 0.8.dp, barBorder, RoundedCornerShape(22.dp))
+                                            .pointerInput(enableVoiceMode, isInVoiceCall, cascadeId) {
+                                                awaitEachGesture {
+                                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                                    if (currentFinalizing) return@awaitEachGesture
+                                                    down.consume()
+                                                    dismissKeyboard()
+                                                    dictationManager.setCancellingHold(false)
+                                                    val started = requestStartDictation(
+                                                        com.antigravity.mobile.ui.util.DictationTriggerSource.INPUT_BOX,
+                                                        true
+                                                    )
+                                                    if (!started) return@awaitEachGesture
+                                                    isInputBoxHoldingLocal = true
+                                                    haptic.medium()
+                                                    var endedNormally = false
+                                                    var shouldCancel = false
+                                                    try {
+                                                        while (true) {
+                                                            val event = awaitPointerEvent()
+                                                            val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                                                            if (change == null) {
+                                                                shouldCancel = true
+                                                                break
+                                                            }
+                                                            if (!change.pressed) {
+                                                                val dy = change.position.y - down.position.y
+                                                                shouldCancel = shouldCancel || (dy < -cancelDragThresholdPx)
+                                                                endedNormally = true
+                                                                break
+                                                            }
+                                                            change.consume()
+                                                            val dy = change.position.y - down.position.y
+                                                            val nextCancel = dy < -cancelDragThresholdPx
+                                                            if (shouldCancel != nextCancel) {
+                                                                shouldCancel = nextCancel
+                                                                dictationManager.setCancellingHold(nextCancel)
+                                                                if (nextCancel) haptic.heavy() else haptic.light()
+                                                            }
+                                                        }
+                                                    } finally {
+                                                        isInputBoxHoldingLocal = false
+                                                        dictationManager.setCancellingHold(false)
+                                                        val cancelFinal = !endedNormally || shouldCancel
+                                                        if (cancelFinal) {
+                                                            dictationManager.cancel()
+                                                        } else {
+                                                            haptic.medium()
+                                                            if (currentAutoSend) {
+                                                                coroutineScope.launch {
+                                                                    val result = dictationManager.stopAndFlushResult(timeoutMs = 15_000L)
+                                                                    val trimmed = result.text.trim()
+                                                                    if (result.canAutoSend) {
+                                                                        viewModel.onInputTextChanged(trimmed)
+                                                                        composerState.suppressDraftTextBox = false
+                                                                        composerState.stayInTextEditor = false
+                                                                        viewModel.sendCurrentMessage()
+                                                                    } else if (trimmed.isNotEmpty() || viewModel.inputText.value.trim().isNotEmpty()) {
+                                                                        // Transport drop / timeout / error / manual edit: fall back to text editor for review.
+                                                                        composerState.suppressDraftTextBox = false
+                                                                        composerState.stayInTextEditor = true
+                                                                    }
+                                                                }
+                                                            } else {
+                                                                composerState.suppressDraftTextBox = false
+                                                                composerState.stayInTextEditor = true
+                                                                dictationManager.stop()
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                            modifier = Modifier.padding(horizontal = 12.dp)
+                                        ) {
+                                            if (barFinalizing) {
+                                                CircularProgressIndicator(
+                                                    color = barFg,
+                                                    strokeWidth = 2.dp,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = when {
+                                                        barCancelling -> Icons.Default.Close
+                                                        barRecording -> Icons.Default.GraphicEq
+                                                        else -> Icons.Default.Mic
+                                                    },
+                                                    contentDescription = null,
+                                                    tint = barFg,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = barLabel,
+                                                color = barFg,
+                                                fontSize = when {
+                                                    barLabel.length > 26 -> 12.5.sp
+                                                    barLabel.length > 18 -> 13.5.sp
+                                                    else -> 15.sp
+                                                },
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                } else {
+                                DisposableEffect(focusRequester) {
+                                    composerState.isInlineInputMounted = true
+                                    onDispose {
+                                        composerState.isInlineInputMounted = false
+                                    }
+                                }
                                 BasicTextField(
                                     value = inputFieldValue,
                                     onValueChange = { newValue ->
@@ -1117,8 +1540,9 @@ internal fun ColumnScope.ChatScreenBottomControls(
                                                                             dictationManager.stop()
                                                                         }
                                                                     } else if (endedCleanly && !movedBeforeTrigger) {
-                                                                        focusRequester.requestFocus()
-                                                                        keyboardController?.show()
+                                                                        if (composerState.isInlineInputMounted && focusRequester.requestFocusSafely()) {
+                                                                            keyboardController?.show()
+                                                                        }
                                                                     }
                                                                 }
                                                             }
@@ -1231,6 +1655,7 @@ internal fun ColumnScope.ChatScreenBottomControls(
                                         }
                                     }
                                 )
+                                }
 
                                 val isActivelyRunning = uiState.isRunning || uiState.isAwaitingResponse || uiState.runningTasks.hasBlockingTasks
                                 val isInputBlank = inputText.isBlank()
@@ -1295,86 +1720,111 @@ internal fun ColumnScope.ChatScreenBottomControls(
                                         }
                                     }
                                     hasSendableDraft || (!isActivelyRunning && !enableVoiceMode) -> {
-                                        // Send button: 44.dp circle, Apple Indigo with white up arrow
+                                        // Send button: 44.dp circle, short tap follows default strategy,
+                                        // long-press (~380ms) sends with opposite strategy when busy/queued.
                                         val isEnabled = hasSendableDraft && !hasUnuploadedFiles
-                                        Box(
-                                            modifier = Modifier
-                                                .size(44.dp)
-                                                .shadow(
-                                                    elevation = if (isEnabled) 3.dp else 0.dp,
-                                                    shape = CircleShape,
-                                                    ambientColor = Color.Black.copy(alpha = 0.05f),
-                                                    spotColor = colors.accentIndigo.copy(alpha = 0.35f)
-                                                )
-                                                .clip(CircleShape)
-                                                .background(if (isEnabled) colors.accentIndigo else colors.surfaceVariant)
-                                                .then(
-                                                    if (!isEnabled) Modifier.border(0.8.dp, colors.border, CircleShape)
-                                                    else Modifier
-                                                )
-                                                .clickable(enabled = isEnabled) {
-                                                    dismissKeyboard()
-                                                    val performSend: (String) -> Unit = { effectiveText ->
-                                                        val trimmedSend = effectiveText.trim()
-                                                        val slashCmds = uiState.selectedSlashCommands
-                                                        val isSlashBtw = slashCmds.size == 1 && slashCmds[0].name.equals("btw", ignoreCase = true)
-                                                        val parsedTypedBtw = if (slashCmds.isEmpty()) com.antigravity.mobile.data.model.SlashCommandFilter.parseTypedBtw(trimmedSend) else null
-                                                        if (isSlashBtw || parsedTypedBtw != null) {
-                                                            val q = if (isSlashBtw) trimmedSend else (parsedTypedBtw ?: "")
-                                                            val hasExtras = uiState.selectedImages.isNotEmpty() || uiState.selectedFiles.isNotEmpty() || uiState.selectedContextItems.isNotEmpty()
-                                                            val cid = uiState.cascadeId
-                                                            val isDraftCid = cid.isBlank() || cid.startsWith("local_draft_") || cid.startsWith("draft_")
-                                                            if (!viewModel.checkFilesReadyForBtw()) {
-                                                                // attachmentNotice already updated; keep draft intact
-                                                            } else if ((q.isNotEmpty() || hasExtras) && !isDraftCid) {
-                                                                val snap = viewModel.consumeDraftForBtw(effectiveText)
-                                                                coroutineScope.launch {
-                                                                    val ok = viewModel.startBtwAndOpen(
-                                                                        question = q,
-                                                                        images = snap.images,
-                                                                        files = snap.files,
-                                                                        contextItems = snap.contextItems
-                                                                    ) { newId, newTitle ->
-                                                                        openChildConversation(newId, newTitle)
-                                                                    }
-                                                                    if (!ok) viewModel.restoreDraftForBtw(snap)
-                                                                }
-                                                            } else {
-                                                                if (!hasExtras) {
-                                                                    viewModel.onInputTextChanged("")
-                                                                    viewModel.clearSlashCommands()
-                                                                }
-                                                                btwAnchorStepIndex = null
-                                                                btwAnchorPreview = null
-                                                                btwSelectedQuote = null
-                                                                showBtwSheet = true
-                                                            }
-                                                        } else {
-                                                            viewModel.sendCurrentMessage()
-                                                        }
-                                                    }
-                                                    if (isDictating || isDictationFinalizing) {
+                                        val isBtwDraft = run {
+                                            val slashCmds = uiState.selectedSlashCommands
+                                            (slashCmds.size == 1 && slashCmds[0].name.equals("btw", ignoreCase = true)) ||
+                                                (slashCmds.isEmpty() && com.antigravity.mobile.data.model.SlashCommandFilter.parseTypedBtw(inputText.trim()) != null)
+                                        }
+                                        val isBusyOrQueued = isActivelyRunning || uiState.queuedMessages.isNotEmpty()
+                                        val isDraftCid = uiState.cascadeId.isBlank() || uiState.cascadeId.startsWith("local_draft_") || uiState.cascadeId.startsWith("draft_")
+                                        val canAlternateSend = isEnabled && isBusyOrQueued && !isDraftCid && !isBtwDraft
+                                        val alternateTargetsImmediate = !isImmediateDeliveryStrategy
+                                        val triggerSendWithOverride: (SendDeliveryOverride) -> Unit = { deliveryOverride ->
+                                            val performSend: (String) -> Unit = { effectiveText ->
+                                                val trimmedSend = effectiveText.trim()
+                                                val slashCmds = uiState.selectedSlashCommands
+                                                val isSlashBtw = slashCmds.size == 1 && slashCmds[0].name.equals("btw", ignoreCase = true)
+                                                val parsedTypedBtw = if (slashCmds.isEmpty()) com.antigravity.mobile.data.model.SlashCommandFilter.parseTypedBtw(trimmedSend) else null
+                                                if (isSlashBtw || parsedTypedBtw != null) {
+                                                    val q = if (isSlashBtw) trimmedSend else (parsedTypedBtw ?: "")
+                                                    val hasExtras = uiState.selectedImages.isNotEmpty() || uiState.selectedFiles.isNotEmpty() || uiState.selectedContextItems.isNotEmpty()
+                                                    val cid = uiState.cascadeId
+                                                    val isDraftCidNow = cid.isBlank() || cid.startsWith("local_draft_") || cid.startsWith("draft_")
+                                                    if (!viewModel.checkFilesReadyForBtw()) {
+                                                        // attachmentNotice already updated; keep draft intact
+                                                    } else if ((q.isNotEmpty() || hasExtras) && !isDraftCidNow) {
+                                                        dismissKeyboard()
+                                                        composerState.stayInTextEditor = false
+                                                        composerState.suppressDraftTextBox = false
+                                                        val snap = viewModel.consumeDraftForBtw(effectiveText)
                                                         coroutineScope.launch {
-                                                            val flushed = dictationManager.stopAndFlush()
-                                                            val finalDraft = flushed.ifBlank { inputText }
-                                                            if (finalDraft != inputText) {
-                                                                viewModel.onInputTextChanged(finalDraft)
+                                                            val ok = viewModel.startBtwAndOpen(
+                                                                question = q,
+                                                                images = snap.images,
+                                                                files = snap.files,
+                                                                contextItems = snap.contextItems
+                                                            ) { newId, newTitle ->
+                                                                openChildConversation(newId, newTitle)
                                                             }
-                                                            performSend(finalDraft)
+                                                            if (!ok) viewModel.restoreDraftForBtw(snap)
                                                         }
                                                     } else {
-                                                        performSend(inputText)
+                                                        dismissKeyboard()
+                                                        composerState.stayInTextEditor = false
+                                                        composerState.suppressDraftTextBox = false
+                                                        if (!hasExtras) {
+                                                            viewModel.onInputTextChanged("")
+                                                            viewModel.clearSlashCommands()
+                                                        }
+                                                        btwAnchorStepIndex = null
+                                                        btwAnchorPreview = null
+                                                        btwSelectedQuote = null
+                                                        showBtwSheet = true
                                                     }
-                                                },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.ArrowUpward,
-                                                contentDescription = "发送".loc,
-                                                tint = if (isEnabled) Color.White else colors.textSecondary.copy(alpha = 0.5f),
-                                                modifier = Modifier.size(19.dp)
-                                            )
+                                                } else {
+                                                    val hasActiveBgWork = uiState.runningTasks.hasBlockingTasks || uiState.subagents.any { it.isRunning }
+                                                    if (deliveryOverride == SendDeliveryOverride.IMMEDIATE && hasActiveBgWork && !isDraftCid) {
+                                                        queuedItemToSendNow = null
+                                                        pendingSendAllMergedConfirm = false
+                                                        pendingForceImmediateDraftConfirm = true
+                                                        showSendQueuedNowConfirmDialog = true
+                                                    } else {
+                                                        dismissKeyboard()
+                                                        composerState.stayInTextEditor = false
+                                                        composerState.suppressDraftTextBox = false
+                                                        viewModel.sendCurrentMessage(deliveryOverride = deliveryOverride)
+                                                    }
+                                                }
+                                            }
+                                            if (isDictating || isDictationFinalizing) {
+                                                coroutineScope.launch {
+                                                    val result = dictationManager.stopAndFlushResult(timeoutMs = 15_000L)
+                                                    val currentDraft = viewModel.inputText.value
+                                                    val finalDraft = if (result.userEditedManually) {
+                                                        currentDraft
+                                                    } else {
+                                                        result.text.ifBlank { currentDraft }
+                                                    }
+                                                    if (finalDraft != currentDraft) {
+                                                        viewModel.onInputTextChanged(finalDraft)
+                                                    }
+                                                    performSend(finalDraft)
+                                                }
+                                            } else {
+                                                performSend(inputText)
+                                            }
                                         }
+                                        SendHoldCircleButton(
+                                            diameter = 44.dp,
+                                            iconSize = 19.dp,
+                                            isEnabled = isEnabled,
+                                            canAlternateSend = canAlternateSend,
+                                            alternateTargetsImmediate = alternateTargetsImmediate,
+                                            colors = colors,
+                                            onTapSend = {
+                                                triggerSendWithOverride(SendDeliveryOverride.AUTO)
+                                            },
+                                            onLongPressAlternateSend = {
+                                                haptic.medium()
+                                                triggerSendWithOverride(
+                                                    if (alternateTargetsImmediate) SendDeliveryOverride.IMMEDIATE
+                                                    else SendDeliveryOverride.QUEUE
+                                                )
+                                            }
+                                        )
                                     }
                                     isActivelyRunning && uiState.isPostSendStopGuarded -> {
                                         // 发送后 0.65s 防误触保护态：防止手指连点把刚发送的任务点成停止
@@ -1473,5 +1923,183 @@ internal fun ColumnScope.ChatScreenBottomControls(
             }
             }
             }
+    }
+}
+
+@Composable
+internal fun SendHoldCircleButton(
+    diameter: androidx.compose.ui.unit.Dp,
+    iconSize: androidx.compose.ui.unit.Dp,
+    isEnabled: Boolean,
+    canAlternateSend: Boolean,
+    alternateTargetsImmediate: Boolean,
+    colors: com.antigravity.mobile.ui.theme.AppColors,
+    onTapSend: () -> Unit,
+    onLongPressAlternateSend: () -> Unit,
+    showShadow: Boolean = true
+) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    var isPressing by remember { mutableStateOf(false) }
+    var isCharging by remember { mutableStateOf(false) }
+    val chargeProgress = remember { Animatable(0f) }
+    val latestEnabled by rememberUpdatedState(isEnabled)
+    val latestCanAlternate by rememberUpdatedState(canAlternateSend)
+    val latestOnTap by rememberUpdatedState(onTapSend)
+    val latestOnAlternate by rememberUpdatedState(onLongPressAlternateSend)
+
+    LaunchedEffect(canAlternateSend, isEnabled) {
+        if (!canAlternateSend || !isEnabled) {
+            isPressing = false
+            isCharging = false
+            chargeProgress.snapTo(0f)
+        }
+    }
+
+    val chargeAccent = if (alternateTargetsImmediate) colors.accentOrange else colors.accentIndigo
+    val fillColor = when {
+        !isEnabled -> colors.surfaceVariant
+        isCharging -> chargeAccent
+        else -> colors.accentIndigo
+    }
+    val activeIcon = when {
+        isCharging && alternateTargetsImmediate -> Icons.Default.Bolt
+        isCharging -> Icons.AutoMirrored.Filled.List
+        else -> Icons.Default.ArrowUpward
+    }
+    val scaleFactor by animateFloatAsState(
+        targetValue = when {
+            isCharging -> 0.92f
+            isPressing -> 0.96f
+            else -> 1f
+        },
+        animationSpec = tween(durationMillis = 120),
+        label = "send_btn_scale"
+    )
+    val accessibilityDesc = when {
+        canAlternateSend && alternateTargetsImmediate -> "加入队列，长按立即发送".loc
+        canAlternateSend -> "立即发送，长按加入队列".loc
+        else -> "发送".loc
+    }
+    val ringMarginPx = with(density) { 18.dp.toPx() }
+    val ringStrokePx = with(density) { 2.5.dp.toPx() }
+
+    Box(
+        modifier = Modifier
+            .size(diameter)
+            .semantics {
+                role = Role.Button
+                contentDescription = accessibilityDesc
+                if (isEnabled) {
+                    onClick(label = "发送".loc) {
+                        latestOnTap()
+                        true
+                    }
+                }
+            }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!latestEnabled) return@awaitEachGesture
+                    isPressing = true
+                    var alternateFired = false
+                    var draggedOut = false
+                    var chargeJob: Job? = null
+
+                    if (latestCanAlternate) {
+                        chargeJob = scope.launch {
+                            delay(110L)
+                            if (!latestEnabled || !latestCanAlternate) return@launch
+                            isCharging = true
+                            chargeProgress.snapTo(0f)
+                            chargeProgress.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = 270, easing = LinearEasing)
+                            )
+                            if (!latestEnabled || !latestCanAlternate) return@launch
+                            alternateFired = true
+                            isPressing = false
+                            isCharging = false
+                            chargeProgress.snapTo(0f)
+                            latestOnAlternate()
+                        }
+                    }
+
+                    val maxW = size.width.toFloat()
+                    val maxH = size.height.toFloat()
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                        if (change == null || !change.pressed) {
+                            val insideOnUp = change != null &&
+                                change.position.x >= -ringMarginPx && change.position.x <= maxW + ringMarginPx &&
+                                change.position.y >= -ringMarginPx && change.position.y <= maxH + ringMarginPx
+                            chargeJob?.cancel()
+                            isPressing = false
+                            isCharging = false
+                            scope.launch { chargeProgress.snapTo(0f) }
+                            if (!alternateFired && !draggedOut && insideOnUp && latestEnabled) {
+                                change?.consume()
+                                latestOnTap()
+                            }
+                            break
+                        }
+                        val pos = change.position
+                        val inside = pos.x >= -ringMarginPx && pos.x <= maxW + ringMarginPx &&
+                            pos.y >= -ringMarginPx && pos.y <= maxH + ringMarginPx
+                        if (!inside && !alternateFired) {
+                            draggedOut = true
+                            chargeJob?.cancel()
+                            isPressing = false
+                            isCharging = false
+                            scope.launch { chargeProgress.snapTo(0f) }
+                        }
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        if (isCharging) {
+            Canvas(modifier = Modifier.size(diameter + 6.dp)) {
+                drawArc(
+                    color = chargeAccent,
+                    startAngle = -90f,
+                    sweepAngle = 360f * chargeProgress.value,
+                    useCenter = false,
+                    style = Stroke(width = ringStrokePx, cap = StrokeCap.Round)
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .size(diameter)
+                .scale(scaleFactor)
+                .then(
+                    if (showShadow && isEnabled) {
+                        Modifier.shadow(
+                            elevation = 3.dp,
+                            shape = CircleShape,
+                            ambientColor = Color.Black.copy(alpha = 0.05f),
+                            spotColor = fillColor.copy(alpha = 0.35f)
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
+                .clip(CircleShape)
+                .background(fillColor)
+                .then(
+                    if (!isEnabled) Modifier.border(0.8.dp, colors.border, CircleShape)
+                    else Modifier
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = activeIcon,
+                contentDescription = null,
+                tint = if (isEnabled) Color.White else colors.textSecondary.copy(alpha = 0.5f),
+                modifier = Modifier.size(if (isCharging) (iconSize - 1.dp) else iconSize)
+            )
+        }
     }
 }

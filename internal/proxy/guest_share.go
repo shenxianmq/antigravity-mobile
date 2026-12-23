@@ -10,11 +10,13 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"antigravity-mobile/internal/auth"
+	"antigravity-mobile/internal/i18n"
 )
 
 const guestQueueClientMsgPrefix = "guest-share:"
@@ -307,7 +309,7 @@ func (p *Proxy) setCascadePermissionPresetInternal(ctx context.Context, cascadeI
 	if status >= 400 {
 		return errors.New(extractConnectErrorMessage(rawBody, fmt.Sprintf("upstream returned HTTP %d", status)))
 	}
-	writeAnnotationPermissionPresetInDir(p.resolveAntigravityHomeDir(), cid, upPreset)
+	writeAnnotationPermissionPresetInDir(p.resolveAnnotationWriteDirForCascade(cid), cid, upPreset)
 	ObserveUpstreamCascadePermissionPreset(cid, upPreset)
 	stripCachedCascadePermissionConfig(cid)
 	ClearTrajectoryCache(cid)
@@ -433,6 +435,7 @@ func (p *Proxy) HandleShares(w http.ResponseWriter, r *http.Request) {
 		if req.FromTurnCamel != nil {
 			fromTurn = *req.FromTurnCamel
 		}
+		fromTurn = p.resolveGuestShareTurnNumber(r.Context(), cid, fromStep, fromTurn)
 		ttlSec := req.TTLSeconds
 		if req.TTLCamel != nil {
 			ttlSec = *req.TTLCamel
@@ -626,7 +629,7 @@ func (p *Proxy) HandleShareByID(w http.ResponseWriter, r *http.Request) {
 					writeJSONStatus(w, http.StatusConflict, map[string]any{
 						"error":           "elevated_permission_confirmation_required",
 						"permission_mode": curPerm,
-						"message":         "Current conversation permission is elevated; confirm risk or fall back to strict approval before re-enabling collaborate mode.",
+						"message":         guestElevatedPermissionConfirmMessage(resolveRequestUILang(r)),
 					})
 					return
 				}
@@ -738,10 +741,11 @@ func (p *Proxy) HandleGuestMessage(w http.ResponseWriter, r *http.Request) {
 	hasExistingQueue := len(p.GetManagedQueuedMessages(cid)) > 0
 	shouldQueue := isRunning || hasExistingQueue
 
+	uiLang := resolveRequestUILang(r)
 	if shouldQueue && p.CountGuestManagedQueueItems(cid) >= auth.GuestShareMaxQueueItems {
 		writeJSONStatus(w, http.StatusTooManyRequests, map[string]any{
 			"error":   "guest_queue_full",
-			"message": fmt.Sprintf("Too many queued messages (max %d while AI is replying).", auth.GuestShareMaxQueueItems),
+			"message": guestQueueFullMessage(uiLang, auth.GuestShareMaxQueueItems),
 		})
 		return
 	}
@@ -751,15 +755,33 @@ func (p *Proxy) HandleGuestMessage(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, auth.ErrGuestShareExpired):
 			w.Header().Set("X-Mgy-Error", "share_expired")
-			writeJSONStatus(w, http.StatusGone, map[string]any{"error": "share_expired", "status": auth.GuestShareStatusExpired})
+			writeJSONStatus(w, http.StatusGone, map[string]any{
+				"error":   "share_expired",
+				"status":  auth.GuestShareStatusExpired,
+				"message": auth.GuestShareExpiredMessage(uiLang),
+			})
 		case errors.Is(err, auth.ErrGuestShareReadOnly):
-			writeJSONStatus(w, http.StatusForbidden, map[string]any{"error": "share_readonly", "message": "Host switched this share to read-only mode."})
+			writeJSONStatus(w, http.StatusForbidden, map[string]any{
+				"error":   "share_readonly",
+				"message": guestShareReadOnlyMessage(uiLang),
+			})
 		case errors.Is(err, auth.ErrGuestShareMsgTooLong):
-			writeJSONStatus(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "message_too_long", "max_chars": auth.GuestShareMaxMsgChars})
+			writeJSONStatus(w, http.StatusRequestEntityTooLarge, map[string]any{
+				"error":     "message_too_long",
+				"max_chars": auth.GuestShareMaxMsgChars,
+				"message":   guestMessageTooLongMessage(uiLang, auth.GuestShareMaxMsgChars),
+			})
 		case errors.Is(err, auth.ErrGuestShareRateLimited):
-			writeJSONStatus(w, http.StatusTooManyRequests, map[string]any{"error": "rate_limited", "message": "Please wait a moment before sending more messages."})
+			writeJSONStatus(w, http.StatusTooManyRequests, map[string]any{
+				"error":   "rate_limited",
+				"message": guestRateLimitedMessage(uiLang),
+			})
 		case errors.Is(err, auth.ErrGuestShareTurnLimit):
-			writeJSONStatus(w, http.StatusTooManyRequests, map[string]any{"error": "turn_limit_reached", "max_guest_turns": auth.GuestShareMaxTurns})
+			writeJSONStatus(w, http.StatusTooManyRequests, map[string]any{
+				"error":           "turn_limit_reached",
+				"max_guest_turns": auth.GuestShareMaxTurns,
+				"message":         guestTurnLimitReachedMessage(uiLang, auth.GuestShareMaxTurns),
+			})
 		default:
 			writeJSONError(w, err.Error(), http.StatusForbidden)
 		}
@@ -835,10 +857,11 @@ func (p *Proxy) ValidateGuestInteractionRequest(r *http.Request, req *Interactio
 	if !isGuest || sh == nil {
 		return 0, "", true
 	}
+	uiLang := resolveRequestUILang(r)
 	if st := p.GuestShares(); st != nil {
 		fresh, exists := st.GetByID(sh.ShareID)
 		if !exists || fresh == nil {
-			return http.StatusUnauthorized, "share revoked or not found", false
+			return http.StatusUnauthorized, guestShareRevokedMessage(uiLang), false
 		}
 		sh = fresh
 	}
@@ -846,13 +869,14 @@ func (p *Proxy) ValidateGuestInteractionRequest(r *http.Request, req *Interactio
 		return http.StatusGone, "share_expired", false
 	}
 	if sh.Mode != auth.GuestShareModeCollaborate {
-		return http.StatusForbidden, "share is currently in read-only mode", false
+		return http.StatusForbidden, guestShareReadOnlyMessage(uiLang), false
 	}
 	if strings.TrimSpace(req.CascadeID) != sh.CascadeID {
 		return http.StatusForbidden, "cascadeId does not match guest share scope", false
 	}
-	if !strings.EqualFold(strings.TrimSpace(req.Type), "ask_question") {
-		return http.StatusForbidden, "only ask_question interactions are permitted for guests; tool approvals belong exclusively to the host App", false
+	req.Type = strings.ToLower(strings.TrimSpace(req.Type))
+	if req.Type != "ask_question" {
+		return http.StatusForbidden, guestAskQuestionOnlyMessage(uiLang), false
 	}
 	if req.StepIndex < sh.FromStepIndex {
 		return http.StatusForbidden, "stepIndex is before share start anchor", false
@@ -861,18 +885,340 @@ func (p *Proxy) ValidateGuestInteractionRequest(r *http.Request, req *Interactio
 	// so a guest can never spoof type="ask_question" against a run_command or file_permission step.
 	rawResp, err := p.fetchUpstreamTrajectoryWithMaxAge(sh.CascadeID, port, token, 5*time.Second)
 	if err != nil || rawResp == nil || req.StepIndex >= len(rawResp.Trajectory.Steps) {
-		return http.StatusConflict, "unable to verify pending ask_question step upstream", false
+		return http.StatusConflict, guestAskQuestionInactiveMessage(uiLang), false
 	}
 	step := rawResp.Trajectory.Steps[req.StepIndex]
 	if step.RequestedInteraction == nil || step.RequestedInteraction.AskQuestion == nil {
-		return http.StatusForbidden, "target step is not an active ask_question interaction", false
+		return http.StatusForbidden, guestAskQuestionInactiveMessage(uiLang), false
 	}
 	return 0, "", true
+}
+
+// resolveGuestShareTurnNumber resolves the true 1-based conversation turn number for fromStep
+// from the full upstream trajectory outline so host clients that only loaded a recent message
+// window never misreport a later turn as Turn 1.
+func (p *Proxy) resolveGuestShareTurnNumber(ctx context.Context, cascadeID string, fromStep, fallbackTurn int) int {
+	if p == nil || strings.TrimSpace(cascadeID) == "" || fromStep < 0 {
+		return fallbackTurn
+	}
+	port, token := p.ActiveUpstream()
+	if port <= 0 {
+		return fallbackTurn
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	rawResp, err := p.fetchUpstreamTrajectoryWithMaxAgeContext(callCtx, cascadeID, port, token, 5*time.Second)
+	if err != nil || rawResp == nil {
+		return fallbackTurn
+	}
+	details := p.ParseTrajectoryDetailsCached(rawResp)
+	if len(details.TurnOutline) == 0 {
+		return fallbackTurn
+	}
+	for _, t := range details.TurnOutline {
+		if t.StartStepIndex != nil && *t.StartStepIndex == fromStep && t.TurnIndex > 0 {
+			return t.TurnIndex
+		}
+	}
+	for _, t := range details.TurnOutline {
+		if t.StartStepIndex != nil && t.EndStepIndex != nil &&
+			fromStep >= *t.StartStepIndex && fromStep <= *t.EndStepIndex && t.TurnIndex > 0 {
+			return t.TurnIndex
+		}
+	}
+	if first := details.TurnOutline[0]; first.StartStepIndex != nil && fromStep <= *first.StartStepIndex && first.TurnIndex > 0 {
+		return first.TurnIndex
+	}
+	return fallbackTurn
+}
+
+// guestMessageEffectiveStepIndex returns the earliest trajectory step index attributable to m.
+// Used for fail-closed guest share slicing so step-less items (tools, errors, step plans)
+// never leak from before FromStepIndex.
+func guestMessageEffectiveStepIndex(m CascadeMessageItem) (int, bool) {
+	if m.StepIndex != nil && *m.StepIndex >= 0 {
+		return *m.StepIndex, true
+	}
+	if m.StepPlan != nil && m.StepPlan.AnchorStepIndex >= 0 {
+		return m.StepPlan.AnchorStepIndex, true
+	}
+	minStep := -1
+	for _, td := range m.ToolDetails {
+		if td.StepIndex >= 0 && (minStep < 0 || td.StepIndex < minStep) {
+			minStep = td.StepIndex
+		}
+	}
+	for _, tb := range m.ThinkingBlocks {
+		if tb.StepIndex >= 0 && (minStep < 0 || tb.StepIndex < minStep) {
+			minStep = tb.StepIndex
+		}
+	}
+	if minStep >= 0 {
+		return minStep, true
+	}
+	if strings.HasPrefix(m.ID, "step-") {
+		if n, err := strconv.Atoi(strings.TrimPrefix(m.ID, "step-")); err == nil && n >= 0 {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
+// sanitizeGuestTrajectorySteps returns a freshly allocated slice of TrajectoryStep values
+// safe for guest share responses (/gateway/cascade/steps and non-messages-only /gateway/cascade/stream).
+// It never mutates the caller's slice (which may be shared with trajCache across host and guest sessions).
+func sanitizeGuestTrajectorySteps(steps []TrajectoryStep, sh *auth.GuestShare) []TrajectoryStep {
+	if len(steps) == 0 {
+		return []TrajectoryStep{}
+	}
+	allowPendingAskQ := sh != nil && sh.Status == auth.GuestShareStatusActive && sh.Mode == auth.GuestShareModeCollaborate
+	out := make([]TrajectoryStep, len(steps))
+	for i := range steps {
+		src := &steps[i]
+		dst := TrajectoryStep{
+			Type:   src.Type,
+			Status: src.Status,
+		}
+		// Keep only non-identifying timestamps; drop GeneratorModel, ToolSummary, ToolAction, ToolCall, SourceTrajectoryStepInfo.
+		dst.Metadata.CreatedAt = src.Metadata.CreatedAt
+		dst.Metadata.StartedAt = src.Metadata.StartedAt
+		dst.Metadata.CompletedAt = src.Metadata.CompletedAt
+
+		switch src.Type {
+		case "CORTEX_STEP_TYPE_USER_INPUT",
+			"CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+			"CORTEX_STEP_TYPE_ERROR_MESSAGE",
+			"CORTEX_STEP_TYPE_NOTIFY_USER":
+			dst.Content = src.Content
+		}
+
+		if src.UserInput != nil {
+			ui := &TrajectoryUserInput{
+				UserResponse: src.UserInput.UserResponse,
+			}
+			for _, it := range src.UserInput.Items {
+				// Preserve plain text fragments only; strip structured slash commands, file/dir URIs,
+				// conversation refs, links, and host textBlock quotes.
+				if it.Text != "" {
+					ui.Items = append(ui.Items, struct {
+						Text string `json:"text"`
+						Item *struct {
+							SlashCommand *struct {
+								Info *struct {
+									Name           string `json:"name"`
+									Type           string `json:"type,omitempty"`
+									Icon           string `json:"icon,omitempty"`
+									DefinitionPath string `json:"definitionPath,omitempty"`
+								} `json:"info"`
+							} `json:"slashCommand"`
+							Conversation *struct {
+								ID    string `json:"id"`
+								Title string `json:"title,omitempty"`
+							} `json:"conversation,omitempty"`
+							Link *struct {
+								URL          string `json:"url"`
+								Title        string `json:"title,omitempty"`
+								DisplayLabel string `json:"displayLabel,omitempty"`
+							} `json:"link,omitempty"`
+							File *struct {
+								AbsoluteURI string `json:"absoluteUri,omitempty"`
+							} `json:"file,omitempty"`
+							Directory *struct {
+								AbsoluteURI string `json:"absoluteUri,omitempty"`
+							} `json:"directory,omitempty"`
+							TextBlock *struct {
+								Content       string `json:"content,omitempty"`
+								Label         string `json:"label,omitempty"`
+								DisplayLabel  string `json:"displayLabel,omitempty"`
+								FileLineRange *struct {
+									AbsoluteURI string `json:"absoluteUri,omitempty"`
+									StartLine   int    `json:"startLine,omitempty"`
+									EndLine     int    `json:"endLine,omitempty"`
+								} `json:"fileLineRange,omitempty"`
+							} `json:"textBlock,omitempty"`
+						} `json:"item,omitempty"`
+					}{Text: it.Text})
+				}
+			}
+			dst.UserInput = ui
+		}
+
+		if src.PlannerResponse != nil {
+			// Retain only visible assistant reply text; scrub Thinking, RawThinking, ThinkingDuration, ToolCalls.
+			dst.PlannerResponse = &TrajectoryPlannerResponse{
+				Response: src.PlannerResponse.Response,
+			}
+		}
+
+		if src.NotifyUser != nil && src.NotifyUser.NotificationContent != "" {
+			// Retain visible notification prose only; scrub host ReviewAbsoluteUris and blocking flags.
+			dst.NotifyUser = &struct {
+				NotificationContent string   `json:"notificationContent,omitempty"`
+				ReviewAbsoluteUris  []string `json:"reviewAbsoluteUris,omitempty"`
+				IsBlocking          bool     `json:"isBlocking,omitempty"`
+				ShouldAutoProceed   bool     `json:"shouldAutoProceed,omitempty"`
+			}{
+				NotificationContent: src.NotifyUser.NotificationContent,
+			}
+		}
+
+		if allowPendingAskQ && src.RequestedInteraction != nil && src.RequestedInteraction.AskQuestion != nil {
+			aqCopy := *src.RequestedInteraction.AskQuestion
+			if len(aqCopy.Questions) > 0 {
+				qs := make([]struct {
+					Question      string `json:"question"`
+					IsMultiSelect bool   `json:"isMultiSelect"`
+					Options       []struct {
+						ID   string `json:"id"`
+						Text string `json:"text"`
+					} `json:"options"`
+				}, len(aqCopy.Questions))
+				for qi, q := range aqCopy.Questions {
+					qs[qi] = q
+					if len(q.Options) > 0 {
+						qs[qi].Options = append([]struct {
+							ID   string `json:"id"`
+							Text string `json:"text"`
+						}(nil), q.Options...)
+					}
+				}
+				aqCopy.Questions = qs
+			}
+			dst.RequestedInteraction = &struct {
+				Permission *struct {
+					Resource struct {
+						Action string `json:"action"`
+						Target string `json:"target"`
+					} `json:"resource"`
+					ActionDescription       string   `json:"actionDescription"`
+					ApprovalScopeFilter     []string `json:"approvalScopeFilter,omitempty"`
+					PersistSuggestionType   string   `json:"persistSuggestionType,omitempty"`
+					SuggestedPersistPattern string   `json:"suggestedPersistPattern,omitempty"`
+				} `json:"permission"`
+				AskQuestion *struct {
+					Questions []struct {
+						Question      string `json:"question"`
+						IsMultiSelect bool   `json:"isMultiSelect"`
+						Options       []struct {
+							ID   string `json:"id"`
+							Text string `json:"text"`
+						} `json:"options"`
+					} `json:"questions"`
+				} `json:"askQuestion"`
+				RunCommand *struct {
+					CommandLine string `json:"commandLine"`
+				} `json:"runCommand"`
+				FilePermission *struct {
+					AbsolutePathURI string `json:"absolutePathUri"`
+				} `json:"filePermission"`
+				ApprovalInteraction *struct {
+					Title       string `json:"title,omitempty"`
+					Description string `json:"description,omitempty"`
+					Confirm     bool   `json:"confirm,omitempty"`
+				} `json:"approvalInteraction,omitempty"`
+				Mcp *struct {
+					Confirm bool `json:"confirm,omitempty"`
+				} `json:"mcp,omitempty"`
+				Elicitation *struct {
+					ServerName          string `json:"serverName,omitempty"`
+					Mode                string `json:"mode,omitempty"`
+					Message             string `json:"message,omitempty"`
+					RequestedSchemaJSON string `json:"requestedSchemaJson,omitempty"`
+					URL                 string `json:"url,omitempty"`
+				} `json:"elicitation,omitempty"`
+			}{
+				AskQuestion: &aqCopy,
+			}
+		}
+
+		if src.AskQuestion != nil {
+			aqCopy := *src.AskQuestion
+			if len(aqCopy.Questions) > 0 {
+				qs := make([]struct {
+					Question      string `json:"question"`
+					IsMultiSelect bool   `json:"isMultiSelect,omitempty"`
+					Options       []struct {
+						ID   string `json:"id"`
+						Text string `json:"text"`
+					} `json:"options,omitempty"`
+					SelectedOptionIDs []string `json:"selectedOptionIds,omitempty"`
+					WriteInResponse   string   `json:"writeInResponse,omitempty"`
+				}, len(aqCopy.Questions))
+				for qi, q := range aqCopy.Questions {
+					qs[qi] = q
+					if len(q.Options) > 0 {
+						qs[qi].Options = append([]struct {
+							ID   string `json:"id"`
+							Text string `json:"text"`
+						}(nil), q.Options...)
+					}
+					if len(q.SelectedOptionIDs) > 0 {
+						qs[qi].SelectedOptionIDs = append([]string(nil), q.SelectedOptionIDs...)
+					}
+				}
+				aqCopy.Questions = qs
+			}
+			dst.AskQuestion = &aqCopy
+		}
+
+		if len(src.CompletedInteractions) > 0 {
+			for _, ci := range src.CompletedInteractions {
+				if (ci.Request == nil || ci.Request.AskQuestion == nil) &&
+					(ci.Response == nil || ci.Response.AskQuestion == nil) {
+					continue
+				}
+				dst.CompletedInteractions = append(dst.CompletedInteractions, ci)
+			}
+		}
+
+		if src.ErrorMessage != nil {
+			em := &struct {
+				Error struct {
+					UserErrorMessage  string `json:"userErrorMessage"`
+					ModelErrorMessage string `json:"modelErrorMessage"`
+					ShortError        string `json:"shortError"`
+					FullError         string `json:"fullError"`
+					ErrorCode         int    `json:"errorCode"`
+					ErrorID           string `json:"errorId"`
+					IsBenign          bool   `json:"isBenign"`
+				} `json:"error"`
+				ShouldShowUser  bool `json:"shouldShowUser"`
+				ShouldShowModel bool `json:"shouldShowModel"`
+			}{
+				ShouldShowUser: src.ErrorMessage.ShouldShowUser,
+			}
+			em.Error.UserErrorMessage = src.ErrorMessage.Error.UserErrorMessage
+			em.Error.ShortError = src.ErrorMessage.Error.ShortError
+			em.Error.ErrorCode = src.ErrorMessage.Error.ErrorCode
+			em.Error.IsBenign = src.ErrorMessage.Error.IsBenign
+			dst.ErrorMessage = em
+		}
+
+		if src.Error != nil {
+			dst.Error = &struct {
+				UserErrorMessage string `json:"userErrorMessage,omitempty"`
+				ShortError       string `json:"shortError"`
+				FullError        string `json:"fullError"`
+			}{
+				UserErrorMessage: src.Error.UserErrorMessage,
+				ShortError:       src.Error.ShortError,
+			}
+		}
+
+		out[i] = dst
+	}
+	return out
 }
 
 // ApplyGuestShareToStreamPayload enforces server-side FromStepIndex hard slicing,
 // host metadata scrubbing, and PendingInteraction sanitization for guest WebSocket streams.
 func ApplyGuestShareToStreamPayload(payload *StreamUpdatePayload, sh *auth.GuestShare) {
+	ApplyGuestShareToStreamPayloadForLang(payload, sh, i18n.GetLang())
+}
+
+// ApplyGuestShareToStreamPayloadForLang applies guest share slicing/redaction with 20-language
+// localization for synthetic guest-facing placeholders such as host_approval_wait.
+func ApplyGuestShareToStreamPayloadForLang(payload *StreamUpdatePayload, sh *auth.GuestShare, lang string) {
 	if payload == nil || sh == nil {
 		return
 	}
@@ -881,7 +1227,10 @@ func ApplyGuestShareToStreamPayload(payload *StreamUpdatePayload, sh *auth.Guest
 		fromStep = 0
 	}
 
-	// 1. Hard-clip Steps so earlier history NEVER leaves the gateway.
+	// 1. Hard-clip Steps so earlier history NEVER leaves the gateway, and scrub all host-private
+	// step internals (commands, tool calls/args, thinking traces, code actions, file URIs, screenshots,
+	// subagents, checkpoints, system messages, and host approval details) into a fresh slice without
+	// mutating the shared trajectory cache.
 	if len(payload.Steps) > 0 {
 		baseOff := payload.StepsOffset
 		if baseOff < fromStep {
@@ -890,25 +1239,62 @@ func ApplyGuestShareToStreamPayload(payload *StreamUpdatePayload, sh *auth.Guest
 				payload.Steps = []TrajectoryStep{}
 				payload.StepsOffset = payload.TotalSteps
 			} else {
-				payload.Steps = payload.Steps[drop:]
+				payload.Steps = sanitizeGuestTrajectorySteps(payload.Steps[drop:], sh)
 				payload.StepsOffset = fromStep
 			}
+		} else {
+			payload.Steps = sanitizeGuestTrajectorySteps(payload.Steps, sh)
 		}
 	}
 	if payload.StepsOffset <= fromStep {
 		payload.HasMoreSteps = false
 	}
 
-	// 2. Hard-clip Messages by StepIndex >= fromStep.
+	// 2. Hard-clip Messages fail-closed by effective step index >= fromStep and scrub heavy/host-private fields.
 	if len(payload.Messages) > 0 {
 		filtered := make([]CascadeMessageItem, 0, len(payload.Messages))
+		passedAnchor := fromStep == 0
 		for _, m := range payload.Messages {
-			if m.StepIndex != nil && *m.StepIndex < fromStep {
+			stepIdx, hasStep := guestMessageEffectiveStepIndex(m)
+			if hasStep {
+				if stepIdx < fromStep {
+					continue
+				}
+				passedAnchor = true
+			} else if strings.HasPrefix(m.ID, "pending-imm-") {
+				if payload.TotalSteps > 0 && fromStep > payload.TotalSteps {
+					continue
+				}
+				passedAnchor = true
+			} else if !passedAnchor {
 				continue
 			}
-			// Strip slash commands / local attachment URIs / host quotes from guest view.
+			// Drop host-internal cards that guest UI never renders and whose metadata is scrubbed.
+			if m.Type == "subagent" || m.Type == "workflow" || m.Type == "step_plan" {
+				continue
+			}
+			// Strip slash commands, local attachment URIs, host quotes, thinking traces, and raw tool details.
+			if m.Text == "" && m.Content != "" {
+				m.Text = m.Content
+			}
+			m.Content = ""
 			m.SlashCommands = nil
 			m.Artifacts = nil
+			m.Quotes = nil
+			m.Media = nil
+			m.ImageURLs = nil
+			m.ToolNames = nil
+			m.ToolDetails = nil
+			m.Thinking = ""
+			m.ThinkingDuration = ""
+			m.ThinkingBlocks = nil
+			m.Model = ""
+			m.ModelName = ""
+			m.Subagent = nil
+			m.Workflow = nil
+			m.StepPlan = nil
+			m.VoiceChat = nil
+			m.ClientMessageID = ""
 			filtered = append(filtered, m)
 		}
 		payload.Messages = filtered
@@ -918,13 +1304,25 @@ func ApplyGuestShareToStreamPayload(payload *StreamUpdatePayload, sh *auth.Guest
 	payload.NextOffset = 0
 	payload.IsFullSnapshot = true
 
-	// 3. Hard-clip TurnOutline by StartStepIndex / EndStepIndex >= fromStep.
+	// 3. Hard-clip TurnOutline fail-closed by StartStepIndex / EndStepIndex >= fromStep.
 	if len(payload.TurnOutline) > 0 {
 		turns := make([]TurnOutlineItem, 0, len(payload.TurnOutline))
+		passedTurnAnchor := fromStep == 0
 		for _, t := range payload.TurnOutline {
-			if t.StartStepIndex != nil && *t.StartStepIndex < fromStep {
+			if t.StartStepIndex != nil {
+				if *t.StartStepIndex < fromStep {
+					continue
+				}
+				passedTurnAnchor = true
+			} else if t.EndStepIndex != nil {
+				if *t.EndStepIndex < fromStep {
+					continue
+				}
+				passedTurnAnchor = true
+			} else if !passedTurnAnchor {
 				continue
 			}
+			t.Artifacts = nil
 			turns = append(turns, t)
 		}
 		payload.TurnOutline = turns
@@ -956,12 +1354,12 @@ func ApplyGuestShareToStreamPayload(payload *StreamUpdatePayload, sh *auth.Guest
 				Type:         "host_approval_wait",
 				TrajectoryID: sh.CascadeID,
 				StepIndex:    pi.StepIndex,
-				Title:        "等待机主在 App 确认操作",
+				Title:        guestHostApprovalWaitTitle(lang),
 			}
 		}
 	}
 
-	// 6. Scrub host private metadata (real title, workspace path, models, context, swarm, subagents).
+	// 6. Scrub host private metadata (real title, workspace path, models, context, swarm, subagents, CI).
 	payload.Title = sh.Title
 	payload.WorkspaceURI = ""
 	payload.CascadeConfigRaw = ""
@@ -986,6 +1384,8 @@ func ApplyGuestShareToStreamPayload(payload *StreamUpdatePayload, sh *auth.Guest
 	payload.SuggestedResponseSource = ""
 	payload.TaskProgress = nil
 	payload.ActivePlan = nil
+	payload.LiveTextTranslations = nil
+	payload.CIRuns = nil
 	payload.IsScheduledTask = false
 }
 
@@ -1064,4 +1464,44 @@ func (p *Proxy) ensureGuestCascadeMergeMode(cascadeID string) {
 		return
 	}
 	queueCoordMu.Unlock()
+}
+
+func guestQueueFullMessage(lang string, maxItems int) string {
+	return i18n.CatKVFor(lang, "proxy.guest_share.too_many_queued_messages_max_p1_whil", "p1", maxItems)
+}
+
+func guestShareReadOnlyMessage(lang string) string {
+	return i18n.CatFor(lang, "proxy.guest_share.host_switched_this_share_to_read_onl")
+}
+
+func guestMessageTooLongMessage(lang string, maxChars int) string {
+	return i18n.CatKVFor(lang, "proxy.guest_share.message_exceeds_the_p1_character_lim", "p1", maxChars)
+}
+
+func guestRateLimitedMessage(lang string) string {
+	return i18n.CatFor(lang, "proxy.guest_share.please_wait_a_moment_before_sending")
+}
+
+func guestTurnLimitReachedMessage(lang string, maxTurns int) string {
+	return i18n.CatKVFor(lang, "proxy.guest_share.guest_message_limit_reached_for_this", "p1", maxTurns)
+}
+
+func guestHostApprovalWaitTitle(lang string) string {
+	return i18n.CatFor(lang, "proxy.guest_share.waiting_for_host_to_confirm_in_app")
+}
+
+func guestElevatedPermissionConfirmMessage(lang string) string {
+	return i18n.CatFor(lang, "proxy.guest_share.current_conversation_permission_is_e")
+}
+
+func guestShareRevokedMessage(lang string) string {
+	return i18n.CatFor(lang, "proxy.guest_share.share_revoked_or_not_found")
+}
+
+func guestAskQuestionOnlyMessage(lang string) string {
+	return i18n.CatFor(lang, "proxy.guest_share.only_ask_question_interactions_are_p")
+}
+
+func guestAskQuestionInactiveMessage(lang string) string {
+	return i18n.CatFor(lang, "proxy.guest_share.this_question_is_no_longer_active")
 }

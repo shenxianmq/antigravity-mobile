@@ -241,13 +241,17 @@ extension ConversationListViewModel {
         saveCustomFolderOrder()
     }
 
-    func anchorAndRegisterVisibleFolders(from items: [ConversationItem]) {
-        guard !items.isEmpty else { return }
+    @discardableResult
+    func anchorAndRegisterVisibleFolders(from items: [ConversationItem]) -> Bool {
+        // Never anchor Demo Mode workspaces or auto-re-anchor when custom folder order is off;
+        // otherwise switching Desktop/Web back to automatic sort would get reverted on the next poll.
+        guard !settings.isDemoMode, folderOrderAnchored, !items.isEmpty else { return false }
         var earliestByFolder: [String: Date] = [:]
         var seenOrder: [String] = []
         for item in items where !item.isSubagent && !item.isSideQuestion && !item.isArchived {
             let fid = item.manualFolderID
             guard fid != ConversationItem.manualChatFolderID && !item.isPureChat else { continue }
+            guard !Self.isLeakedDemoFolderID(fid) else { continue }
             let created = item.serverCreatedAt
             if let prev = earliestByFolder[fid] {
                 if created < prev { earliestByFolder[fid] = created }
@@ -256,26 +260,18 @@ extension ConversationListViewModel {
                 seenOrder.append(fid)
             }
         }
-        guard !seenOrder.isEmpty else { return }
+        guard !seenOrder.isEmpty else { return false }
 
-        if !folderOrderAnchored {
-            let savedSet = Set(customFolderOrder)
-            let remaining = seenOrder
-                .filter { !savedSet.contains($0) }
-                .sorted { (earliestByFolder[$0] ?? .distantPast) > (earliestByFolder[$1] ?? .distantPast) }
-            customFolderOrder = customFolderOrder + remaining
-            folderOrderAnchored = true
+        let savedSet = Set(customFolderOrder)
+        let brandNew = seenOrder
+            .filter { !savedSet.contains($0) }
+            .sorted { (earliestByFolder[$0] ?? .distantPast) > (earliestByFolder[$1] ?? .distantPast) }
+        if !brandNew.isEmpty {
+            customFolderOrder = brandNew + customFolderOrder
             saveCustomFolderOrder()
-        } else {
-            let savedSet = Set(customFolderOrder)
-            let brandNew = seenOrder
-                .filter { !savedSet.contains($0) }
-                .sorted { (earliestByFolder[$0] ?? .distantPast) > (earliestByFolder[$1] ?? .distantPast) }
-            if !brandNew.isEmpty {
-                customFolderOrder = brandNew + customFolderOrder
-                saveCustomFolderOrder()
-            }
+            return true
         }
+        return false
     }
 
     public func reorderableFolderPeerCount(for folderID: String, in sections: [WorkspaceSection]) -> Int {
@@ -296,7 +292,7 @@ extension ConversationListViewModel {
         in sections: [WorkspaceSection]
     ) {
         var nextOrder = customFolderOrder
-        if settings.conversationListOrder == .recentActivity && settings.sortProjectFoldersByRecentActivity {
+        if !folderOrderAnchored || (settings.conversationListOrder == .recentActivity && settings.sortProjectFoldersByRecentActivity) {
             let existingOrderSet = Set(nextOrder)
             let oppositePeers = sections
                 .filter { section in
@@ -309,6 +305,7 @@ extension ConversationListViewModel {
             }
         }
         customFolderOrder = ConversationManualOrder.merging(reordered, into: nextOrder)
+        folderOrderAnchored = !customFolderOrder.isEmpty
         if settings.sortProjectFoldersByRecentActivity {
             settings.sortProjectFoldersByRecentActivity = false
         }
@@ -1068,7 +1065,7 @@ extension ConversationListViewModel {
 
     @MainActor
     public func setConversationUnread(for item: ConversationItem, unread: Bool) async {
-        guard !item.isDraft, !item.isArchived, let url = settings.serverURL else { return }
+        guard !item.isDraft, !item.isSideQuestion, !item.isArchived, let url = settings.serverURL else { return }
         if let idx = conversations.firstIndex(where: { $0.id == item.id }) {
             conversations[idx] = conversations[idx].withUnread(unread)
         }
@@ -1198,10 +1195,13 @@ extension ConversationListViewModel {
                     guard ConnectionManager.shared.isVpnActive, !ConnectionManager.shared.isDirectWifi else {
                         return false
                     }
-                    guard let lanKey = NetworkStatus.normalizedEndpointKey(settings.lanServerURL) else {
+                    let hasDirectCandidate = (NetworkStatus.normalizedEndpointKey(settings.lanServerURL) != nil)
+                        || (settings.customServerURL.map { NetworkTransport.isLocalOrPrivateHost($0) } ?? false)
+                    guard hasDirectCandidate else {
                         return false
                     }
-                    return NetworkStatus.normalizedEndpointKey(settings.activeServerURL) != lanKey
+                    let activeIsPrivateDirect = settings.activeServerURL.map { NetworkTransport.isLocalOrPrivateHost($0) } ?? false
+                    return !activeIsPrivateDirect
                 }()
                 if probeStale || needsVpnLanCheck || !eventsClient.isConnected || quotaResponse?.hasDisplayableCurrentAccountQuota != true {
                     Task {
@@ -1213,7 +1213,10 @@ extension ConversationListViewModel {
             eventsClient.reconnectIfStale()
         }
 
-        await fetchConversations(isBackgroundPoll: !conversations.isEmpty)
+        await fetchConversations(
+            isBackgroundPoll: !conversations.isEmpty,
+            bypassETag: syncWarningMessage != nil
+        )
         Task {
             await RoamingDraftSyncManager.shared.pullIncrementalIfPaired()
         }
@@ -1224,7 +1227,9 @@ extension ConversationListViewModel {
         guard settings.isPaired else { return }
         ConnectionManager.shared.ensureStarted()
         if !settings.isDemoMode {
-            let isLinkUnhealthy = !eventsClient.isConnected || eventsClient.linkState() != .connected
+            let isLinkUnhealthy = !eventsClient.isConnected
+                || eventsClient.linkState() != .connected
+                || syncWarningMessage != nil
             let switchedToLan = await ConnectionManager.shared.probeLanFastIfNeeded(
                 force: isLinkUnhealthy,
                 timeout: 0.65
@@ -1246,7 +1251,14 @@ extension ConversationListViewModel {
                 eventsClient.reconnectIfStale()
             }
         }
-        await fetchConversations(isBackgroundPoll: false)
+        // Manual pull-to-refresh always bypasses ETag so the user gets a guaranteed fresh snapshot.
+        conversationsListETag = nil
+        await fetchConversationsInternal(
+            isBackgroundPoll: false,
+            bypassETag: true,
+            isUserInitiated: true,
+            retryToken: nil
+        )
         Task {
             await RoamingDraftSyncManager.shared.pullIncrementalIfPaired(force: true)
         }

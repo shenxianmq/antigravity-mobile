@@ -143,9 +143,17 @@ function initApp() {
   });
 
   let videoPreviewOpenSeq = 0;
+  let videoPreviewFetchCtrl = null;
+  const abortVideoPreviewFetch = () => {
+    if (videoPreviewFetchCtrl) {
+      try { videoPreviewFetchCtrl.abort(); } catch (_) {}
+      videoPreviewFetchCtrl = null;
+    }
+  };
   window.openVideoPreviewModal = function openVideoPreviewModal(url, title = "") {
     if (!url) return;
     if (typeof isSafeURL === "function" && !isSafeURL(url) && !String(url).startsWith("blob:")) return;
+    abortVideoPreviewFetch();
     const openSeq = ++videoPreviewOpenSeq;
     let overlay = document.getElementById("mgy-video-preview-modal");
     if (!overlay) {
@@ -162,6 +170,7 @@ function initApp() {
       document.body.appendChild(overlay);
       const closeModal = () => {
         videoPreviewOpenSeq++;
+        abortVideoPreviewFetch();
         const v = overlay.querySelector("video");
         if (v) {
           v.pause();
@@ -255,31 +264,54 @@ function initApp() {
             assignSrc(URL.createObjectURL(blob), true);
             return;
           }
-          assignSrc(url, false);
-          // Only background-cache same-origin HTTP 200 non-opaque clips (<= 25 MB).
+          // Avoid downloading uncached videos twice concurrently: probe HEAD first;
+          // small same-origin clips (<= 8 MB) fetch once, cache, and play from Blob;
+          // larger or cross-origin videos stream directly via <video src>.
           let isSameOriginUrl = false;
           try {
-            isSameOriginUrl = new URL(url, location.origin).origin === location.origin;
+            if (typeof location !== "undefined" && typeof URL === "function") {
+              isSameOriginUrl = new URL(url, location.origin).origin === location.origin;
+            }
           } catch (_) {}
-          if (!isSameOriginUrl) return;
-          const maxInlineCacheBytes = Math.min(25 * 1024 * 1024, (typeof PersistentStepsCache !== "undefined" ? PersistentStepsCache.getMediaMaxMB() : 1024) * 1024 * 1024);
-          fetch(url, { method: "HEAD", credentials: "same-origin" }).then((headResp) => {
-            if (!headResp.ok || headResp.status !== 200 || headResp.type === "opaque") return;
-            const len = Number(headResp.headers.get("content-length") || "0");
-            if (!Number.isFinite(len) || len <= 0 || len > maxInlineCacheBytes) return;
-            return fetch(url, { credentials: "same-origin" }).then(async (resp) => {
-              if (!resp.ok || resp.status !== 200 || resp.type === "opaque") return;
-              const blob = await resp.blob();
-              if (blob.size > maxInlineCacheBytes) return;
+          if (!isSameOriginUrl || typeof fetch !== "function") {
+            assignSrc(url, false);
+            return;
+          }
+          const maxInlineCacheBytes = Math.min(8 * 1024 * 1024, (typeof PersistentStepsCache !== "undefined" ? PersistentStepsCache.getMediaMaxMB() : 1024) * 1024 * 1024);
+          const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+          videoPreviewFetchCtrl = ctrl;
+          try {
+            const headResp = await fetch(url, { method: "HEAD", credentials: "same-origin", signal: ctrl?.signal });
+            if (openSeq !== videoPreviewOpenSeq || overlay.classList.contains("hidden")) return;
+            const len = Number(headResp.headers?.get?.("content-length") || "0");
+            if (!headResp.ok || headResp.status !== 200 || headResp.type === "opaque" || !Number.isFinite(len) || len <= 0 || len > maxInlineCacheBytes) {
+              assignSrc(url, false);
+              return;
+            }
+            const resp = await fetch(url, { credentials: "same-origin", signal: ctrl?.signal });
+            if (openSeq !== videoPreviewOpenSeq || overlay.classList.contains("hidden")) return;
+            if (!resp.ok || resp.status !== 200 || resp.type === "opaque") {
+              assignSrc(url, false);
+              return;
+            }
+            const blob = await resp.blob();
+            if (openSeq !== videoPreviewOpenSeq || overlay.classList.contains("hidden")) return;
+            if (blob.size <= maxInlineCacheBytes && typeof Headers === "function" && typeof Response === "function") {
               const headers = new Headers(resp.headers);
               headers.set("x-mgy-cached-at", String(Date.now()));
               headers.set("x-mgy-cached-bytes", String(blob.size));
-              await cache.put(url, new Response(blob, { status: 200, headers }));
+              cache.put(url, new Response(blob, { status: 200, headers })).catch?.(() => {});
               if (typeof PersistentStepsCache !== "undefined") {
                 PersistentStepsCache.pruneExpired().catch(() => {});
               }
-            });
-          }).catch(() => {});
+            }
+            assignSrc(URL.createObjectURL(blob), true);
+          } catch (err) {
+            if (err?.name === "AbortError" || openSeq !== videoPreviewOpenSeq || overlay.classList.contains("hidden")) return;
+            assignSrc(url, false);
+          } finally {
+            if (videoPreviewFetchCtrl === ctrl) videoPreviewFetchCtrl = null;
+          }
         }).catch(() => assignSrc(url, false));
       } else {
         assignSrc(url, false);
@@ -435,6 +467,7 @@ function initApp() {
       .replace(/(authorization\s*[:=]\s*(?:bearer|basic)\s+|(?:bearer|basic)\s+)([A-Za-z0-9._\-+/=]{6,})/gi, "$1<redacted>")
       .replace(/(\b(?:set-cookie|cookie)\s*[:=]\s*["']?)([^\r\n;"]+)/gi, "$1<redacted>")
       .replace(/([?&](?:token|auth_token|access_token|refresh_token|device_token|relay_token|session_token|id_token|code|pair_code|invite_code|pk|secret|client_secret|hub_secret|key|api_key|apikey|auth|csrf|csrf_token|ticket|ws_ticket|jwt|sig|signature|x-amz-signature|x-amz-security-token|x-amz-credential)=)([^&\s"']+)/gi, "$1<redacted>")
+      .replace(/([#&]g=)([^&\s"']+)/gi, "$1<redacted>")
       .replace(/(\b(?:[a-z0-9_-]*_token|token|csrf|pair_code|pairing_code|invite_code|secret|hub_secret|client_secret|password|passwd|api_key|apikey|device_key|private_key|x-auth-token|x-admin-token|x-mgy-hub-token|x-codeium-csrf-token|x-amz-signature|x-amz-security-token|jwt|sig|signature|agy_dt|pk)["']?\s*[:=]\s*["']?)([^\s"&,;'\}\]]+)/gi, "$1<redacted>")
       .replace(/(--[a-z0-9_-]*(?:token|secret|password|passwd|api[_-]?key|csrf|auth)[a-z0-9_-]*(?:\s*=\s*|\s+))(?:"[^"]*"|'[^']*'|[^\s"',;\]\)\}]+)/gi, "$1<redacted>")
       .replace(/\bmgyr1\.[A-Za-z0-9._~+/=-]{6,}/g, "<redacted>")
@@ -861,6 +894,7 @@ function initApp() {
     closeSettingsSheet();
   });
   document.getElementById("btn-launch-upstream-settings")?.addEventListener("click", launchUpstreamFromSettings);
+  document.getElementById("btn-stop-upstream-settings")?.addEventListener("click", stopUpstreamFromSettings);
   document.getElementById("btn-rescan-gateway")?.addEventListener("click", rescanGateway);
   document.getElementById("btn-export-diag-logs")?.addEventListener("click", () => {
     triggerHaptic("light");
@@ -1082,7 +1116,14 @@ function initApp() {
 
   // Action Button (Send / Stop / Voice Mode / Hangup)
   const sendBtn = document.getElementById("btn-send");
+  if (sendBtn && typeof window.bindSendButtonLongPress === "function") {
+    window.bindSendButtonLongPress(sendBtn);
+  }
   sendBtn?.addEventListener("click", () => {
+    if (Number(sendBtn.dataset.suppressClickUntil || 0) > Date.now()) {
+      sendBtn.dataset.suppressClickUntil = "0";
+      return;
+    }
     const isRunning = isCascadeRunning(activeCascadeId);
     const hasContextItems = !!(window.Phase3?.contextItems?.length);
     const hasContent = (document.getElementById("chat-input")?.value.trim().length > 0) || (pendingImages && pendingImages.length > 0) || (typeof pendingAttachments !== "undefined" && pendingAttachments.length > 0) || !!getSelectedSlashCommand() || hasContextItems;
@@ -1101,15 +1142,24 @@ function initApp() {
     }
   });
 
-  // Voice Mode Toggle in Settings
+  // Voice Mode Toggle & Antigravity Voice Picker in Settings
   const voiceModeCheckbox = document.getElementById("settings-enable-voice-mode");
+  const voiceNameSelect = document.getElementById("settings-voice-name-select");
   if (voiceModeCheckbox && typeof WebVoiceCallManager !== "undefined") {
     voiceModeCheckbox.checked = WebVoiceCallManager.isVoiceModeEnabled();
     voiceModeCheckbox.addEventListener("change", (e) => {
       WebVoiceCallManager.setVoiceModeEnabled(!!e.target.checked);
+      WebVoiceCallManager.syncVoiceSettingsUI?.();
       window.syncSettingsSummaries?.();
       window.Phase3?.syncHoldVoiceUi?.();
     });
+    if (voiceNameSelect) {
+      voiceNameSelect.addEventListener("change", (e) => {
+        WebVoiceCallManager.setVoiceName?.(e.target.value);
+      });
+    }
+    WebVoiceCallManager.syncVoiceSettingsUI?.();
+    WebVoiceCallManager.refreshVoiceSettings?.();
   }
 
   // Language Selector in Settings (supports system / zh-CN / zh-Hant / en / ja / tr / vi / ko / pt-BR / ru / es / de)
@@ -1130,7 +1180,8 @@ function initApp() {
     else if (scale === "comfortable") document.body.classList.add("font-comfortable");
     else if (scale === "large") document.body.classList.add("font-large");
   };
-  const rawSavedFontScale = localStorage.getItem("antigravity_font_scale") || "default";
+  let rawSavedFontScale = "default";
+  try { rawSavedFontScale = localStorage.getItem("antigravity_font_scale") || "default"; } catch (_) {}
   const savedFontScale = ["compact", "default", "comfortable", "large"].includes(rawSavedFontScale)
     ? rawSavedFontScale
     : "default";
@@ -1139,7 +1190,7 @@ function initApp() {
     fontSelect.value = savedFontScale;
     fontSelect.addEventListener("change", (e) => {
       const val = e.target.value;
-      localStorage.setItem("antigravity_font_scale", val);
+      try { localStorage.setItem("antigravity_font_scale", val); } catch (_) {}
       applyFontScaleClass(val);
     });
   }

@@ -1,7 +1,9 @@
 # Multigravity 📱✨
 
 <p align="center">
-  <a href="README.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <a href="README_EN.md">English</a> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a> &nbsp;|&nbsp; <a href="README_TR.md">Türkçe</a> &nbsp;|&nbsp; <a href="README_VI.md">Tiếng Việt</a> &nbsp;|&nbsp; <a href="README_KO.md">한국어</a> &nbsp;|&nbsp; <a href="README_PT_BR.md">Português (BR)</a> &nbsp;|&nbsp; <a href="README_RU.md">Русский</a> &nbsp;|&nbsp; <a href="README_ES.md">Español</a> &nbsp;|&nbsp; <a href="README_DE.md">Deutsch</a> &nbsp;|&nbsp; <a href="README_FR.md">Français</a> &nbsp;|&nbsp; <b>Bahasa Indonesia</b> &nbsp;|&nbsp; <a href="README_TH.md">ไทย</a> &nbsp;|&nbsp; <a href="README_IT.md">Italiano</a> &nbsp;|&nbsp; <a href="README_PL.md">Polski</a> &nbsp;|&nbsp; <a href="README_AR.md">العربية</a> &nbsp;|&nbsp; <a href="README_UK.md">Українська</a> &nbsp;|&nbsp; <a href="README_HE.md">עברית</a> &nbsp;|&nbsp; <a href="README_MS.md">Bahasa Melayu</a>
+  <a href="README.md">English</a> &nbsp;|&nbsp; <a href="README_ZH.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a>
+  <br />
+  <sub><a href="README_TR.md">Türkçe</a> &nbsp;|&nbsp; <a href="README_VI.md">Tiếng Việt</a> &nbsp;|&nbsp; <a href="README_KO.md">한국어</a> &nbsp;|&nbsp; <a href="README_PT_BR.md">Português (BR)</a> &nbsp;|&nbsp; <a href="README_RU.md">Русский</a> &nbsp;|&nbsp; <a href="README_ES.md">Español</a> &nbsp;|&nbsp; <a href="README_DE.md">Deutsch</a> &nbsp;|&nbsp; <a href="README_FR.md">Français</a> &nbsp;|&nbsp; <b>Bahasa Indonesia</b> &nbsp;|&nbsp; <a href="README_TH.md">ไทย</a> &nbsp;|&nbsp; <a href="README_IT.md">Italiano</a> &nbsp;|&nbsp; <a href="README_PL.md">Polski</a> &nbsp;|&nbsp; <a href="README_AR.md">العربية</a> &nbsp;|&nbsp; <a href="README_UK.md">Українська</a> &nbsp;|&nbsp; <a href="README_HE.md">עברית</a> &nbsp;|&nbsp; <a href="README_MS.md">Bahasa Melayu</a></sub>
 </p>
 
 
@@ -31,13 +33,13 @@
 </p>
 
 <p align="center">
-  🌐 <b>Situs Resmi</b>: <a href="https://multigravity.app/id.html">multigravity.app/id.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">Unduh untuk iOS</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">Beta Publik</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">Rilis Terbaru v1.3.7</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">Kanal Beta</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">Grup WeChat</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">Dukung</a>
+  🌐 <b>Situs Resmi</b>: <a href="https://multigravity.app/id.html">multigravity.app/id.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">Unduh untuk iOS</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">Beta Publik</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">Rilis Terbaru v1.3.8</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">Kanal Beta</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">Grup WeChat</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">Dukung</a>
 </p>
 
 > 🎉 **Multigravity untuk iOS kini tersedia resmi di Apple App Store!**  
 > Tanpa kompilasi manual atau penandatanganan mandiri. Unduh langsung dari **[App Store](https://apps.apple.com/app/id6835508934)** (tersedia di 174 negara dan wilayah, termasuk Indonesia dan AS; dilengkapi **Mode Demo offline** bawaan tanpa konfigurasi); atau ikuti **[Beta Publik TestFlight](https://testflight.apple.com/join/YM7f4aSK)** untuk mencoba rilis pratinjau lebih awal.
 
-https://github.com/user-attachments/assets/f715609b-1546-44de-937d-72d7efa6b40f
+https://github.com/user-attachments/assets/236e2151-63ba-4f9b-81dc-a1bfb3efb05a
 
 ---
 
@@ -86,7 +88,7 @@ irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mob
 
 ### 2. Pasang atau Buka Klien Mobile / Web
 - **iOS**: 🎉 Resmi hadir di Apple App Store! Pasang langsung dalam satu ketukan lewat **[App Store](https://apps.apple.com/app/id6835508934)** (antarmuka asli **20 bahasa: 简体中文 / 繁體中文 / English / 日本語 / Türkçe / Tiếng Việt / 한국어 / Português (BR) / Русский / Español / Deutsch / Français / Bahasa Indonesia / ไทย / Italiano / Polski / العربية / Українська / עברית / Bahasa Melayu**), gabung ke **[Beta Publik TestFlight](https://testflight.apple.com/join/YM7f4aSK)**, atau pasang `Multigravity-*-unsigned.ipa` terbaru melalui sideload dari **[Kanal Beta](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)** (IPA tanpa tanda tangan hanya dirilis di kanal Beta; rilis iOS stabil didistribusikan via App Store; untuk membangun dari kode sumber, lihat [Panduan Build Lokal & Debugging Perangkat iOS](docs/ios_build_guide_en.md)).
-- **Android**: Unduh `Multigravity-v1.3.7.apk` langsung dari [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) (ditandatangani dengan release keystore pribadi kami, dilengkapi pembaruan dalam aplikasi terverifikasi SHA-256 di **Pengaturan → Tentang → Versi** serta pelacakan [Obtainium](https://github.com/ImranR98/Obtainium); pengguna `v1.2.7`–`v1.3.6` dapat memperbarui langsung tanpa hapus instalasi, sedangkan pengguna `v1.2.6` atau lebih lama perlu menghapus instalasi sekali terlebih dahulu).
+- **Android**: Unduh `Multigravity-v1.3.8.apk` langsung dari [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) (ditandatangani dengan release keystore pribadi kami, dilengkapi pembaruan dalam aplikasi terverifikasi SHA-256 di **Pengaturan → Tentang → Versi** serta pelacakan [Obtainium](https://github.com/ImranR98/Obtainium); pengguna `v1.2.7`–`v1.3.7` dapat memperbarui langsung tanpa hapus instalasi, sedangkan pengguna `v1.2.6` atau lebih lama perlu menghapus instalasi sekali terlebih dahulu).
 - **Web Desktop PC / PWA Mobile**: Tidak perlu memasang aplikasi. Buka subdomain permanen khusus Anda (`https://<8hex>.multigravity.app`) yang ditampilkan di konsol `mgy` untuk menggunakan **Workbench Desktop (non-PWA)** secara penuh di PC atau tambahkan PWA mobile (`/?view=pwa`) ke Layar Utama — terenkripsi E2EE penuh dan otomatis mengikuti pergantian node tanpa pairing ulang.
 - **🧪 Kanal Beta Bergulir (Pratinjau / Sideload)**: Kunjungi **[Kanal Beta GitHub](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)** permanen untuk memperoleh biner gateway pratinjau terbaru, APK Beta Android yang ditandatangani dengan kunci yang sama, serta **IPA iOS tanpa tanda tangan**. Di desktop, jalankan `mgy update --beta` (atau pasang dengan `MGY_CHANNEL=beta`) untuk mengikuti rilis beta — pengguna Stable tidak terdampak, dan `mgy update` dapat kembali ke Stable kapan saja.
 
@@ -201,7 +203,7 @@ Klien Mobile (iOS / Android / PWA) ──[LAN / Tailscale / Zero-Knowledge E2EE 
 mgy                  # Jalankan gateway di latar depan dan cetak kode QR pairing (Bahasa Indonesia: mgy --lang id)
 mgy service install  # Daftarkan layanan latar mulai otomatis asli (Windows Task Scheduler / macOS launchd / Linux systemd)
 mgy service status   # Periksa status & log layanan (mendukung start / stop / restart / logs -f / uninstall)
-mgy update           # Periksa & perbarui mandiri gateway mgy (mendukung versi tertentu, mis. mgy update v1.3.7)
+mgy update           # Periksa & perbarui mandiri gateway mgy (mendukung versi tertentu, mis. mgy update v1.3.8)
 mgy pair             # Buat kode QR pairing baru (mendukung -copy / -uri / -hub untuk kode Hub 6 karakter)
 mgy hub              # Jalankan Hub multi-host (otomatis memindai host mgy LAN; mendukung -headless)
 mgy hub pair <name>  # Pasangkan host mgy LAN yang ditemukan dengan kode konfirmasi 6 karakter
@@ -246,20 +248,20 @@ make test           # Jalankan unit test dan pengujian integrasi Go
 
 ## ⚖️ Perbandingan: Cara Menggunakan Google Antigravity di Ponsel
 
-| Kemampuan | Remote Control Resmi (Web PWA) | Remote Desktop (RDP / RustDesk / VNC) | Wrapper Multi-Agent Pihak Ketiga | **Multigravity (Pendamping Lokal Asli)** |
+| Kemampuan | Antigravity Mobile & Web Resmi | Remote Desktop (RDP / RustDesk / VNC) | Wrapper Multi-Agent Pihak Ketiga | **Multigravity (Pendamping Lokal Native · MIT)** |
 | :--- | :--- | :--- | :--- | :--- |
-| **Aplikasi Asli iOS / iPadOS / Android** | Hanya browser / Web PWA | Penampil streaming layar generik | UI wrapper terpisah (bervariasi) | **SwiftUI Asli (App Store) + Jetpack Compose (Android)** |
-| **Mempertahankan Harness Antigravity Lokal Resmi** | Ya | Ya (melalui GUI desktop penuh) | Mengganti atau membungkus harness / MCP / skills | **Ya — gateway Go lokal `mgy` terhubung langsung ke Antigravity resmi** |
-| **Persetujuan Layar Kunci & Dynamic Island** | Push browser (terbatas di iOS) | Tidak ada (harus membuka penampil layar) | Terbatas / berbeda tiap platform | **Izinkan/Tolak APNs asli di Layar Kunci, Dynamic Island & Live Activities** |
-| **Kuota 5 Jam / Mingguan, Cache Hit & Audit Token** | Status dasar | Hanya di layar desktop | Sering tidak menyinkronkan kuota Antigravity | **Pengukur 5 pool 5 jam/7 hari, Widget iOS, peta panas 20 minggu & peringatan penurunan cache** |
-| **Berjalan di Host macOS / Linux / Enterprise / GCP** | Bergantung peluncuran cloud & kebijakan organisasi | Memerlukan host remote desktop terbuka | Bergantung dukungan API penyedia / ACP | **Ya — gateway lokal mandiri via LAN, Tailscale, Cloudflare, atau relay E2EE** |
-| **Enkripsi Zero-Knowledge & Telemetri** | Relay sesi berbasis cloud | Bergantung server relay | Bergantung backend vendor | **Enkripsi ujung-ke-ujung (`mgy-e2ee-v1`), nol pelacakan, open-source MIT** |
-| **Biaya & Pratinjau Offline** | Gratis (dengan paket Google AI) | Gratis / Berbayar | Gratis / Berlangganan | **100% Gratis & MIT, tanpa paywall, Mode Demo iOS offline bawaan** |
+| **Dukungan OS, Perangkat & Wilayah** | Wajib iOS 26+ / Android 14+ (tanpa tablet Android Wi-Fi); kecuali EEA, Inggris, Swiss & Gemini Enterprise | Penampil streaming layar umum | UI wrapper terpisah (bervariasi) | **iOS 17+ / iPad / iPhone Duo (App Store), Android 8.0+ (ponsel & tablet, APK bertanda tangan) & Web; tersedia global termasuk EEA/UK/Enterprise** |
+| **Bahasa & AI Assist** | UI hanya bahasa Inggris | Mencerminkan layar desktop | Tergantung penyedia | **20 bahasa native UI & notifikasi (termasuk Bahasa Indonesia) + terjemahan malas AI Assist & saran prompt** |
+| **Persetujuan Layar Kunci & Dynamic Island** | Notifikasi push tersamar; tanpa Dynamic Island, Live Activities, atau widget beranda | Tidak ada (harus membuka penampil layar) | Terbatas / tergantung platform | **Izinkan/Tolak APNs layar kunci, langkah langsung Dynamic Island, Live Activities, CarPlay & watchOS mandiri (`v1.3.9 Beta`)** |
+| **Kuota 5j/7h, Cache & Multi-Akun** | Tanpa widget kuota 5j/mingguan, heatmap token, atau ganti multi-akun | Hanya di jendela desktop | Sering tanpa sinkronisasi kuota Antigravity | **Pengukur 5 pool 5j/7h, widget native iOS/Android, heatmap 20 minggu, Context Breakdown & ganti multi-akun** |
+| **Alat Workbench Power-User** | Tanpa terminal PTY, Git Commit/Push, Fork/Rollback, Live Voice, `/btw`, atau unggahan audio/video/ZIP | GUI desktop penuh (perlu zoom) | Mengganti/membungkus harness / MCP / skills | **Terminal PTY, Git Commit & Push, Rollback/Fork, panggilan suara dupleks, laci `/btw`, Otomasi, media/ZIP 200MB & `/swarm` Hive** |
+| **Arsitektur, Cloud vs Lokal & Privasi** | Closed-source relay cloud Google & WebRTC; punya Cloud Remote Agents saat laptop mati (Workspace mati secara default) | Perlu sesi grafis terbuka & relay vendor | Bergantung API / backend eksternal | **ConnectRPC self-hosted (macOS/Linux/NAS/Windows) + E2EE (`mgy-e2ee-v1`) tanpa mengekspos token OAuth; tetap terhubung saat ganti akun PC, LAN/Tailscale/IPv6/Docker `mgy-relay` (`v1.3.9 Beta`) & Hub** |
+| **Lisensi, Biaya & Pratinjau Offline** | Gratis (dengan Akun Google); closed-source | Gratis / Berbayar | Gratis / Langganan | **100% Gratis & open-source MIT, nol telemetri, tanpa paywall, Mode Demo offline 5 detik bawaan** |
 
-## ❓ Pertanyaan Umum (FAQ)
+## ❓ FAQ
 
-- **Bisakah menggunakan Google Antigravity di ponsel? Apakah ada aplikasi asli resmi iOS atau Android?**  
-  Per Desember 2026, daftar Google Play Store untuk `Google Antigravity` menyasar **Googlebook OS** alih-alih ponsel biasa, dan belum ada aplikasi iOS mandiri resmi — jalur mobile resmi Google adalah Remote Control berbasis browser (Web PWA), sementara aplikasi toko lain bernama "Antigravity" adalah aplikasi drone. **Multigravity** (`GHSaiMo/antigravity-mobile`, [multigravity.app/id.html](https://multigravity.app/id.html)) adalah **aplikasi pendamping asli open-source MIT 100% gratis dan independen untuk iOS (App Store) serta Android (APK bertanda tangan + beta Google Play)** lengkap dengan persetujuan perintah APNs di Layar Kunci, pelacakan progres di Dynamic Island, widget kuota 5 jam/7 hari di Layar Utama/Layar Kunci, dan pemantauan `/swarm` penuh.
+- **Google sudah merilis aplikasi resmi Antigravity Mobile — mengapa memilih Multigravity (atau memakai keduanya)?**  
+  Google merilis aplikasi native **Antigravity Mobile** pada Desember 2026 (`iOS 26+` / `Android 14+`), sangat cocok jika Anda fokus menjalankan **Remote Agents** cloud Google saat laptop tertutup. **Multigravity** (`GHSaiMo/antigravity-mobile`, [multigravity.app/id.html](https://multigravity.app/id.html)) melengkapinya tanpa konflik sebagai **workbench seluler local-first 100% gratis dan open-source MIT**, pilihan tepat bila Anda butuh: ketersediaan di **EEA / Inggris / Swiss**, **Gemini Enterprise**, atau Workspace terbatas; dukungan **iOS 17–25**, **Android 8–13**, **tablet Android**, atau pasang APK langsung tanpa Google Play; **20 bahasa native (termasuk Bahasa Indonesia)** & terjemahan AI; **persetujuan satu ketuk Dynamic Island**, Live Activities, dan **widget kuota 5j/7h iOS/Android**; **terminal PTY, Git Commit & Push, rollback kode, suara dupleks, `/btw`, dan unggahan media/ZIP 200MB** di ponsel; atau **E2EE zero-knowledge** yang dapat diaudit lewat LAN, Tailscale, IPv6, atau relay mandiri. *(Catatan: aplikasi "Antigravity" lain di toko adalah aplikasi drone.)*
 - **Apa bedanya Multigravity dengan `multigravity-pro` atau wrapper pihak ketiga seperti T3 Code?**  
   Multigravity murni merupakan **pendamping mobile & jarak jauh** (biner CLI `mgy`, situs resmi [multigravity.app/id.html](https://multigravity.app/id.html)) untuk Antigravity IDE/CLI lokal resmi Anda — **bukan** launcher multi-profil desktop (`multigravity-pro`) dan **bukan** coding harness pihak ketiga. Instans Antigravity lokal resmi Anda mengeksekusi setiap panggilan model, skill, server MCP, dan worker `/swarm` secara asli di komputer Anda sendiri.
 - **Apakah Multigravity mengunggah kode sumber atau kredensial akun Google saya ke cloud pihak ketiga?**  
@@ -291,11 +293,19 @@ Bergabunglah dengan grup Telegram resmi kami **[t.me/mgyapp](https://t.me/mgyapp
 <a id="wechat-group"></a>
 ### 💬 Grup Pengguna WeChat
 
-Pindai kode QR di bawah ini di WeChat untuk menambahkan teman, lalu cantumkan **`mgy`** pada catatan permintaan pertemanan agar diundang ke **Grup Pengguna WeChat mgy**:
+Pindai kode QR utama di bawah ini di WeChat untuk menambahkan teman, lalu cantumkan **`mgy`** pada catatan permintaan pertemanan agar diundang ke **Grup Pengguna WeChat mgy**. Jika akun ini tidak dapat ditambahkan, buka kode QR cadangan di bawah:
 
 <p align="center">
-  <img src="images/wechat_group.jpg" alt="Kode QR Teman WeChat mgy (tulis mgy untuk masuk grup)" width="260" />
+  <img src="images/wechat_group.jpg" alt="Kode QR Grup WeChat Multigravity (tulis mgy untuk masuk grup)" width="260" />
 </p>
+
+<details>
+  <summary>Tidak bisa ditambahkan? Lihat kode QR WeChat cadangan</summary>
+  <p align="center">
+    <img src="images/wechat_group_backup.jpg" alt="Kode QR WeChat Cadangan Multigravity (tulis mgy untuk masuk grup)" width="260" /><br/>
+    <sub>Jika akun WeChat di atas tidak dapat ditambahkan, pindai kode QR cadangan ini dan tulis <b>mgy</b> pada catatan permintaan.</sub>
+  </p>
+</details>
 
 ---
 

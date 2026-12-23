@@ -48,21 +48,8 @@ class RouteFailoverInterceptor(
     private val prefs: PreferencesManager,
     private val connectionManager: ConnectionManager?
 ) : okhttp3.Interceptor {
-    private fun canSafelyFailover(request: Request, error: IOException): Boolean {
-        if (request.body?.isOneShot() == true) {
-            return false
-        }
-        val method = request.method.uppercase()
-        if (method == "GET" || method == "HEAD") {
-            return true
-        }
-        // For state-mutating requests (POST/PUT/PATCH/DELETE), only failover on pre-transmission
-        // connection establishment errors — never on read SocketTimeoutException after payload dispatch.
-        return error is java.net.ConnectException ||
-            error is java.net.UnknownHostException ||
-            error is java.net.NoRouteToHostException ||
-            (error is java.net.SocketTimeoutException && error.message?.contains("connect", ignoreCase = true) == true)
-    }
+    private fun canSafelyFailover(request: Request, error: IOException): Boolean =
+        Companion.canSafelyFailover(request, error)
 
     private fun isSafeReadRequest(request: Request): Boolean {
         if (request.body?.isOneShot() == true) return false
@@ -106,6 +93,31 @@ class RouteFailoverInterceptor(
     }
 
     companion object {
+        internal fun canSafelyFailover(request: Request, error: IOException): Boolean {
+            if (request.body?.isOneShot() == true) {
+                return false
+            }
+            val isConnectTimeout = error is java.net.SocketTimeoutException &&
+                error.message?.contains("connect", ignoreCase = true) == true
+            val isReadTimeout = error is java.net.SocketTimeoutException && !isConnectTimeout
+            // A file download that already exhausted its full read timeout should surface the timeout
+            // immediately so the user can retry or cancel, rather than chaining another full timeout
+            // window across relay failover nodes behind the "Downloading..." dialog.
+            if (isReadTimeout && request.url.encodedPath.endsWith("/api/v1/files/raw")) {
+                return false
+            }
+            val method = request.method.uppercase()
+            if (method == "GET" || method == "HEAD") {
+                return true
+            }
+            // For state-mutating requests (POST/PUT/PATCH/DELETE), only failover on pre-transmission
+            // connection establishment errors — never on read SocketTimeoutException after payload dispatch.
+            return error is java.net.ConnectException ||
+                error is java.net.UnknownHostException ||
+                error is java.net.NoRouteToHostException ||
+                isConnectTimeout
+        }
+
         /**
          * Determines whether cleartext outer `X-Antigravity-Cloud-URL` / `X-Antigravity-Lan-URL`
          * response headers may be consumed outside `E2eeTransportInterceptor`.
@@ -134,6 +146,41 @@ class RouteFailoverInterceptor(
                 return false
             }
             return true
+        }
+
+        /**
+         * Safely builds a failover target [HttpUrl] without throwing on malformed URIs or
+         * invalid schemes/ports (which would otherwise crash OkHttp's `AsyncCall` dispatcher).
+         */
+        internal fun buildFallbackUrl(originalUrl: HttpUrl, targetBaseUrl: String): HttpUrl? {
+            val clean = targetBaseUrl.trim().trimEnd('/')
+            if (clean.isEmpty()) return null
+            val targetUri = runCatching {
+                java.net.URI(if (!clean.contains("://")) "https://$clean" else clean)
+            }.getOrNull() ?: return null
+            val newScheme = (targetUri.scheme ?: "https").lowercase()
+            if (newScheme != "https" && newScheme != "http") return null
+            val newHost = targetUri.host ?: ConnectionManager.extractHost(clean)
+            if (newHost.isBlank()) return null
+            if (newScheme != "https" && !ConnectionManager.isPrivateOrTailscaleHost(newHost)) {
+                return null
+            }
+            val newPort = when {
+                targetUri.port in 1..65535 -> targetUri.port
+                targetUri.port == -1 -> if (newScheme == "https") 443 else 80
+                else -> return null
+            }
+            return runCatching {
+                originalUrl.newBuilder()
+                    .scheme(newScheme)
+                    .host(newHost)
+                    .port(newPort)
+                    .build()
+            }.getOrNull()
+        }
+
+        internal fun toInterceptorIOException(contextMessage: String, error: Exception): IOException {
+            return error as? IOException ?: IOException("$contextMessage: ${error.message}", error)
         }
     }
 
@@ -164,26 +211,7 @@ class RouteFailoverInterceptor(
         if (GatewayRuntimeState.epoch != reqEpoch) return null
         val clean = targetBaseUrl.trim().trimEnd('/')
         if (clean.isEmpty()) return null
-        val targetUri = java.net.URI(if (!clean.contains("://")) "https://$clean" else clean)
-        val newScheme = targetUri.scheme ?: "https"
-        val newHost = targetUri.host ?: ConnectionManager.extractHost(clean)
-        if (newHost.isBlank()) return null
-        if (!newScheme.equals("https", ignoreCase = true) && !ConnectionManager.isPrivateOrTailscaleHost(newHost)) {
-            return null
-        }
-        val newPort = if (targetUri.port != -1) {
-            targetUri.port
-        } else if (newScheme.equals("https", ignoreCase = true)) {
-            443
-        } else {
-            80
-        }
-
-        val fallbackUrl = request.url.newBuilder()
-            .scheme(newScheme)
-            .host(newHost)
-            .port(newPort)
-            .build()
+        val fallbackUrl = buildFallbackUrl(request.url, clean) ?: return null
 
         val fallbackRequest = request.newBuilder()
             .url(fallbackUrl)
@@ -248,6 +276,7 @@ class RouteFailoverInterceptor(
 
         if (response != null) {
             if (response.code < 500) {
+                connectionManager?.recordTransportSuccess(originOf(originalUrl), reqEpoch)
                 if (GatewayRuntimeState.epoch == reqEpoch &&
                     shouldConsumeOuterAdvertisedHeaders(request, response)
                 ) {
@@ -310,15 +339,21 @@ class RouteFailoverInterceptor(
                         } catch (retryEx: Exception) {
                             response.close()
                             Log.w("ApiClient", "Retry on migrated relay $migratedUrl failed: ${retryEx.message}")
-                            throw retryEx
+                            throw toInterceptorIOException("Migrated relay retry failed", retryEx)
                         }
                     }
+                }
+            }
+            if (response.code == 502 || response.code == 503 || response.code == 530) {
+                if (!isGatewayUpstreamUnavailableResponse(response)) {
+                    connectionManager?.recordTransportFailure(originOf(originalUrl), prefs, reqEpoch)
                 }
             }
             return response
         }
 
         val e = initialError!!
+        connectionManager?.recordTransportFailure(originOf(originalUrl), prefs, reqEpoch)
         if (GatewayRuntimeState.epoch != reqEpoch || !canSafelyFailover(request, e)) {
             throw e
         }
@@ -357,7 +392,7 @@ class RouteFailoverInterceptor(
                             } catch (migEx: Exception) {
                                 fallbackResponse.close()
                                 Log.w("ApiClient", "Failover to migrated relay $migratedUrl failed: ${migEx.message}")
-                                throw migEx
+                                throw toInterceptorIOException("Migrated relay failover failed", migEx)
                             }
                         }
                     }

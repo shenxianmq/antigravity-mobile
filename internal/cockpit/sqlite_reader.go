@@ -95,17 +95,22 @@ func openPureSQLiteDB(dbPath string) (*pureSQLiteDB, error) {
 		return nil, fmt.Errorf("invalid sqlite3 usable size: %d", usableSize)
 	}
 
-	db := &pureSQLiteDB{
-		file:       f,
-		fileSize:   st.Size(),
-		pageSize:   pageSize,
-		usableSize: usableSize,
-		pageCache:  make(map[uint32][]byte, 32),
+	// Overlay committed frames from companion -wal file first, then refresh main DB size
+	// so a concurrent WAL checkpoint that grew dbPath while truncating -wal does not leave
+	// db.fileSize stale.
+	walPages := loadSQLiteWALPages(dbPath+"-wal", pageSize)
+	fileSize := st.Size()
+	if postSt, postErr := f.Stat(); postErr == nil && !postSt.IsDir() && postSt.Size() > fileSize {
+		fileSize = postSt.Size()
 	}
 
-	// Overlay committed frames from companion -wal file when present.
-	if walPages := loadSQLiteWALPages(dbPath+"-wal", pageSize); len(walPages) > 0 {
-		db.walPages = walPages
+	db := &pureSQLiteDB{
+		file:       f,
+		fileSize:   fileSize,
+		pageSize:   pageSize,
+		usableSize: usableSize,
+		walPages:   walPages,
+		pageCache:  make(map[uint32][]byte, 32),
 	}
 	return db, nil
 }
@@ -131,8 +136,17 @@ func (db *pureSQLiteDB) readPage(pageNum uint32) ([]byte, error) {
 		}
 	}
 	offset := int64(pageNum-1) * int64(db.pageSize)
-	if offset < 0 || offset+int64(db.pageSize) > db.fileSize {
+	if offset < 0 {
 		return nil, fmt.Errorf("page %d out of bounds (fileSize=%d)", pageNum, db.fileSize)
+	}
+	if offset+int64(db.pageSize) > db.fileSize {
+		// Re-stat once in case a concurrent SQLite WAL checkpoint extended dbPath after open.
+		if st, statErr := db.file.Stat(); statErr == nil && !st.IsDir() && st.Size() > db.fileSize {
+			db.fileSize = st.Size()
+		}
+		if offset+int64(db.pageSize) > db.fileSize {
+			return nil, fmt.Errorf("page %d out of bounds (fileSize=%d)", pageNum, db.fileSize)
+		}
 	}
 	buf := make([]byte, db.pageSize)
 	if _, err := db.file.ReadAt(buf, offset); err != nil {
@@ -826,6 +840,26 @@ func (db *pureSQLiteDB) lookupItemTableKeyBTreeDepth(pageNum uint32, visited map
 	}
 }
 
+func isWithoutRowIDSQL(createSQL string) bool {
+	// Inspect only the table-options tail after the final ')' of the column list so
+	// column names/defaults inside '(...)' cannot false-positive, while valid no-space
+	// SQLite DDL like `CREATE TABLE t(k TEXT PRIMARY KEY)WITHOUT ROWID` or `STRICT,WITHOUT ROWID` matches.
+	closeIdx := strings.LastIndexByte(createSQL, ')')
+	if closeIdx < 0 || closeIdx+1 >= len(createSQL) {
+		return false
+	}
+	tail := strings.ToUpper(createSQL[closeIdx+1:])
+	tokens := strings.FieldsFunc(tail, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == ',' || r == ';'
+	})
+	for i := 0; i+1 < len(tokens); i++ {
+		if tokens[i] == "WITHOUT" && tokens[i+1] == "ROWID" {
+			return true
+		}
+	}
+	return false
+}
+
 // readItemTableValuePureGo reads SELECT value FROM ItemTable WHERE key = targetKey in pure Go
 // using inline key filtering and column projection (avoiding sqlite3/python subprocess spawns).
 func readItemTableValuePureGo(dbPath, targetKey string) ([]byte, bool, error) {
@@ -842,7 +876,7 @@ func readItemTableValuePureGo(dbPath, targetKey string) ([]byte, bool, error) {
 	if !found {
 		return nil, false, errors.New("ItemTable not found")
 	}
-	if strings.Contains(strings.ToUpper(createSQL), "WITHOUT ROWID") {
+	if isWithoutRowIDSQL(createSQL) {
 		return nil, false, errors.New("WITHOUT ROWID ItemTable requires CLI fallback")
 	}
 	keyCol := parseSQLiteTableColumnIndex(createSQL, "key")
@@ -872,7 +906,7 @@ func readAccountSummariesPureGo(dbPath string) ([]indexedAccount, error) {
 	if !found {
 		return nil, errors.New("summaries table not found")
 	}
-	if strings.Contains(strings.ToUpper(createSQL), "WITHOUT ROWID") {
+	if isWithoutRowIDSQL(createSQL) {
 		return nil, errors.New("WITHOUT ROWID summaries table requires CLI fallback")
 	}
 
@@ -956,7 +990,7 @@ func readAccountIndexStatePureGo(dbPath string) (string, error) {
 	if !found {
 		return "", errors.New("account_index_state table not found")
 	}
-	if strings.Contains(strings.ToUpper(createSQL), "WITHOUT ROWID") {
+	if isWithoutRowIDSQL(createSQL) {
 		return "", errors.New("WITHOUT ROWID account_index_state requires CLI fallback")
 	}
 
@@ -1117,6 +1151,9 @@ func readGenMetadataBlobsPureGo(dbPath string) ([][]byte, error) {
 	if !found {
 		return nil, nil
 	}
+	if isWithoutRowIDSQL(createSQL) {
+		return nil, errors.New("WITHOUT ROWID gen_metadata table unsupported by pure-Go reader")
+	}
 
 	dataColIdx := parseSQLiteTableColumnIndex(createSQL, "data")
 	if dataColIdx < 0 {
@@ -1166,6 +1203,12 @@ func readSummaryParentsPureGo(dbPath string) (map[string]string, error) {
 			return
 		}
 		if !found {
+			return
+		}
+		if isWithoutRowIDSQL(createSQL) {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("WITHOUT ROWID %s table unsupported by pure-Go reader", table)
+			}
 			return
 		}
 		cIdx := parseSQLiteTableColumnIndex(createSQL, cidCol)
@@ -1259,6 +1302,9 @@ func ReadConversationSummariesPureGo(dbPath string) ([]PureConversationSummaryRo
 	if !found {
 		return nil, errors.New("conversation_summaries table not found")
 	}
+	if isWithoutRowIDSQL(createSQL) {
+		return nil, errors.New("WITHOUT ROWID conversation_summaries table unsupported by pure-Go reader")
+	}
 
 	colCid := parseSQLiteTableColumnIndex(createSQL, "conversation_id")
 	if colCid < 0 {
@@ -1275,12 +1321,12 @@ func ReadConversationSummariesPureGo(dbPath string) ([]PureConversationSummaryRo
 	colDepth := parseSQLiteTableColumnIndex(createSQL, "nesting_depth")
 
 	parentOverrides := make(map[string]string)
-	if pRoot, pSQL, pFound, pErr := db.findTableSchema("conversation_parents"); pErr == nil && pFound {
+	if pRoot, pSQL, pFound, pErr := db.findTableSchema("conversation_parents"); pErr == nil && pFound && !isWithoutRowIDSQL(pSQL) {
 		pCid := parseSQLiteTableColumnIndex(pSQL, "conversation_id")
 		pPid := parseSQLiteTableColumnIndex(pSQL, "parent_id")
 		if pCid >= 0 && pPid >= 0 {
 			visitedP := make(map[uint32]bool)
-			_ = db.walkTableBTree(pRoot, visitedP, func(row sqliteRow) error {
+			_ = db.walkTableBTreeProjected(pRoot, visitedP, makeNeededColsMask(pCid, pPid), func(row sqliteRow) error {
 				if pCid < len(row.Values) && pPid < len(row.Values) {
 					cid := strings.TrimSpace(sqliteValToString(row.Values[pCid]))
 					pid := strings.TrimSpace(sqliteValToString(row.Values[pPid]))
@@ -1308,7 +1354,8 @@ func ReadConversationSummariesPureGo(dbPath string) ([]PureConversationSummaryRo
 
 	var rows []PureConversationSummaryRow
 	visited := make(map[uint32]bool)
-	err = db.walkTableBTree(rootPage, visited, func(row sqliteRow) error {
+	neededCols := makeNeededColsMask(colCid, colTitle, colPreview, colSteps, colMod, colWS, colStatus, colParent, colDepth)
+	err = db.walkTableBTreeProjected(rootPage, visited, neededCols, func(row sqliteRow) error {
 		cid := strings.TrimSpace(getStr(row.Values, colCid))
 		if cid == "" {
 			return nil

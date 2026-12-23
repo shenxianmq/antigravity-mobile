@@ -102,9 +102,10 @@ type PushPayload struct {
 	GatewayID   string    `json:"gateway_id,omitempty"`
 	GatewayName string    `json:"gateway_name,omitempty"`
 	RemoteHost  string    `json:"remote_host,omitempty"`
-	Silent      bool      `json:"silent,omitempty"`
-	Action      string    `json:"action,omitempty"`
-	Meta        *PushMeta `json:"meta,omitempty"`
+	Silent           bool      `json:"silent,omitempty"`
+	Action           string    `json:"action,omitempty"`
+	SkipTargetHashes []string  `json:"skip_target_hashes,omitempty"`
+	Meta             *PushMeta `json:"meta,omitempty"`
 	// Localize optionally renders Title and Body for a specific device language ("zh"/"zh-Hant"/"en"/"ja"/"tr").
 	// Ignored by JSON serialization and legacy senders that read Title/Body directly.
 	Localize func(lang string) (title, body string) `json:"-"`
@@ -139,6 +140,7 @@ type Notifier struct {
 	approvalVerifier        func(cascadeID, approvalKey string) (bool, *proxy.TrajectoryDetails)
 	remoteHostResolver      func(cascadeID string) string
 	activeGuestShareChecker func(cascadeID string) bool
+	compactRunningChecker   func(details *proxy.TrajectoryDetails) bool
 	deferredMu           sync.Mutex
 	deferredApprovals    map[string]*deferredApproval
 	inFlightApprovals    map[string]struct{}
@@ -254,11 +256,25 @@ func (n *Notifier) SetDesktopPresenceDetector(detector *DesktopPresenceDetector)
 
 func isApprovalPushCategory(category string) bool {
 	switch category {
-	case "antigravity_action", "antigravity_action_high", "antigravity_action_review", "antigravity_proceed":
+	case "antigravity_action", "antigravity_action_high", "antigravity_action_review", "antigravity_action_question", "antigravity_proceed":
 		return true
 	default:
 		return false
 	}
+}
+
+// isQuickReplyAskQuestionInteraction reports whether a pending interaction is a non-redacted
+// single-question ask_question that can safely be answered via lock-screen text input
+// (iOS UNTextInputNotificationAction / Android RemoteInput). Multi-question questionnaires,
+// workflow approvals, elicitations, and redacted pushes remain strictly in-app review only.
+func isQuickReplyAskQuestionInteraction(pi *proxy.PendingInteraction, redacted bool) bool {
+	if redacted || pi == nil {
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(pi.Type), "ask_question") {
+		return false
+	}
+	return len(pi.Questions) <= 1
 }
 
 func requiresInAppReviewInteraction(pi *proxy.PendingInteraction) bool {
@@ -330,6 +346,42 @@ func (n *Notifier) SetActiveGuestShareChecker(fn func(cascadeID string) bool) {
 	n.mu.Lock()
 	n.activeGuestShareChecker = fn
 	n.mu.Unlock()
+}
+
+// SetCompactRunningChecker registers an optional callback reporting whether a RUNNING trajectory
+// snapshot belongs to an active compaction turn so OnTrajectoryUpdate suppresses Live Activity starts/updates.
+func (n *Notifier) SetCompactRunningChecker(fn func(details *proxy.TrajectoryDetails) bool) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	n.compactRunningChecker = fn
+	n.mu.Unlock()
+}
+
+func (n *Notifier) isCompactTurnRunningForLiveUpdate(details *proxy.TrajectoryDetails) bool {
+	if details == nil {
+		return false
+	}
+	if n != nil {
+		n.mu.RLock()
+		fn := n.compactRunningChecker
+		n.mu.RUnlock()
+		if fn != nil && fn(details) {
+			return true
+		}
+	}
+	return proxy.IsCompactTurnRunning(details, 0)
+}
+
+// HasActiveLiveActivityForCascade reports whether the local Live Activity dispatcher
+// currently tracks an active card for cascadeID.
+func (n *Notifier) HasActiveLiveActivityForCascade(cascadeID string) bool {
+	if n == nil || strings.TrimSpace(cascadeID) == "" {
+		return false
+	}
+	la := n.LiveActivity()
+	return la != nil && la.HasStateForCascade(cascadeID)
 }
 
 func (n *Notifier) hasActiveGuestShare(cascadeID string) bool {
@@ -894,6 +946,12 @@ func redactForwardedPushPayload(payload PushPayload) PushPayload {
 	cat := strings.ToLower(strings.TrimSpace(payload.Category))
 	buildCopy := func(lang string) (string, string) {
 		switch {
+		case cat == "antigravity_auto_compact" || eventType == "auto_compact":
+			return msgTitleAutoCompactSuggestedFor(lang), msgRedactedAutoCompactBodyFor(lang)
+		case eventType == "ci_complete":
+			return msgTitleCIRunSuccessFor(lang), msgRedactedCIRunBodyFor(lang, actionLabel)
+		case eventType == "ci_failed":
+			return msgTitleCIRunFailedFor(lang), msgRedactedCIRunBodyFor(lang, actionLabel)
 		case cat == "antigravity_complete" || eventType == "completed" || eventType == "done":
 			return msgTitleCompletedFor(lang), msgRedactedCompletedBodyFor(lang, totalSteps)
 		case cat == "antigravity_proceed" || eventType == "proceed":
@@ -946,6 +1004,8 @@ func redactForwardedPushPayload(payload PushPayload) PushPayload {
 	payload.Title, payload.Body = buildCopy("")
 	if cat == "antigravity_action" || cat == "antigravity_proceed" {
 		payload.Category = "antigravity_action_high"
+	} else if cat == "antigravity_action_question" {
+		payload.Category = "antigravity_action_review"
 	}
 	payload.GatewayName = ""
 	if payload.Meta != nil {
@@ -1005,10 +1065,10 @@ func (n *Notifier) IsEnabled() bool {
 	if n.pushStore != nil && n.pushStore.HasFCMTargets() && len(n.senders) > 0 {
 		return true
 	}
-	if n.webhook != nil && n.webhook.HasEnabledChannels() {
+	if n.apns != nil && n.apns.HasAlertTargets() {
 		return true
 	}
-	return n.apns != nil && n.apns.HasAlertTargets()
+	return n.webhook != nil && n.webhook.HasEnabledChannels()
 }
 
 func appendGatewayQueryParam(rawURL, gatewayID string) string {
@@ -1083,8 +1143,7 @@ func (n *Notifier) preparePayloadForDispatch(payload PushPayload) (
 		payload.URL = appendGatewayQueryParam(payload.URL, payload.GatewayID)
 	}
 
-	hasExternal := webhook != nil && webhook.HasEnabledChannels()
-	externalMatchesPayload := hasExternal && webhook.HasEnabledChannelForPayload(payload)
+	externalMatchesPayload := webhook != nil && webhook.HasEnabledChannelForPayload(payload)
 	muteAppPush := externalMatchesPayload &&
 		!payload.Silent &&
 		n.AlertPreferences().MuteAppPushWhenExternalActive
@@ -1109,9 +1168,9 @@ func emitWebAlertIfNeeded(webSink func(kind, cascadeID, title, body string), pay
 	}
 	var webKind string
 	switch payload.Category {
-	case "antigravity_complete":
+	case "antigravity_complete", "antigravity_auto_compact":
 		webKind = "done"
-	case "antigravity_action", "antigravity_action_high", "antigravity_action_review", "antigravity_proceed":
+	case "antigravity_action", "antigravity_action_high", "antigravity_action_review", "antigravity_action_question", "antigravity_proceed":
 		webKind = "action"
 	case "antigravity_error", "antigravity_stall", "task_stall_alert":
 		webKind = "error"
@@ -1134,7 +1193,8 @@ func (n *Notifier) dispatchSideChannelsOnly(ctx context.Context, payload PushPay
 func (n *Notifier) sendToAllWithOptions(ctx context.Context, payload PushPayload, opts sendDispatchOptions) error {
 	payload, mobileSenders, relaySender, webSink, appPushMuted := n.preparePayloadForDispatch(payload)
 
-	if !opts.skipSideChannels {
+	quietSuppressed, quietReason := n.shouldSuppressForQuietHours(payload)
+	if !opts.skipSideChannels && !quietSuppressed {
 		emitWebAlertIfNeeded(webSink, payload)
 	}
 
@@ -1153,11 +1213,18 @@ func (n *Notifier) sendToAllWithOptions(ctx context.Context, payload PushPayload
 		return fmt.Errorf("no notification senders configured")
 	}
 
-	// Only suppress direct mobile push senders (APNs/FCM) when desktop is active;
-	// keep Hub relay forwarding intact so upstream Hub web sinks and cluster policies still receive events.
-	dispatchSenders := make([]NotificationSender, 0, len(mobileSenders)+1)
+	// Only suppress direct mobile/external push senders when Quiet Hours or desktop-active mute applies;
+	// keep Hub relay forwarding intact so upstream Hub web sinks and cluster policies still evaluate centrally.
+	localSenders := make([]NotificationSender, 0, len(mobileSenders))
 	if len(mobileSenders) > 0 {
-		if !opts.skipDesktopMute {
+		if quietSuppressed {
+			slog.Info(
+				"[Notifier] 🌙 Quiet hours active; suppressed push",
+				"category", payload.Category,
+				"reason", quietReason,
+				"cascade_id", shortID(payload.CascadeID),
+			)
+		} else if !opts.skipDesktopMute {
 			if suppressed, idle, thresholdSec := n.shouldSuppressForDesktopActive(payload, opts.forwardedFromNode); suppressed {
 				slog.Info(
 					"[Notifier] 🔇 Desktop active; suppressed mobile push",
@@ -1175,7 +1242,7 @@ func (n *Notifier) sendToAllWithOptions(ctx context.Context, payload PushPayload
 						"cascade_id", shortID(payload.CascadeID),
 					)
 				}
-				dispatchSenders = append(dispatchSenders, mobileSenders...)
+				localSenders = append(localSenders, mobileSenders...)
 			}
 		} else {
 			if appPushMuted {
@@ -1186,14 +1253,59 @@ func (n *Notifier) sendToAllWithOptions(ctx context.Context, payload PushPayload
 					"cascade_id", shortID(payload.CascadeID),
 				)
 			}
-			dispatchSenders = append(dispatchSenders, mobileSenders...)
+			localSenders = append(localSenders, mobileSenders...)
 		}
 	}
-	if relaySender != nil && !opts.skipSideChannels {
-		dispatchSenders = append(dispatchSenders, relaySender)
+
+	includeRelay := relaySender != nil && !opts.skipSideChannels
+	totalAttempted := len(localSenders)
+	if includeRelay {
+		totalAttempted++
 	}
-	if len(dispatchSenders) == 0 {
+	if totalAttempted == 0 {
 		return nil
+	}
+
+	// For non-silent pushes with both local senders and a Hub relay, dispatch local senders first
+	// with a delivery recorder so the Hub receives SHA-256 fingerprints of already-delivered
+	// devices/webhooks and skips duplicate notifications to phones paired with both Node and Hub.
+	if includeRelay && len(localSenders) > 0 && !payload.Silent {
+		localCtx, recorder := WithDeliveredTargetRecorder(ctx)
+		var wg sync.WaitGroup
+		errCh := make(chan error, len(localSenders))
+		for _, s := range localSenders {
+			wg.Add(1)
+			go func(sender NotificationSender) {
+				defer wg.Done()
+				if err := sender.Send(localCtx, payload); err != nil {
+					errCh <- err
+				}
+			}(s)
+		}
+		wg.Wait()
+		close(errCh)
+
+		var errs []error
+		for err := range errCh {
+			errs = append(errs, err)
+		}
+
+		hubPayload := payload
+		hubPayload.SkipTargetHashes = mergeTargetHashes(payload.SkipTargetHashes, recorder.Hashes())
+		if err := relaySender.Send(ctx, hubPayload); err != nil {
+			errs = append(errs, err)
+		}
+
+		if len(errs) > 0 && len(errs) == totalAttempted {
+			return fmt.Errorf("all notification senders failed: %w", errs[0])
+		}
+		return nil
+	}
+
+	dispatchSenders := make([]NotificationSender, 0, totalAttempted)
+	dispatchSenders = append(dispatchSenders, localSenders...)
+	if includeRelay {
+		dispatchSenders = append(dispatchSenders, relaySender)
 	}
 
 	var wg sync.WaitGroup
@@ -1394,9 +1506,13 @@ func (n *Notifier) NotifyAction(cascadeID, title string, pi *proxy.PendingIntera
 	category := "antigravity_action"
 	if isHighRisk {
 		category = "antigravity_action_high"
+	} else if isQuickReplyAskQuestionInteraction(&piCopy, redacted) {
+		// Single-question ask_question (non-redacted) exposes an authenticated lock-screen
+		// text-reply action alongside "Review in App", with zero Allow/Deny buttons.
+		category = "antigravity_action_question"
 	} else if requiresReview {
-		// Interactions that require answering questions, filling forms, or reviewing
-		// workflow scripts must open the app and never expose lock-screen Allow/Deny buttons.
+		// Multi-question ask_question, workflow script reviews, elicitations, and redacted
+		// questions must open the app and never expose lock-screen Allow/Deny or text inputs.
 		category = "antigravity_action_review"
 	} else if redacted {
 		category = "antigravity_action_high"
@@ -2078,6 +2194,80 @@ func (n *Notifier) sendCacheMissPush(cascadeID, title string, streak int, missTo
 	return nil
 }
 
+// NotifyAutoCompactSuggested sends a gentle actionable notification when Auto-Compact is
+// configured in "notify" mode and a session meets the high-watermark or cold-cache idle rule.
+func (n *Notifier) NotifyAutoCompactSuggested(cascadeID, title string, usedTokens, maxTokens int64, percentage float64, reason string, idleMinutes int, totalSteps int) error {
+	cascadeID = strings.TrimSpace(cascadeID)
+	if !n.IsEnabled() || cascadeID == "" || proxy.IsCascadeMuted(cascadeID) {
+		return nil
+	}
+
+	dedupKey := fmt.Sprintf("auto_compact:%s:%d:%s", cascadeID, totalSteps, reason)
+	if !n.dedup.TryNotify(dedupKey, proxy.AutoCompactSessionCooldown) {
+		return nil
+	}
+
+	compactTokens := formatCompactTokens(usedTokens)
+	pctInt := int(percentage + 0.5)
+	if pctInt <= 0 && maxTokens > 0 && usedTokens > 0 {
+		pctInt = int(float64(usedTokens)/float64(maxTokens)*100.0 + 0.5)
+	}
+	if pctInt > 100 {
+		pctInt = 100
+	}
+	cleanSessionTitle := SanitizePushText(title)
+	redacted := n.Redacted()
+	buildCompactCopy := func(lang string) (string, string) {
+		nt := msgTitleAutoCompactSuggestedFor(lang)
+		if redacted {
+			return nt, msgRedactedAutoCompactBodyFor(lang)
+		}
+		var nb string
+		if reason == proxy.AutoCompactReasonIdle {
+			if idleMinutes < 1 {
+				idleMinutes = proxy.DefaultAutoCompactIdleMinutes
+			}
+			nb = msgBodyAutoCompactIdleFor(lang, compactTokens, idleMinutes)
+		} else {
+			nb = msgBodyAutoCompactThresholdFor(lang, pctInt, compactTokens)
+		}
+		if cleanSessionTitle != "" && cleanSessionTitle != MsgUntitledSession {
+			nb = formatSessionPrefixFor(lang, truncateString(cleanSessionTitle, 60), nb)
+		}
+		return nt, nb
+	}
+	notifTitle, notifBody := buildCompactCopy("")
+	sessionName := ""
+	if cleanSessionTitle != "" && cleanSessionTitle != MsgUntitledSession {
+		sessionName = truncateString(cleanSessionTitle, 80)
+	}
+
+	payload := PushPayload{
+		Title:     notifTitle,
+		Body:      notifBody,
+		Icon:      n.cfg.IconURL,
+		Group:     n.cfg.Group,
+		URL:       fmt.Sprintf("antigravity://cascade/%s", cascadeID),
+		Level:     "active",
+		Sound:     n.cfg.SoundComplete,
+		Category:  "antigravity_auto_compact",
+		CascadeID: cascadeID,
+		Meta: sanitizePushMeta(&PushMeta{
+			EventType:    "auto_compact",
+			SessionTitle: sessionName,
+			ActionLabel:  reason,
+			TotalSteps:   totalSteps,
+		}, redacted),
+		Localize: buildCompactCopy,
+	}
+
+	if err := n.sendToAll(context.Background(), payload); err != nil {
+		n.dedup.Remove(dedupKey)
+		return err
+	}
+	return nil
+}
+
 // NotifyStallAlert sends a deduplicated alert when a running session has produced no step,
 // text, thinking, or plan progress for an extended period.
 func (n *Notifier) NotifyStallAlert(cascadeID, title string, stalledMinutes, totalSteps int) error {
@@ -2140,8 +2330,12 @@ func (n *Notifier) OnTrajectoryUpdate(details *proxy.TrajectoryDetails) {
 		return
 	}
 
-	// Sync Live Activity state via per-cascade single-slot latest-wins coalescer (excluding subagents).
-	if n.HasLiveActivityTargets() && details.Status == "CASCADE_RUN_STATUS_RUNNING" && strings.TrimSpace(details.ParentConversation) == "" {
+	// Sync Live Activity state via per-cascade single-slot latest-wins coalescer (excluding subagents
+	// and pure /compact compaction runs).
+	if n.HasLiveActivityTargets() &&
+		details.Status == "CASCADE_RUN_STATUS_RUNNING" &&
+		strings.TrimSpace(details.ParentConversation) == "" &&
+		!n.isCompactTurnRunningForLiveUpdate(details) {
 		n.EmitLiveUpdate(details)
 	}
 
@@ -2300,6 +2494,115 @@ func (n *Notifier) runTrajectoryActionWorker() {
 			slog.Warn(fmt.Sprintf("[Notifier] Async NotifyAction error for cascade %s", item.cascadeID), "err", err)
 		}
 	}
+}
+
+// OnCIRunCompleted implements proxy.CIRunAlertSink to notify all registered channels
+// when a user-watched GitHub Actions workflow run finishes.
+func (n *Notifier) OnCIRunCompleted(cascadeID string, run proxy.CIRunItem) {
+	if n == nil {
+		return
+	}
+	if err := n.NotifyCIRunCompleted(cascadeID, run); err != nil {
+		slog.Warn("[Notifier] NotifyCIRunCompleted failed", "run_id", run.RunID, "err", err)
+	}
+}
+
+// NotifyCIRunCompleted sends a completion/failure alert for a watched GitHub Actions run.
+func (n *Notifier) NotifyCIRunCompleted(cascadeID string, run proxy.CIRunItem) error {
+	if n == nil || !n.IsEnabled() {
+		return nil
+	}
+	if cascadeID != "" && proxy.IsCascadeMuted(cascadeID) {
+		return nil
+	}
+
+	att := run.RunAttempt
+	if att <= 0 {
+		att = 1
+	}
+	conc := strings.ToLower(strings.TrimSpace(run.Conclusion))
+	dedupKey := fmt.Sprintf("ci:%s/%s#%d:%d:%s", strings.ToLower(run.Owner), strings.ToLower(run.Repo), run.RunID, att, conc)
+	if !n.dedup.TryNotify(dedupKey, 2*time.Hour) {
+		return nil
+	}
+
+	isFailure := conc == "failure" || conc == "timed_out"
+	isSuccess := conc == "success"
+	redacted := n.Redacted()
+
+	wfName := SanitizePushText(strings.TrimSpace(run.WorkflowName))
+	if wfName == "" {
+		wfName = "GitHub Actions"
+	}
+	repoLabel := SanitizePushText(strings.TrimSpace(run.Owner + "/" + run.Repo))
+	branchLabel := SanitizePushText(strings.TrimSpace(run.HeadBranch))
+	detail := ""
+	if run.PrimaryJobIndex >= 0 && run.PrimaryJobIndex < len(run.Jobs) {
+		pj := run.Jobs[run.PrimaryJobIndex]
+		if isFailure && pj.CurrentStep != "" {
+			detail = fmt.Sprintf("%s · %s", SanitizePushText(pj.Name), SanitizePushText(pj.CurrentStep))
+		} else if pj.TotalSteps > 0 {
+			detail = fmt.Sprintf("%s (%d/%d)", SanitizePushText(pj.Name), pj.CompletedSteps, pj.TotalSteps)
+		}
+	}
+
+	buildCopy := func(lang string) (string, string) {
+		var title string
+		switch {
+		case isSuccess:
+			title = msgTitleCIRunSuccessFor(lang)
+		case isFailure:
+			title = msgTitleCIRunFailedFor(lang)
+		default:
+			title = msgTitleCIRunCompletedFor(lang)
+		}
+		if redacted {
+			return title, msgRedactedCIRunBodyFor(lang, conc)
+		}
+		return title, msgBodyCIRunFor(lang, wfName, repoLabel, branchLabel, detail)
+	}
+	notifTitle, notifBody := buildCopy("")
+
+	level := "active"
+	sound := n.cfg.SoundComplete
+	category := "antigravity_complete"
+	eventType := "ci_complete"
+	if isFailure {
+		level = "timeSensitive"
+		sound = "failure"
+		category = "antigravity_error"
+		eventType = "ci_failed"
+	}
+	targetURL := strings.TrimSpace(run.URL)
+	if cascadeID != "" {
+		targetURL = fmt.Sprintf("antigravity://cascade/%s", cascadeID)
+	}
+
+	payload := PushPayload{
+		Title:     notifTitle,
+		Body:      notifBody,
+		Icon:      n.cfg.IconURL,
+		Group:     n.cfg.Group,
+		URL:       targetURL,
+		Level:     level,
+		Sound:     sound,
+		Category:  category,
+		CascadeID: cascadeID,
+		Meta: sanitizePushMeta(&PushMeta{
+			EventType:       eventType,
+			SessionTitle:    truncateString(wfName, 80),
+			ActionLabel:     conc,
+			CommandOrTarget: truncateString(repoLabel+" · "+branchLabel, 120),
+			TotalSteps:      run.TotalJobs,
+		}, redacted),
+		Localize: buildCopy,
+	}
+
+	if err := n.sendToAll(context.Background(), payload); err != nil {
+		n.dedup.Remove(dedupKey)
+		return err
+	}
+	return nil
 }
 
 // OnCascadeAlertCleared implements proxy.CascadeAlertClearSink to immediately dismiss

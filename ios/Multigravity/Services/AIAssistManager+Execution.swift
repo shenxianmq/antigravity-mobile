@@ -866,6 +866,51 @@ extension AIAssistManager {
         await patchPrefs(optimistic: next, previous: prev, body: ["postCompactRehydrateEnabled": enabled])
     }
 
+    public func updateAutoCompactPrefs(
+        mode: String? = nil,
+        thresholdPercent: Int? = nil,
+        thresholdTokens: Int64? = nil,
+        settleSec: Int? = nil,
+        idleEnabled: Bool? = nil,
+        idleMinutes: Int? = nil,
+        idleMinTokens: Int64? = nil
+    ) async {
+        let prev = prefs
+        var next = prefs
+        var body: [String: Any] = [:]
+        if let mode {
+            let norm = (mode == "notify" || mode == "auto") ? mode : "off"
+            next.autoCompactMode = norm
+            body["autoCompactMode"] = norm
+        }
+        if let thresholdPercent {
+            next.autoCompactThresholdPercent = thresholdPercent
+            body["autoCompactThresholdPercent"] = thresholdPercent
+        }
+        if let thresholdTokens {
+            next.autoCompactThresholdTokens = thresholdTokens
+            body["autoCompactThresholdTokens"] = thresholdTokens
+        }
+        if let settleSec {
+            next.autoCompactSettleSec = settleSec
+            body["autoCompactSettleSec"] = settleSec
+        }
+        if let idleEnabled {
+            next.autoCompactIdleEnabled = idleEnabled
+            body["autoCompactIdleEnabled"] = idleEnabled
+        }
+        if let idleMinutes {
+            next.autoCompactIdleMinutes = idleMinutes
+            body["autoCompactIdleMinutes"] = idleMinutes
+        }
+        if let idleMinTokens {
+            next.autoCompactIdleMinTokens = idleMinTokens
+            body["autoCompactIdleMinTokens"] = idleMinTokens
+        }
+        guard !body.isEmpty else { return }
+        await patchPrefs(optimistic: next, previous: prev, body: body)
+    }
+
     public func setDictationTrailingPunctuation(_ enabled: Bool) async {
         let prev = prefs
         var next = prefs
@@ -956,6 +1001,7 @@ extension AIAssistManager {
         baseURL: String,
         model: String,
         newApiKey: String?,
+        translationProtocol: String? = nil,
         testConnection: Bool = false
     ) async -> Bool {
         if target == .translation && engineSchemaVersion < 2 && !followPrimary {
@@ -969,19 +1015,22 @@ extension AIAssistManager {
         if target == .translation {
             if followPrimary {
                 next.translateEngineMode = nil
+                next.translationProtocol = nil
                 body["translateEngineMode"] = "inherit"
             } else if mode == .builtin {
                 next.translateEngineMode = mode.rawValue
+                next.translationProtocol = nil
                 body["translateEngineMode"] = mode.rawValue
             } else {
                 let spec = providerSpec(for: mode)
                 let usesBaseUrl = spec?.effectiveUsesBaseUrl ?? !mode.isFreeMachine
-                let usesModel = spec?.effectiveUsesModel ?? !mode.isTranslationOnly
+                let usesModel = spec?.effectiveUsesModel ?? (!mode.isTranslationOnly || mode == .openaiMT)
                 let acceptsApiKey = spec?.effectiveAcceptsApiKey ?? !mode.isFreeMachine
-                let requiresApiKey = spec?.effectiveRequiresApiKey ?? (acceptsApiKey && mode != .deeplx && mode != .libretranslate)
+                let requiresApiKey = spec?.effectiveRequiresApiKey ?? (acceptsApiKey && mode != .deeplx && mode != .libretranslate && mode != .openaiMT)
                 let isTranslationOnly = spec?.isTranslationOnly ?? mode.isTranslationOnly
 
                 var effectiveBaseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
                 let isClearingKey = (newApiKey != nil && newApiKey!.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if mode == .deepl && isClearingKey && effectiveBaseURL.isEmpty {
                     let activeURL = (!prefs.translateFollowsPrimary && prefs.resolvedTranslateEngineMode == .deepl)
@@ -996,14 +1045,20 @@ extension AIAssistManager {
                     }
                 }
 
-                if isTranslationOnly {
+                if isTranslationOnly && !isClearingKey {
+                    let isKeyPair = spec?.usesKeyPairCredentials ?? (mode == .youdao)
                     let missingURL = usesBaseUrl && (spec?.defaultBaseUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && effectiveBaseURL.isEmpty
+                    let missingModel = usesModel && (spec?.defaultModel ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && trimmedModel.isEmpty
                     let missingKey = requiresApiKey && newApiKey == nil && savedMaskedKey(for: mode, baseURL: effectiveBaseURL, target: .translation, useActiveFallback: false) == nil
-                    if missingURL || missingKey {
-                        let providerName = spec?.name ?? mode.displayTitle
-                        let fieldLabel = missingURL ? "Base URL" : "API Key"
+                    if missingURL || missingModel || missingKey {
+                        let providerName = (mode == .openaiMT || mode == .youdao) ? mode.displayTitle : (spec?.name ?? mode.displayTitle)
                         self.lastTestSucceeded = false
-                        self.lastTestMessage = "\(providerName) · \(fieldLabel) · \(String(localized: "必填"))"
+                        if isKeyPair && missingKey && !missingURL && !missingModel {
+                            self.lastTestMessage = "\(providerName) · \(String(localized: "需要同时填写应用 ID 和应用密钥"))"
+                        } else {
+                            let fieldLabel = missingURL ? "Base URL" : (missingModel ? "Model ID" : "API Key")
+                            self.lastTestMessage = "\(providerName) · \(fieldLabel) · \(String(localized: "必填"))"
+                        }
                         return false
                     }
                 }
@@ -1017,11 +1072,18 @@ extension AIAssistManager {
                     next.translateCustomBaseUrl = ""
                 }
                 if usesModel {
-                    let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
                     next.translateCustomModel = trimmedModel
                     body["translateCustomModel"] = trimmedModel
                 } else {
                     next.translateCustomModel = ""
+                }
+                if mode == .openaiMT {
+                    let rawProto = (translationProtocol ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    let effectiveProto = rawProto.isEmpty ? "auto" : rawProto
+                    next.translationProtocol = effectiveProto == "auto" ? nil : effectiveProto
+                    body["translationProtocol"] = effectiveProto
+                } else {
+                    next.translationProtocol = nil
                 }
                 if acceptsApiKey, let key = newApiKey {
                     body["translateCustomApiKey"] = key.trimmingCharacters(in: .whitespacesAndNewlines)

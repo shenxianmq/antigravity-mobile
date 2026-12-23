@@ -93,6 +93,16 @@ internal fun ConversationListViewModel.notifySessionFocusImpl(cascadeId: String)
 internal fun ConversationListViewModel.markConversationAsReadImpl(cascadeId: String) {
     if (cascadeId.startsWith("local_draft_")) return
     val target = rawConversations.find { it.id == cascadeId }
+    if (target?.isSideQuestion == true) {
+        if (target.isUnread) {
+            rawConversations = rawConversations.map { item ->
+                if (item.id == cascadeId) item.copy(isUnread = false) else item
+            }
+            persistConversationsToCache(rawConversations)
+            applyFilter()
+        }
+        return
+    }
     val modTime = target?.lastModifiedTime?.let { ConversationItem.parseIsoDate(it) } ?: 0L
     val viewTime = maxOf(System.currentTimeMillis(), modTime + 1000L)
     prefs.setLastViewTime(cascadeId, viewTime)
@@ -110,6 +120,8 @@ internal fun ConversationListViewModel.markConversationAsReadImpl(cascadeId: Str
 
 internal fun ConversationListViewModel.setConversationUnreadImpl(cascadeId: String, unread: Boolean) {
     if (cascadeId.startsWith("local_draft_")) return
+    val target = rawConversations.find { it.id == cascadeId }
+    if (target?.isSideQuestion == true) return
     if (!unread) {
         markConversationAsRead(cascadeId)
         return
@@ -210,8 +222,10 @@ internal fun ConversationListViewModel.toggleMuteConversationImpl(cascadeId: Str
     applyFilter()
 
     if (!prefs.isPaired()) return
+    val startEpoch = com.antigravity.mobile.data.model.GatewayRuntimeState.epoch
     viewModelScope.launch {
         apiClient.setCascadeMuted(cascadeId, willMute).onFailure {
+            if (com.antigravity.mobile.data.model.GatewayRuntimeState.epoch != startEpoch) return@onFailure
             rawConversations = rawConversations.map { item ->
                 if (item.id == cascadeId) item.copy(isMuted = !willMute) else item
             }
@@ -234,8 +248,10 @@ internal fun ConversationListViewModel.toggleStarConversationImpl(cascadeId: Str
     persistConversationsToCache(rawConversations)
     applyFilter()
 
+    val startEpoch = com.antigravity.mobile.data.model.GatewayRuntimeState.epoch
     viewModelScope.launch {
         apiClient.setCascadeStarred(cascadeId, willStar).onFailure {
+            if (com.antigravity.mobile.data.model.GatewayRuntimeState.epoch != startEpoch) return@onFailure
             rawConversations = rawConversations.map { item ->
                 if (item.id == cascadeId) item.copy(isStarred = !willStar) else item
             }
@@ -287,8 +303,10 @@ internal fun ConversationListViewModel.toggleArchiveConversationImpl(cascadeId: 
     persistConversationsToCache(rawConversations)
     applyFilter()
 
+    val startEpoch = com.antigravity.mobile.data.model.GatewayRuntimeState.epoch
     viewModelScope.launch {
         apiClient.setConversationArchived(cascadeId, willArchive).onFailure {
+            if (com.antigravity.mobile.data.model.GatewayRuntimeState.epoch != startEpoch) return@onFailure
             rawConversations = prevRaw
             archivedPageItems = prevArchivedPage
             _archivedConversations.value = archivedPageItems
@@ -310,9 +328,12 @@ internal fun ConversationListViewModel.renameConversationImpl(cascadeId: String,
     val originalTitle = originalItem?.title ?: ""
     if (trimmed == originalTitle) return
 
+    val startEpoch = com.antigravity.mobile.data.model.GatewayRuntimeState.epoch
     // 1. Optimistic UI and local cache update (off Main thread)
     viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-        cacheManager?.updateSessionTitle(cascadeId, trimmed)
+        if (com.antigravity.mobile.data.model.GatewayRuntimeState.epoch == startEpoch) {
+            cacheManager?.updateSessionTitle(cascadeId, trimmed)
+        }
     }
     rawConversations = rawConversations.map { item ->
         if (item.id == cascadeId) item.copy(title = trimmed) else item
@@ -324,12 +345,17 @@ internal fun ConversationListViewModel.renameConversationImpl(cascadeId: String,
     // 2. Upstream remote synchronization
     viewModelScope.launch {
         apiClient.renameConversation(cascadeId, trimmed).onSuccess {
-            loadConversations()
+            if (com.antigravity.mobile.data.model.GatewayRuntimeState.epoch == startEpoch) {
+                loadConversations()
+            }
         }.onFailure { err ->
             Log.e("ConvListVM", "Failed to rename conversation $cascadeId: ${err.message}")
+            if (com.antigravity.mobile.data.model.GatewayRuntimeState.epoch != startEpoch) return@onFailure
             if (originalItem != null) {
                 viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                    cacheManager?.updateSessionTitle(cascadeId, originalTitle)
+                    if (com.antigravity.mobile.data.model.GatewayRuntimeState.epoch == startEpoch) {
+                        cacheManager?.updateSessionTitle(cascadeId, originalTitle)
+                    }
                 }
                 rawConversations = rawConversations.map { item ->
                     if (item.id == cascadeId) item.copy(title = originalTitle) else item
@@ -617,6 +643,7 @@ internal fun ConversationListViewModel.unpairActiveGatewayImpl(onAllRemoved: () 
         _projects.value = emptyList()
         _projectsError.value = null
         _quotaData.value = null
+        quotaStateApplySeq = 0L
         _tokenHistory.value = null
         com.antigravity.mobile.data.model.TokenHistoryCache.history.value = null
         lastTokenHistoryFetchAtMs = 0L
@@ -676,6 +703,7 @@ internal fun ConversationListViewModel.unpairActiveGatewayImpl(onAllRemoved: () 
         _projects.value = emptyList()
         _projectsError.value = null
         _quotaData.value = null
+        quotaStateApplySeq = 0L
         _tokenHistory.value = null
     com.antigravity.mobile.data.model.TokenHistoryCache.history.value = null
         lastTokenHistoryFetchAtMs = 0L
@@ -737,6 +765,7 @@ internal fun ConversationListViewModel.unpairImpl(onComplete: () -> Unit = {}) {
     _projects.value = emptyList()
     _projectsError.value = null
     _quotaData.value = null
+    quotaStateApplySeq = 0L
     _tokenHistory.value = null
     com.antigravity.mobile.data.model.TokenHistoryCache.history.value = null
     lastTokenHistoryFetchAtMs = 0L

@@ -243,6 +243,7 @@
             try {
               const stRes = await fetch(`/gateway/projects/clone/status?jobId=${encodeURIComponent(state.jobId)}`);
               const st = await stRes.json();
+              if (this._newSheetSubState !== state || !state.pollTimer) return;
               if (!stRes.ok) throw new Error(st.error || "查询进度失败");
               failCount = 0;
               state.targetPath = st.targetPath || st.path || state.targetPath;
@@ -677,7 +678,9 @@
                 if (trimmed) this.workspaceNotes[noteKey] = trimmed;
                 else delete this.workspaceNotes[noteKey];
               }
-              localStorage.setItem("agy_workspace_notes", JSON.stringify(this.workspaceNotes));
+              try {
+                localStorage.setItem("agy_workspace_notes", JSON.stringify(this.workspaceNotes));
+              } catch (_) {}
               renderNewProjectsList?.(discoveredProjects);
               showToast?.(trimmed ? _t("工作区别名已同步保存") : _t("已清除工作区别名"));
             } catch (err) {
@@ -859,9 +862,24 @@
       const iconStop = btn.querySelector(".icon-stop");
       btn.removeAttribute("aria-disabled");
       if (hasContent || !isRunning) {
-        btn.className = "btn-action-circle send-mode composer-expand-send-btn" + (hasContent ? " active" : "");
+        const chargingImmediate = btn.classList.contains("charging-immediate");
+        const chargingQueue = btn.classList.contains("charging-queue");
+        btn.className = "btn-action-circle send-mode composer-expand-send-btn"
+          + (hasContent ? " active" : "")
+          + (chargingImmediate ? " charging-immediate" : "")
+          + (chargingQueue ? " charging-queue" : "");
         btn.disabled = !hasContent;
-        btn.title = isRunning ? tr("加入待发送队列") : tr("发送");
+        const hasQueue = typeof LocalQueueManager !== "undefined" && Array.isArray(LocalQueueManager.queue) && LocalQueueManager.queue.length > 0;
+        const isImmediateStrategy = typeof LocalQueueManager !== "undefined"
+          && typeof LocalQueueManager.isImmediateDeliveryStrategy === "function"
+          && LocalQueueManager.isImmediateDeliveryStrategy();
+        if (isRunning || hasQueue) {
+          btn.title = isImmediateStrategy
+            ? tr("立即发送（长按或 Ctrl/⌘+Shift+Enter 加入队列）")
+            : tr("加入待发送队列（长按或 Ctrl/⌘+Shift+Enter 立即发送）");
+        } else {
+          btn.title = tr("发送");
+        }
         btn.setAttribute("aria-label", btn.title);
         iconSend?.classList.remove("hidden");
         iconStop?.classList.add("hidden");
@@ -1001,7 +1019,14 @@
         if (typeof slashState !== "undefined") slashState.dismissedSlashIdx = -1;
         this.insertTriggerInExpanded("/");
       });
+      if (btnSend && typeof window.bindSendButtonLongPress === "function") {
+        window.bindSendButtonLongPress(btnSend);
+      }
       btnSend?.addEventListener("click", () => {
+        if (Number(btnSend.dataset.suppressClickUntil || 0) > Date.now()) {
+          btnSend.dataset.suppressClickUntil = "0";
+          return;
+        }
         const isRunning = isCascadeRunning(activeCascadeId);
         const hasContextItems = !!(this.contextItems?.length);
         const hasContent = (mainInput && mainInput.value.trim().length > 0)
@@ -1047,7 +1072,11 @@
           }
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.isComposing) {
             e.preventDefault();
-            sendMessage();
+            if (e.shiftKey && typeof window.sendMessageAlternate === "function" && window.canAlternateSendMessage?.()) {
+              window.sendMessageAlternate();
+            } else {
+              sendMessage();
+            }
           }
         });
       }

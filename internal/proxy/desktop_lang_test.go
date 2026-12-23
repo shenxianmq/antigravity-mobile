@@ -3,11 +3,13 @@ package proxy
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"unicode"
 
@@ -372,7 +374,7 @@ func TestLocalizeRPCResponseForLang(t *testing.T) {
 	}
 
 	zhHantOut := LocalizeRPCResponseForLang(path, body, i18n.LangZhHant)
-	if !strings.Contains(string(zhHantOut), "Gemini 模型群") || !strings.Contains(string(zhHantOut), "每週額度") || !strings.Contains(string(zhHantOut), "2 天 4 小時 後完全重新整理。") {
+	if !strings.Contains(string(zhHantOut), "Gemini 模型群") || !strings.Contains(string(zhHantOut), "部分每週額度") || !strings.Contains(string(zhHantOut), "2 天 4 小時 後完全重設。") {
 		t.Fatalf("ZH-HANT RPC response mismatch: %s", string(zhHantOut))
 	}
 	if strings.Contains(string(zhHantOut), "每周额度") || strings.Contains(string(zhHantOut), "完全刷新") {
@@ -649,7 +651,7 @@ func TestDesktopAIAssistScriptContracts(t *testing.T) {
 		`["he", "עברית (he)"]`,
 		`["ms", "Bahasa Melayu (ms)"]`,
 		"mgy-ai-builtin-notice",
-		`"X-MGY-AI-Assist-Capabilities": "translation-providers-v1"`,
+		`"X-MGY-AI-Assist-Capabilities": "translation-providers-v1,translation-providers-v2,translation-providers-v3"`,
 		`testTarget: "translate"`,
 		`spec.translationOnly !== true`,
 		`spec.usesBaseUrl`,
@@ -917,5 +919,185 @@ func TestHandleDesktopIndexAppEmbedContracts(t *testing.T) {
 	}
 	if !strings.Contains(desktopTextInterceptorJS(i18n.LangZh), `"Search settings": "搜索设置"`) {
 		t.Fatal("desktopTextInterceptorJS(zh) missing Search settings translation")
+	}
+}
+
+func TestDesktopAIAssist_20LangAndRTLFixes(t *testing.T) {
+	js := desktopAIAssistScriptRaw
+	for _, want := range []string{
+		`"API für maschinelle Übersetzung"`,
+		`"API للترجمة الآلية"`,
+		`"تهيئة المحرك الرئيسي لمساعد AI ←"`,
+		`"הגדרת המנוע הראשי של עוזר AI ←"`,
+		`"בדיקת מנוע ראשי"`,
+		`필요가 없습니다.`,
+		`미설정 상태입니다.`,
+		`변환할 수 있습니다`,
+		`نصًا خامًا`,
+		`افتراضيًا`,
+		`مزودًا مستقلًا`,
+		`"API ที่เข้ากันได้กับ OpenAI"`,
+		`inset-inline-start:2px;`,
+		`[dir="rtl"] .mgy-ai-switch[aria-checked="true"] .mgy-ai-switch-thumb`,
+		`margin-inline-start: auto;`,
+		`[dir="rtl"] #mgy-desktop-quota-card.is-collapsed #mgy-desktop-quota-chevron`,
+		`border-inline-start:1px solid`,
+		`if (IS_RTL) containerEl.setAttribute("dir", "rtl");`,
+		`${IS_RTL ? "←" : "→"}`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("desktop_ai_assist missing expected l10n/RTL fix %q", want)
+		}
+	}
+	for _, forbidden := range []string{
+		`"Maschinelle Übersetzungs-API"`,
+		`"واجهة برمجة الترجمة الآلية"`,
+		`"تهيئة المحرك الرئيسي لمساعد AI →"`,
+		`"הגדרת המנוע הראשי של עוזר AI →"`,
+		`필요가 없어요.`,
+		`미설정 상태예요.`,
+		`"API ที่รองรับ OpenAI"`,
+		`اً`,
+	} {
+		if strings.Contains(js, forbidden) {
+			t.Errorf("desktop_ai_assist still contains forbidden l10n/RTL string %q", forbidden)
+		}
+	}
+}
+
+func TestProxyRetrieveUserQuotaSummaryHonorsMgyLangAfterCookieSanitization(t *testing.T) {
+	prev := i18n.GetLang()
+	i18n.SetLang(i18n.LangZh)
+	defer i18n.SetLang(prev)
+
+	const quotaBody = `{"response":{"groups":[{"displayName":"Gemini Models","buckets":[{"displayName":"Weekly Limit Remaining","description":"You have used 20% of your weekly quota. It will fully refresh in 3 days."}]}]}}`
+
+	var (
+		mu             sync.Mutex
+		upstreamCookie string
+	)
+	p := newContractMockProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/RetrieveUserQuotaSummary") {
+			mu.Lock()
+			upstreamCookie = r.Header.Get("Cookie")
+			mu.Unlock()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(quotaBody))
+	})
+
+	// 1. Explicit mgy_lang=en cookie must override Accept-Language: zh-CN even though sanitizeUpstreamProxyHeaders strips mgy_lang upstream.
+	reqEn := httptest.NewRequest(http.MethodPost, "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary", strings.NewReader(`{}`))
+	reqEn.Header.Set("Content-Type", "application/json")
+	reqEn.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
+	reqEn.AddCookie(&http.Cookie{Name: "mgy_lang", Value: "en"})
+	reqEn.AddCookie(&http.Cookie{Name: "csrfToken", Value: "native-ok"})
+	recEn := httptest.NewRecorder()
+	p.ServeHTTP(recEn, reqEn)
+	if recEn.Code != http.StatusOK {
+		t.Fatalf("en quota status=%d body=%s", recEn.Code, recEn.Body.String())
+	}
+	mu.Lock()
+	gotCookie := upstreamCookie
+	mu.Unlock()
+	if strings.Contains(gotCookie, "mgy_lang") || !strings.Contains(gotCookie, "csrfToken=native-ok") {
+		t.Fatalf("upstream Cookie must strip mgy_lang while keeping native csrfToken, got %q", gotCookie)
+	}
+	if body := recEn.Body.String(); !strings.Contains(body, "Gemini Models") || !strings.Contains(body, "Weekly Limit Remaining") || containsHan([]byte(body)) {
+		t.Fatalf("mgy_lang=en quota response must stay English with zero Han characters, got: %s", body)
+	}
+
+	// 2. Explicit mgy_lang=ru cookie must localize to Russian (not Chinese from Accept-Language: zh-CN).
+	reqRu := httptest.NewRequest(http.MethodPost, "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary", strings.NewReader(`{}`))
+	reqRu.Header.Set("Content-Type", "application/json")
+	reqRu.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
+	reqRu.AddCookie(&http.Cookie{Name: "mgy_lang", Value: "ru"})
+	recRu := httptest.NewRecorder()
+	p.ServeHTTP(recRu, reqRu)
+	if recRu.Code != http.StatusOK {
+		t.Fatalf("ru quota status=%d body=%s", recRu.Code, recRu.Body.String())
+	}
+	if body := recRu.Body.String(); containsHan([]byte(body)) || !strings.Contains(body, "Модели Gemini") {
+		t.Fatalf("mgy_lang=ru quota response must localize to Russian with zero Han characters, got: %s", body)
+	}
+}
+
+func TestDesktopWaitingSplash_NoReloadFlickerAnd20LangCopy(t *testing.T) {
+	allLangs := []string{
+		i18n.LangZh, i18n.LangZhHant, i18n.LangEn, i18n.LangJa, i18n.LangTr,
+		i18n.LangVi, i18n.LangKo, i18n.LangPtBR, i18n.LangRu, i18n.LangEs,
+		i18n.LangDe, i18n.LangFr, i18n.LangId, i18n.LangTh, i18n.LangIt,
+		i18n.LangPl, i18n.LangAr, i18n.LangUk, i18n.LangHe, i18n.LangMs,
+	}
+	for _, lang := range allLangs {
+		c := DesktopWaitingCopyFor(lang)
+		for name, val := range map[string]string{
+			"HTMLLang":           c.HTMLLang,
+			"Title":              c.Title,
+			"Badge":              c.Badge,
+			"BadgeOffline":       c.BadgeOffline,
+			"Heading":            c.Heading,
+			"Desc":               c.Desc,
+			"StartDesktop":       c.StartDesktop,
+			"StartCLI":           c.StartCLI,
+			"Starting":           c.Starting,
+			"StartingCLI":        c.StartingCLI,
+			"WaitingReady":       c.WaitingReady,
+			"LaunchFailed":       c.LaunchFailed,
+			"GatewayLost":        c.GatewayLost,
+			"Retry":              c.Retry,
+			"AccessDeniedHint":   c.AccessDeniedHint,
+			"CLIMissingCSRFHint": c.CLIMissingCSRFHint,
+		} {
+			if strings.TrimSpace(val) == "" {
+				t.Errorf("DesktopWaitingCopyFor(%q).%s is empty", lang, name)
+			}
+		}
+
+		cfgJSON := DesktopWaitingJSConfigJSON(c)
+		var decoded map[string]string
+		if err := json.Unmarshal([]byte(cfgJSON), &decoded); err != nil {
+			t.Fatalf("DesktopWaitingJSConfigJSON(%q) invalid JSON: %v", lang, err)
+		}
+		if strings.Contains(strings.ToLower(cfgJSON), "</script") {
+			t.Fatalf("DesktopWaitingJSConfigJSON(%q) must never contain </script", lang)
+		}
+
+		splash := string(desktopConnectingSplashHTML(lang))
+		if strings.Contains(splash, "setTimeout(() => location.reload()") {
+			t.Fatalf("desktopConnectingSplashHTML(%q) still contains 2s full-page reload flicker loop", lang)
+		}
+		for _, want := range []string{
+			`/gateway/status`,
+			`/gateway/upstream/launch`,
+			`visibilitychange`,
+			`id="statusPill"`,
+			`id="statusPillText"`,
+			`id="launchBtn"`,
+			`id="waitNote"`,
+		} {
+			if !strings.Contains(splash, want) {
+				t.Errorf("desktopConnectingSplashHTML(%q) missing %q", lang, want)
+			}
+		}
+	}
+
+	// Verify HandleDesktopIndex offline branch sets Cache-Control: no-store alongside X-Mgy-Desktop-Status.
+	pOffline := &Proxy{}
+	req := httptest.NewRequest(http.MethodGet, "/desktop?lang=en", nil)
+	rec := httptest.NewRecorder()
+	pOffline.HandleDesktopIndex(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("offline HandleDesktopIndex status = %d, want 200", rec.Code)
+	}
+	if got := rec.Header().Get("X-Mgy-Desktop-Status"); got != "upstream_starting" {
+		t.Fatalf("offline X-Mgy-Desktop-Status = %q, want upstream_starting", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); !strings.Contains(got, "no-store") {
+		t.Fatalf("offline Cache-Control = %q, want no-store", got)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "Waiting for Antigravity") || !strings.Contains(body, "Gateway Online") || !strings.Contains(body, "Start Antigravity") {
+		t.Fatalf("offline HandleDesktopIndex body missing calm static waiting screen copy: %s", body)
 	}
 }

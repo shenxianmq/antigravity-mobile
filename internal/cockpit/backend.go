@@ -12,6 +12,7 @@ import (
 type AccountBackendMode string
 
 const (
+	AccountBackendModeNone          AccountBackendMode = "none"
 	AccountBackendModeAuto          AccountBackendMode = "auto"
 	AccountBackendModeGravitySwitch AccountBackendMode = "gravityswitch"
 	AccountBackendModeCockpit       AccountBackendMode = "cockpit"
@@ -56,8 +57,8 @@ var (
 )
 
 // ConfiguredAccountBackendMode parses MGY_ACCOUNT_BACKEND (or MULTIGRAVITY_ACCOUNT_BACKEND).
-// Supported values: "" / "auto" (default: fixed priority Cockpit > Power Tools),
-// "cockpit", and "powertools".
+// Supported values: "" / "auto" (default: fixed priority GravitySwitch > Cockpit > Power Tools),
+// "gravityswitch", "cockpit", "powertools", and "none" ("off"/"disabled") to explicitly disconnect multi-account backends.
 func ConfiguredAccountBackendMode() AccountBackendMode {
 	raw := strings.TrimSpace(os.Getenv("MGY_ACCOUNT_BACKEND"))
 	if raw == "" {
@@ -73,6 +74,8 @@ func ConfiguredAccountBackendMode() AccountBackendMode {
 		return AccountBackendModeCockpit
 	case "powertools", "power-tools", "power_tools", "agy-powertools", "agy_powertools":
 		return AccountBackendModePowerTools
+	case "none", "off", "disabled", "disable", "false":
+		return AccountBackendModeNone
 	default:
 		warnedInvalidBackendMu.Lock()
 		if warnedInvalidBackendVal != raw {
@@ -82,6 +85,12 @@ func ConfiguredAccountBackendMode() AccountBackendMode {
 		warnedInvalidBackendMu.Unlock()
 		return AccountBackendModeAuto
 	}
+}
+
+// IsAccountBackendDisabled reports whether multi-account backends were explicitly disabled
+// via MGY_ACCOUNT_BACKEND=none (or off/disabled).
+func IsAccountBackendDisabled() bool {
+	return ConfiguredAccountBackendMode() == AccountBackendModeNone
 }
 
 type cockpitAccountBackend struct{}
@@ -119,6 +128,7 @@ var (
 //
 // Resolution rules:
 //   - MGY_ACCOUNT_BACKEND=gravityswitch strictly selects GravitySwitch.
+//   - MGY_ACCOUNT_BACKEND=none (or off/disabled) disables all local multi-account backends.
 //   - MGY_ACCOUNT_BACKEND=powertools strictly selects Power Tools (never silently falls back to Cockpit).
 //   - MGY_ACCOUNT_BACKEND=cockpit strictly selects Cockpit Tools (never silently falls back to Power Tools).
 //   - Default (auto): deterministic fixed priority GravitySwitch > Cockpit Tools > Power Tools.
@@ -134,6 +144,8 @@ func ActiveAccountBackend() AccountBackend {
 		if defaultGravitySwitchBackend.IsAvailable() {
 			return defaultGravitySwitchBackend
 		}
+		return nil
+	case AccountBackendModeNone:
 		return nil
 	case AccountBackendModePowerTools:
 		if defaultPowerToolsBackend.IsAvailable() {
@@ -178,6 +190,8 @@ func ActiveAccountBackendDisplayName() string {
 	switch ConfiguredAccountBackendMode() {
 	case AccountBackendModeGravitySwitch:
 		return defaultGravitySwitchBackend.DisplayName()
+	case AccountBackendModeNone:
+		return ""
 	case AccountBackendModePowerTools:
 		return defaultPowerToolsBackend.DisplayName()
 	default:
@@ -190,6 +204,8 @@ func AccountInstallHint() string {
 	switch ConfiguredAccountBackendMode() {
 	case AccountBackendModeGravitySwitch:
 		return GravitySwitchInstallHint
+	case AccountBackendModeNone:
+		return ""
 	case AccountBackendModePowerTools:
 		return PowerToolsInstallHint
 	default:

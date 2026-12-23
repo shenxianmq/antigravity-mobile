@@ -48,7 +48,7 @@ extension ConversationListView {
                 onArchive: item.isSideQuestion ? nil : {
                     presentRowConfirmation(.archive(item))
                 },
-                onToggleUnread: (!item.isDraft && !item.isArchived && !item.status.needsAction && !item.status.isError && !item.isWorking) ? {
+                onToggleUnread: (!item.isDraft && !item.isSideQuestion && !item.isArchived && !item.status.needsAction && !item.status.isError && !item.isWorking) ? {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     let targetUnread = !item.isUnread
                     Task { await viewModel.setConversationUnread(for: item, unread: targetUnread) }
@@ -84,6 +84,7 @@ extension ConversationListView {
         showSettings
             || showAccountQuota
             || showBackgroundTasksSheet
+            || showSyncWarningTroubleshootSheet
             || showNewConversation
             || showQRScanner
             || showManualInput
@@ -126,6 +127,12 @@ extension ConversationListView {
         if showSettings { showSettings = false; hadModal = true }
         if !excludingQuota && showAccountQuota { showAccountQuota = false; hadModal = true }
         if showBackgroundTasksSheet { showBackgroundTasksSheet = false; hadModal = true }
+        if showSyncWarningTroubleshootSheet {
+            pendingOpenSettingsAfterSyncTroubleshoot = false
+            syncWarningTroubleshootError = nil
+            showSyncWarningTroubleshootSheet = false
+            hadModal = true
+        }
         if !excludingNewConversation && showNewConversation {
             pendingCreatedConversation = nil
             showNewConversation = false
@@ -262,7 +269,6 @@ extension ConversationListView {
         if suppressNextReturnedHighlight {
             suppressNextReturnedHighlight = false
         }
-        dismissHomeDiscoveryTooltips()
         if usesSplitLayout {
             if !(navigationPath.count == 1 && navigationPath.first?.id == item.id) {
                 navigationPath = [item]
@@ -380,82 +386,9 @@ extension ConversationListView {
     }
 
 
-    func toggleWorkspaceFilter(for item: ConversationItem) {
-        DiscoveryTooltipStore.shared.markWorkspaceFilterUsed()
-        dismissHomeDiscoveryTooltips()
-        let target: ConversationListViewModel.WorkspaceFilter = item.isPureChat ? .chat : .workspace(item.workspaceName)
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-            if viewModel.selectedWorkspaceFilter == target {
-                viewModel.selectedWorkspaceFilter = nil
-            } else {
-                viewModel.selectedWorkspaceFilter = target
-            }
-        }
-    }
-
     func selectConversationSortOrder(_ order: AppSettings.ConversationSortOrder) {
-        dismissHomeDiscoveryTooltips()
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         settings.conversationSortOrder = order
-    }
-
-    func dismissHomeDiscoveryTooltips() {
-        if let task = homeTipTask {
-            task.cancel()
-            homeTipTask = nil
-        }
-        guard showWorkspaceFilterTip else { return }
-        withAnimation(.easeOut(duration: 0.18)) {
-            showWorkspaceFilterTip = false
-        }
-    }
-
-    func scheduleHomeDiscoveryTooltipIfNeeded() {
-        guard settings.isPaired,
-              !settings.isDemoMode,
-              navigationPath.isEmpty,
-              viewModel.selectedWorkspaceFilter == nil,
-              viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !showWorkspaceFilterTip else {
-            return
-        }
-        let store = DiscoveryTooltipStore.shared
-        guard store.isEligibleAfterOneDay(), !store.hasShownHomeTipThisSession else {
-            return
-        }
-        let visibleCount = viewModel.filteredConversations.count
-        let distinctWorkspaces = Set(viewModel.filteredConversations.map { $0.isPureChat ? "__chat__" : $0.workspaceName }).count
-        let canWorkspaceTip = store.canShowWorkspaceFilterTip(
-            distinctWorkspaceCount: distinctWorkspaces,
-            conversationCount: visibleCount
-        ) && firstCardWorkspaceIconRect.width > 0 && firstCardWorkspaceIconRect.minY > 60
-
-        guard canWorkspaceTip else { return }
-
-        homeTipTask?.cancel()
-        homeTipTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 750_000_000)
-            guard !Task.isCancelled,
-                  navigationPath.isEmpty,
-                  viewModel.selectedWorkspaceFilter == nil,
-                  viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  !store.hasShownHomeTipThisSession else {
-                return
-            }
-            if firstCardWorkspaceIconRect.width > 0 && firstCardWorkspaceIconRect.minY > 60 {
-                store.markHomeTipShownThisSession()
-                store.markWorkspaceFilterUsed()
-                withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
-                    showWorkspaceFilterTip = true
-                }
-                try? await Task.sleep(nanoseconds: 5_500_000_000)
-                guard !Task.isCancelled else { return }
-                withAnimation(.easeOut(duration: 0.18)) {
-                    showWorkspaceFilterTip = false
-                }
-            }
-        }
     }
 
     func selectWorkspaceFilter(_ filter: ConversationListViewModel.WorkspaceFilter) {
@@ -521,7 +454,7 @@ extension ConversationListView {
         var seenKeys = Set<String>()
 
         func appendIfUnique(_ project: ProjectItem) {
-            guard !project.isPureChat && !project.isSmartRoute && !project.isCloud else { return }
+            guard !project.isPureChat && !project.isSmartRoute && !project.isCloud && !project.archived else { return }
             let uriKey = project.uri.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let idKey = (project.rawId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let nameKey = project.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -559,7 +492,6 @@ extension ConversationListView {
     }
 
     func openQuickNewConversation(for project: ProjectItem, replaceStack: Bool = false) {
-        dismissHomeDiscoveryTooltips()
         settings.recordLastUsedQuickNewWorkspace(project)
         let session = CacheManager.shared.createLocalDraftSession(project: project)
         let newItem = session.toConversationItem()
@@ -571,7 +503,6 @@ extension ConversationListView {
     }
 
     func handleFloatingQuickNewChatTapped() {
-        dismissHomeDiscoveryTooltips()
         let projects = availableQuickNewChatProjects()
         guard let target = settings.resolveQuickNewChatProject(from: projects) else {
             showNewConversation = true
@@ -701,6 +632,10 @@ extension ConversationListView {
             openQuickNewConversation(for: activeProject, replaceStack: true)
             return
         }
+        if item.isCloud {
+            openQuickNewConversation(for: .cloudChat(), replaceStack: true)
+            return
+        }
         if item.isPureChat {
             openQuickNewConversation(for: .pureChat, replaceStack: true)
             return
@@ -755,7 +690,6 @@ extension ConversationListView {
     }
 
     func handleSmartNewConversationTapped() {
-        dismissHomeDiscoveryTooltips()
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         let session = CacheManager.shared.createLocalDraftSession(project: .smartRoute)
         let newItem = session.toConversationItem()
@@ -777,10 +711,12 @@ extension ConversationListView {
             openConversation(session.toConversationItem())
         case .workspace(let wsName):
             let cachedProjects = ProjectCacheManager.shared.loadProjects()
-            if let matched = cachedProjects.first(where: { !$0.isPureChat && ($0.name == wsName || $0.displayName == wsName) }) {
+            if let matched = cachedProjects.first(where: { !$0.isPureChat && !$0.archived && ($0.name == wsName || $0.displayName == wsName) }) {
+                settings.recordLastUsedQuickNewWorkspace(matched)
                 let session = CacheManager.shared.createLocalDraftSession(project: matched)
                 openConversation(session.toConversationItem())
             } else if let draftProj = viewModel.workspaceFilteredConversations.compactMap(\.draftProject).first(where: { !$0.isPureChat }) {
+                settings.recordLastUsedQuickNewWorkspace(draftProj)
                 let session = CacheManager.shared.createLocalDraftSession(project: draftProj)
                 openConversation(session.toConversationItem())
             } else if let sample = viewModel.workspaceFilteredConversations.first(where: { !$0.isPureChat && (($0.projectID?.isEmpty == false && $0.projectID != "outside-of-project") || ($0.workspaceURI?.isEmpty == false)) }) {
@@ -796,6 +732,7 @@ extension ConversationListView {
                     isWorkspace: hasSampleURI,
                     isVirtual: !hasSampleURI && hasSamplePID
                 )
+                settings.recordLastUsedQuickNewWorkspace(synthProject)
                 let session = CacheManager.shared.createLocalDraftSession(project: synthProject)
                 openConversation(session.toConversationItem())
             } else {
@@ -816,7 +753,6 @@ extension ConversationListView {
     }
 
     func dismissHomeOverlaysForShortcut() {
-        dismissHomeDiscoveryTooltips()
         if gatewayPickerState.isPresented {
             gatewayPickerState.dismiss()
         }
@@ -897,7 +833,6 @@ extension ConversationListView {
         UserDefaults.standard.set(openCount, forKey: "conversation_list_open_count")
         let hasSeenSwipe = UserDefaults.standard.bool(forKey: "has_seen_swipe_gesture_hint")
         if openCount >= 2 && !hasSeenSwipe {
-            DiscoveryTooltipStore.shared.markHomeTipShownThisSession()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
                 guard !viewModel.filteredConversations.isEmpty else { return }
                 firstCardPeekState.offset = -24
@@ -906,8 +841,6 @@ extension ConversationListView {
                     UserDefaults.standard.set(true, forKey: "has_seen_swipe_gesture_hint")
                 }
             }
-        } else {
-            scheduleHomeDiscoveryTooltipIfNeeded()
         }
         if settings.isPaired {
             ActivityManager.shared.reconcileActiveActivities()
@@ -967,6 +900,7 @@ extension ConversationListView {
         workbenchChromePinState.reset()
         viewModel.stopAutoRefresh()
         viewModel.conversations.removeAll()
+        viewModel.clearWorkspaceFolderPreferencesInMemory()
         viewModel.resetBranchExpansionState()
         viewModel.selectedWorkspaceFilter = nil
         viewModel.errorMessage = nil
@@ -1029,6 +963,9 @@ extension ConversationListView {
                     lastReturnedConversationID = nil
                     clearNavigationPathSafely()
                     chatSessionStore.clearAll()
+                }
+                if wasDemoMode || !hadExistingGateway {
+                    viewModel.loadWorkspaceFolderPreferences()
                 }
                 AppReviewManager.shared.recordActiveDayIfEligible()
                 viewModel.startAutoRefresh()

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -1284,6 +1285,7 @@ func requireHubDeviceAuth(w http.ResponseWriter, r *http.Request) bool {
 // Requests with X-Mgy-Hub-Forwarded: 1 bypass Hub logic to prevent forwarding loops.
 func (h *Hub) WrapHandler(local http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w = withHubLang(w, r)
 		path := r.URL.Path
 		if !isCleanHubPath(path) {
 			writeJSONError(w, http.StatusBadRequest, "invalid request path")
@@ -1298,6 +1300,15 @@ func (h *Hub) WrapHandler(local http.Handler) http.Handler {
 				return
 			}
 			h.handleInternalNodeEvent(w, r, local)
+			return
+		}
+
+		// Defense-in-depth guest share isolation: scoped guest tokens MUST NEVER bypass
+		// confinement via X-Mgy-Hub-Forwarded, reach Hub cluster management, select
+		// ?node=/?mgy_node= overrides, or forward over Hub X-Mgy-Hub-Token / memPipe links
+		// (which drop GuestShareContextKey).
+		if isGuestHubRequest(r) {
+			h.handleGuestHubRequest(w, r, local)
 			return
 		}
 
@@ -1407,6 +1418,9 @@ func (h *Hub) WrapHandler(local http.Handler) http.Handler {
 			return
 		case path == "/gateway/diagnostics/logs" || path == "/gateway/diagnostics/client-reports":
 			h.handleHubDiagnosticsLogs(w, r, local)
+			return
+		case path == "/gateway/upstream/stop":
+			h.handleHubUpstreamStop(w, r, local)
 			return
 		}
 
@@ -1521,6 +1535,8 @@ func (h *Hub) WrapHandler(local http.Handler) http.Handler {
 			path == "/gateway/git/branches" ||
 			path == "/gateway/git/checkout" ||
 			path == "/gateway/git/discard" ||
+			path == "/gateway/github/actions/runs" ||
+			path == "/gateway/github/actions/watch" ||
 			path == "/gateway/search/code" ||
 			path == "/gateway/search/files" ||
 			path == "/gateway/hooks" ||
@@ -1540,6 +1556,100 @@ func (h *Hub) WrapHandler(local http.Handler) http.Handler {
 		// All other routes (auth, E2EE, push-token registration, static web UI, healthz, version) stay on Hub!
 		local.ServeHTTP(w, r)
 	})
+}
+
+func isGuestHubRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if _, ok := auth.GuestShareFromContext(r.Context()); ok {
+		return true
+	}
+	if dev, ok := auth.DeviceFromContext(r.Context()); ok && dev != nil {
+		if dev.Platform == "guest" || strings.HasPrefix(dev.DeviceID, auth.GuestDevicePrefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// handleGuestHubRequest enforces fail-closed isolation for scoped guest share requests in Hub
+// and -dual modes: only exact guest-allowed local routes targeting guestShare.CascadeID are
+// permitted, and requests are pinned strictly to the local handler so GuestShareContextKey is
+// never stripped by Hub forwarding or virtual-node memPipe serialization.
+func (h *Hub) handleGuestHubRequest(w http.ResponseWriter, r *http.Request, local http.Handler) {
+	sh, ok := auth.GuestShareFromContext(r.Context())
+	if !ok || sh == nil || strings.TrimSpace(sh.CascadeID) == "" {
+		writeJSONError(w, http.StatusForbidden, "forbidden: guest share context required")
+		return
+	}
+	if firstNonEmpty(r.URL.Query().Get("node"), r.URL.Query().Get("mgy_node")) != "" {
+		writeJSONError(w, http.StatusForbidden, "forbidden: guest share cannot select hub nodes")
+		return
+	}
+	if h.opts.Headless || local == nil {
+		writeJSONError(w, http.StatusForbidden, "forbidden: guest share requires local node")
+		return
+	}
+	path := r.URL.Path
+	switch path {
+	case "/gateway/guest/state":
+		if r.Method != http.MethodGet {
+			writeJSONError(w, http.StatusForbidden, "forbidden: endpoint not permitted for guest share")
+			return
+		}
+		local.ServeHTTP(w, r)
+		return
+	case "/gateway/guest/message":
+		if r.Method != http.MethodPost || sh.Status != auth.GuestShareStatusActive || sh.Mode != auth.GuestShareModeCollaborate {
+			writeJSONError(w, http.StatusForbidden, "forbidden: guest share cannot post message")
+			return
+		}
+		local.ServeHTTP(w, r)
+		return
+	case "/gateway/cascade/steps", "/gateway/cascade/stream":
+		if r.Method != http.MethodGet || sh.Status != auth.GuestShareStatusActive {
+			writeJSONError(w, http.StatusForbidden, "forbidden: guest share is not active")
+			return
+		}
+		if strings.TrimSpace(r.URL.Query().Get("cascadeId")) != sh.CascadeID {
+			writeJSONError(w, http.StatusForbidden, "forbidden: guest cascade mismatch")
+			return
+		}
+		local.ServeHTTP(w, r)
+		return
+	case "/gateway/cascade/interaction":
+		if r.Method != http.MethodPost || sh.Status != auth.GuestShareStatusActive || sh.Mode != auth.GuestShareModeCollaborate {
+			writeJSONError(w, http.StatusForbidden, "forbidden: guest share cannot send interaction")
+			return
+		}
+		const maxGuestInteractionBody = 1 << 20
+		if r.Body == nil {
+			writeJSONError(w, http.StatusBadRequest, "missing request body")
+			return
+		}
+		bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, maxGuestInteractionBody+1))
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "failed to read request body")
+			return
+		}
+		if len(bodyBytes) > maxGuestInteractionBody {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+		r.ContentLength = int64(len(bodyBytes))
+		var peek cascadeRoutingPeek
+		if json.Unmarshal(bodyBytes, &peek) != nil || strings.TrimSpace(peek.extractCascadeID()) != sh.CascadeID {
+			writeJSONError(w, http.StatusForbidden, "forbidden: guest interaction cascade mismatch")
+			return
+		}
+		local.ServeHTTP(w, r)
+		return
+	default:
+		writeJSONError(w, http.StatusForbidden, "forbidden: endpoint not permitted for guest share")
+		return
+	}
 }
 
 func isRPCMethod(path, method string) bool {
@@ -1582,6 +1692,56 @@ func (h *Hub) handleHubDiagnosticsLogs(w http.ResponseWriter, r *http.Request, l
 		return
 	}
 	local.ServeHTTP(w, r)
+}
+
+// handleHubUpstreamStop routes POST /gateway/upstream/stop safely in Hub mode:
+//   - Explicit ?node=<id> (or ?mgy_node=<id>) targets that exact node (or local when "local").
+//   - Single-node non-headless Hub passes straight through to local.
+//   - Multi-node or headless Hub without an explicit target node fails closed (409 hub_node_required)
+//     so an unscoped request can never accidentally quit Antigravity on an arbitrary host.
+func (h *Hub) handleHubUpstreamStop(w http.ResponseWriter, r *http.Request, local http.Handler) {
+	targetNodeID := firstNonEmpty(r.URL.Query().Get("node"), r.URL.Query().Get(nodeURIQueryParam))
+	if targetNodeID != "" {
+		if strings.EqualFold(targetNodeID, LocalNodeID) {
+			if h.opts.Headless || local == nil {
+				writeJSON(w, http.StatusConflict, proxy.UpstreamStopResponse{
+					OK:      false,
+					Code:    "headless_hub",
+					Error:   "headless_hub",
+					Message: "This gateway is running in headless Hub mode with no local Antigravity instance to quit.",
+				})
+				return
+			}
+			local.ServeHTTP(w, r)
+			return
+		}
+		node, ok := h.lookupNode(targetNodeID)
+		if !ok || !node.Enabled {
+			writeJSONError(w, http.StatusServiceUnavailable, fmt.Sprintf("node %s unavailable", targetNodeID))
+			return
+		}
+		h.forwardHTTPToNode(w, r, node, "", nil, nil, nil)
+		return
+	}
+	if !h.opts.Headless && len(h.enabledRemoteNodes()) == 0 && local != nil {
+		local.ServeHTTP(w, r)
+		return
+	}
+	if h.opts.Headless {
+		writeJSON(w, http.StatusConflict, proxy.UpstreamStopResponse{
+			OK:      false,
+			Code:    "headless_hub",
+			Error:   "headless_hub",
+			Message: "This gateway is running in headless Hub mode with no local Antigravity instance to quit.",
+		})
+		return
+	}
+	writeJSON(w, http.StatusConflict, proxy.UpstreamStopResponse{
+		OK:      false,
+		Code:    "hub_node_required",
+		Error:   "hub_node_required",
+		Message: "Multi-host Hub mode requires an explicit target node (?node=<id>) before remotely quitting Antigravity.",
+	})
 }
 
 func (h *Hub) handleAggregatedCascadeMute(w http.ResponseWriter, r *http.Request, local http.Handler) {

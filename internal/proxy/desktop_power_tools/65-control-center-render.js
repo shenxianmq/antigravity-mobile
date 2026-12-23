@@ -59,7 +59,10 @@
     if (!bk || typeof bk.remaining_percent !== "number") return "";
     const pct = Math.max(0, Math.min(100, Math.round(bk.remaining_percent)));
     const col = pctColor(pct, false);
-    const cd = fmtCountdown(bk.reset_time) || bk.reset_friendly || "";
+    const resetTs = bk.reset_time ? Date.parse(bk.reset_time) : NaN;
+    const cd = fmtCountdown(bk.reset_time)
+      || (Number.isFinite(resetTs) && resetTs <= serverNow() ? formatResetFriendlyLabel("已就绪") : "")
+      || formatResetFriendlyLabel(bk.reset_friendly);
     const tokHint = bk.est_total_tokens > 0
       ? `${fmtTok(bk.est_remaining_tokens)} / ${fmtTok(bk.est_total_tokens)} tok`
       : "";
@@ -69,9 +72,9 @@
         <div style="flex:1 1 auto;height:3.5px;border-radius:999px;background:color-mix(in srgb,var(--mgy-ink) 9%,transparent);overflow:hidden;">
           <div style="height:100%;width:${pct}%;background:${col};border-radius:999px;transition:width 420ms cubic-bezier(0.22,1,0.36,1);"></div>
         </div>
-        <span style="flex:0 0 36px;text-align:right;font-weight:580;font-size:11.5px;color:${pct <= 15 ? "var(--mgy-red)" : "var(--mgy-ink)"};">${pct}%</span>
+        <span style="flex:0 0 36px;text-align:end;font-weight:580;font-size:11.5px;color:${pct <= 15 ? "var(--mgy-red)" : "var(--mgy-ink)"};">${pct}%</span>
         ${tokHint ? `<span style="flex:0 0 auto;font-size:11px;color:var(--mgy-ink-3);">${esc(tokHint)}</span>` : ""}
-        ${cd ? `<span style="flex:0 0 60px;text-align:right;font-size:11px;color:var(--mgy-ink-3);opacity:0.8;">${esc(cd)}</span>` : ""}
+        ${cd ? `<span style="flex:0 0 auto;min-width:60px;text-align:end;white-space:nowrap;font-size:11px;color:var(--mgy-ink-3);opacity:0.8;">${esc(cd)}</span>` : ""}
       </div>
     `;
   }
@@ -163,7 +166,7 @@
           ${sidebarHtml}
         </div>
         <div class="mgy-sc-sidebar-foot">
-          <span data-ck-ver>Gateway</span>
+          <span data-ck-ver>${esc(pick("网关", "閘道", "Gateway", "ゲートウェイ", "Ağ Geçidi", "Cổng", "게이트웨이", "Gateway", "Шлюз", "Gateway", "Gateway", "Passerelle", "Gateway", "เกตเวย์", "Gateway", "Gateway", "البوابة", "Шлюз", "שער", "Gerbang"))}</span>
           ${window.__MGY_APP_EMBED__ ? "" : `<a href="/pwa" style="color:var(--mgy-ink-2);text-decoration:none;font-weight:500;">${esc(pick("打开 PWA ↗", "開啟 PWA ↗", "Open PWA ↗", "PWA を開く ↗", "PWA'yı Aç ↗", "Mở PWA ↗", "PWA 열기 ↗", "Abrir PWA ↗", "Открыть PWA ↗", "Abrir PWA ↗", "PWA öffnen ↗", "Ouvrir PWA ↗", "Buka PWA ↗", "เปิด PWA ↗", "Apri PWA ↗", "Otwórz PWA ↗", "فتح PWA ↗", "Відкрити PWA ↗", "פתח PWA ↗", "Buka PWA ↗"))}</a>`}
         </div>
       </aside>
@@ -177,7 +180,7 @@
             <span data-ck-sync-pill class="mgy-sc-sync-pill" role="status" aria-live="polite"></span>
             <button data-ck-mask-btn type="button" class="mgy-sc-btn sm" style="display:none;"><span>${esc(T.maskEmail)}</span></button>
             <button data-ck-refresh type="button" class="mgy-sc-btn sm" style="display:none;">${ICONS.refresh}<span data-ck-refresh-lbl>${esc(T.refresh)}</span></button>
-            <button data-ck-close type="button" class="mgy-sc-close-btn" aria-label="Close">${ICONS.close}</button>
+            <button data-ck-close type="button" class="mgy-sc-close-btn" aria-label="${esc(T.dismissTip)}">${ICONS.close}</button>
           </div>
         </header>
         <div data-ck-body class="mgy-sc-body"></div>
@@ -350,7 +353,7 @@
     pop.style.cssText = `position:fixed;left:${left}px;top:${top}px;width:${popW}px;max-height:240px;overflow-y:auto;z-index:2147483647;border-radius:10px;background:var(--mgy-surface);color:var(--mgy-ink);border:1px solid var(--mgy-border);box-shadow:0 12px 32px rgba(0,0,0,0.36);padding:4px;display:flex;flex-direction:column;gap:2px;font-size:12px;`;
     const row = (code, label, sym) => {
       const active = curPref === code;
-      return `<button type="button" data-dcur="${esc(code)}" style="width:100%;display:flex;align-items:center;justify-content:space-between;padding:6px 8px;border:none;border-radius:7px;background:${active ? "var(--mgy-surface-hover)" : "transparent"};color:${active ? "var(--mgy-accent)" : "var(--mgy-ink)"};font-weight:${active ? "600" : "500"};cursor:pointer;text-align:left;"><span>${esc(label)}</span><span style="opacity:0.75;font-family:ui-monospace,monospace;">${esc(sym)}${active ? " ✓" : ""}</span></button>`;
+      return `<button type="button" data-dcur="${esc(code)}" style="width:100%;display:flex;align-items:center;justify-content:space-between;padding:6px 8px;border:none;border-radius:7px;background:${active ? "var(--mgy-surface-hover)" : "transparent"};color:${active ? "var(--mgy-accent)" : "var(--mgy-ink)"};font-weight:${active ? "600" : "500"};cursor:pointer;text-align:start;"><span>${esc(label)}</span><span style="opacity:0.75;font-family:ui-monospace,monospace;">${esc(sym)}${active ? " ✓" : ""}</span></button>`;
     };
     const autoLabel = pick20("跟随语言", "跟隨語言", "Auto", "自動", "Otomatik", "Tự động", "자동", "Automático", "Авто", "Automático", "Automatisch", "Auto", "Otomatis", "อัตโนมัติ", "Auto", "Auto", "تلقائي", "Авто", "אוטומטי", "Auto");
     pop.innerHTML = row("auto", autoLabel, localDef) + DESKTOP_FX_CURRENCIES.map((c) => row(c.code, c.code, c.symbol)).join("");
@@ -554,7 +557,7 @@
                 return `
                   <div style="display:flex;flex-direction:column;gap:4px;font-size:12px;">
                     <div style="display:flex;justify-content:space-between;gap:8px;">
-                      <span style="font-weight:500;color:var(--mgy-ink);">${esc(m.model || m.name || "Model")}</span>
+                      <span style="font-weight:500;color:var(--mgy-ink);">${esc(m.model || m.name || pick("模型", "模型", "Model", "モデル", "Model", "Mô hình", "모델", "Modelo", "Модель", "Modelo", "Modell", "Modèle", "Model", "โมเดล", "Modello", "Model", "النموذج", "Модель", "מודל", "Model"))}</span>
                       <span style="color:var(--mgy-ink-2);font-variant-numeric:tabular-nums;"><b style="color:var(--mgy-ink);">${fmtTok(tot)}</b>${usd ? ` · ${esc(usd)}` : ""}${speed ? ` · <span style="color:var(--mgy-green-text);font-weight:600;">${esc(speed)}</span>` : ""}</span>
                     </div>
                     <div style="height:5px;border-radius:999px;background:var(--mgy-surface-hover);overflow:hidden;">

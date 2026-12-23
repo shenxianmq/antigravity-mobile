@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,13 +20,10 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 		p.NudgeRemoteProbe()
 	}
 	// 1. Ensure historical trajectories on disk are loaded into upstream memory asynchronously
-	if port > 0 && !HasSyncedHistoricalTrajectories(port) {
+	if port > 0 && !hasSyncedHistoricalTrajectories(port, token) && p.IsActiveUpstream(port, token) {
 		prt, tok := port, token
 		safeGo("rpc.syncHistoricalTrajectories", func() {
-			if curPort, _ := p.ActiveUpstream(); curPort != prt {
-				return
-			}
-			_ = p.SyncHistoricalTrajectories(prt, tok)
+			_ = p.syncHistoricalTrajectories(prt, tok, true)
 		})
 	}
 
@@ -77,6 +75,9 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 		// Unfiltered list: share one upstream call with the Watcher and other clients
 		// and read per-ID raw entries directly without marshaling/unmarshaling a combined envelope.
 		entries, idx, err := p.fetchAllTrajectoriesEntriesMaxAge(listCtx, port, token, allTrajectoriesTTL)
+		if err == nil && entries == nil {
+			err = fmt.Errorf("trajectory snapshot entries unavailable")
+		}
 		if err != nil {
 			// Zero-RPC Fallback to Antigravity 2.26 local SQLite store
 			if localSummaries, lerr := FetchLocalConversationSummariesForDB(listCtx, p.getAntigravityDBPath()); lerr == nil && len(localSummaries) > 0 {
@@ -206,7 +207,7 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 	}
 
 	etag := computeWeakETag(respBytes)
-	if canUseCache && !usedFallback {
+	if canUseCache && !usedFallback && rawEntries != nil {
 		// Refresh enrichmentVer in case fast-path inline probe updated SummaryEnrichmentStore.
 		cacheKey.enrichmentVer = defaultSummaryEnrichment.Version()
 		p.enrichedList.put(cacheKey, respBytes, etag, archivedCount)
@@ -519,6 +520,7 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 		}
 	}
 
+	annHomeCandidates := p.antigravityHomeCandidates()
 	// Keep active /teamwork root conversations marked as having running subagents even when
 	// every trajectory momentarily reports IDLE.
 	if len(subagentIDs) > 0 {
@@ -532,7 +534,7 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 			if runningSubagentParents[id] || cs == nil || cs.archived || subagentIDs[id] {
 				continue
 			}
-			if HasActiveTeamworkExecution(id, twStatuses, nil) {
+			if hasActiveTeamworkExecutionInDirs(annHomeCandidates, id, twStatuses, nil) {
 				runningSubagentParents[id] = true
 			}
 		}
@@ -569,7 +571,6 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 		perIDVariant += "|tl:" + reqTitleLang
 	}
 	perIDGlobalGen := p.enrichedList.currentPerIDGen()
-	annHomeCandidates := p.antigravityHomeCandidates()
 	autoTitleEnabled := !isEnglishLangTag(langHint) && p.AIAssistPrefs().TitleTranslateEnabled && p.IsTranslationAvailable()
 	now := time.Now()
 
@@ -622,10 +623,10 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 					h.i64(0)
 					h.u8(0)
 				}
-				// Always fold disk .pbtxt title into the per-ID signature (not only when !cs.hasTitle)
-				// so a Desktop rename written to annotations/<id>.pbtxt always invalidates perIDCache
-				// even when the upstream summary already had an auto-generated summary string.
+				// Always fold disk .pbtxt title and project_id into the per-ID signature
+				// so local annotation updates written to annotations/<id>.pbtxt always invalidate perIDCache.
 				h.str(annFields.title)
+				h.str(annFields.projectID)
 			}
 			if cs.permissionPreset == "" {
 				h.str(annFields.permissionPreset)
@@ -1098,27 +1099,6 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 			}
 		}
 
-		meta, _ := s["trajectoryMetadata"].(map[string]interface{})
-		curPID, _ := meta["projectId"].(string)
-		annPID := ""
-		if annMap, ok := s["annotations"].(map[string]interface{}); ok {
-			if rawAnnPID, ok := annMap["projectId"].(string); ok {
-				annPID = strings.TrimSpace(rawAnnPID)
-			}
-		}
-		if annPID != "" {
-			curPID = annPID
-			if meta == nil {
-				meta = make(map[string]interface{})
-			}
-			meta["projectId"] = annPID
-			s["trajectoryMetadata"] = meta
-		}
-		var sourceMeta map[string]interface{}
-		if meta != nil {
-			sourceMeta, _ = meta["sourceMetadata"].(map[string]interface{})
-		}
-		wsURIs := extractSummaryWorkspaceURIsFast(s)
 		isCloud := isCloudSummaryMap(s) || p.IsCloudCascade(id)
 		if isCloud {
 			s["cloud"] = true
@@ -1133,6 +1113,37 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 				s["remoteControlHost"] = rcHost
 			}
 		}
+
+		meta, _ := s["trajectoryMetadata"].(map[string]interface{})
+		curPID, _ := meta["projectId"].(string)
+		annPID := ""
+		if annMap, ok := s["annotations"].(map[string]interface{}); ok {
+			if rawAnnPID, ok := annMap["projectId"].(string); ok {
+				annPID = strings.TrimSpace(rawAnnPID)
+			}
+		}
+		if annPID == "" && !isCloud && !isRC && annFields.projectID != "" {
+			annPID = annFields.projectID
+			annMap, _ := s["annotations"].(map[string]interface{})
+			if annMap == nil {
+				annMap = make(map[string]interface{})
+			}
+			annMap["projectId"] = annPID
+			s["annotations"] = annMap
+		}
+		if annPID != "" {
+			curPID = annPID
+			if meta == nil {
+				meta = make(map[string]interface{})
+			}
+			meta["projectId"] = annPID
+			s["trajectoryMetadata"] = meta
+		}
+		var sourceMeta map[string]interface{}
+		if meta != nil {
+			sourceMeta, _ = meta["sourceMetadata"].(map[string]interface{})
+		}
+		wsURIs := extractSummaryWorkspaceURIsFast(s)
 
 		// When a conversation was explicitly moved via annotations.projectId (Antigravity 2.40.0),
 		// honor the target project or outside-of-project instead of letting stale workspaceUris pull it back.
@@ -1722,7 +1733,19 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 		if s == nil {
 			continue
 		}
-		ApplyCanonicalStateToSummaryMap(s, p.GetSummaryQueuedCount(cid), canonicalNow)
+		cs := ApplyCanonicalStateToSummaryMap(s, p.GetSummaryQueuedCount(cid), canonicalNow)
+		if cs.IsSideQuestion {
+			// Side questions do not track read/unread state on Antigravity Desktop; clear any
+			// legacy markedAsUnread=true on the outbound copy so older clients stay aligned too.
+			if ann, ok := s["annotations"].(map[string]interface{}); ok && ann != nil && ann["markedAsUnread"] == true {
+				cpAnn := make(map[string]interface{}, len(ann))
+				for k, v := range ann {
+					cpAnn[k] = v
+				}
+				cpAnn["markedAsUnread"] = false
+				s["annotations"] = cpAnn
+			}
+		}
 	}
 
 	if isWidgetLite {

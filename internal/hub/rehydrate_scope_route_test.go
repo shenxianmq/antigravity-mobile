@@ -264,7 +264,7 @@ func TestHubAIAssistPrefs_HeadlessRejectsExplicitLocalNode(t *testing.T) {
 
 func TestIsSingleNodeAIAssistPrefsPatch_DictationEngineVsDisplayPref(t *testing.T) {
 	singleNodeBodies := []string{
-		`{"dictationEngineMode":"openai_stt","dictationBaseUrl":"http://192.168.9.89:4402/v1"}`,
+		`{"dictationEngineMode":"openai_stt","dictationBaseUrl":"http://127.0.0.1:4402/v1"}`,
 		`{"dictationApiKey":"sk-stt-secret"}`,
 		`{"dictationRefineEnabled":true,"dictationRefineBaseUrl":"https://api.deepseek.com/v1","dictationRefineModel":"deepseek-flash"}`,
 		`{"dictationRefineApiKey":"sk-refine-secret"}`,

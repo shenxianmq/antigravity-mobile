@@ -102,6 +102,7 @@ type annotationFieldsCacheEntry struct {
 	lastUserViewTime    time.Time
 	hasMarkedAsUnread   bool
 	markedAsUnread      bool
+	projectID           string
 	fetchedAt           time.Time
 }
 
@@ -154,7 +155,10 @@ type TrajectoryCache struct {
 	loadedCascades   map[string]bool
 	loadedCascadesMu sync.RWMutex
 	lastSyncedPort   int
+	lastSyncedToken  string
+	syncGen          uint64
 	syncingPort      int
+	syncingToken     string
 	syncingDone      chan struct{}
 
 	deletedCascades   map[string]time.Time
@@ -167,7 +171,7 @@ type TrajectoryCache struct {
 	metadataCacheMu sync.RWMutex
 
 	// annotationFieldsCache caches all parsed .pbtxt annotation fields (TTL: 5s, cap: 4096)
-	// and annotationDirIndex caches existing .pbtxt filenames per annotations/ dir (TTL: 2s)
+	// and annotationDirIndex caches existing .pbtxt filenames per annotations/ dir (TTL: 15s)
 	// to eliminate repeated hot-path disk I/O across 500+ conversations.
 	annotationFieldsCache   map[string]*annotationFieldsCacheEntry
 	annotationDirIndex      map[string]*annotationDirIndexEntry
@@ -502,6 +506,8 @@ func ResetHistoricalSyncState() {
 	defer defaultTrajCache.loadedCascadesMu.Unlock()
 	defaultTrajCache.loadedCascades = make(map[string]bool)
 	defaultTrajCache.lastSyncedPort = 0
+	defaultTrajCache.lastSyncedToken = ""
+	defaultTrajCache.syncGen++
 }
 
 // HasSyncedHistoricalTrajectories returns whether historical trajectories have already been synced for this port.
@@ -509,6 +515,14 @@ func HasSyncedHistoricalTrajectories(port int) bool {
 	defaultTrajCache.loadedCascadesMu.RLock()
 	defer defaultTrajCache.loadedCascadesMu.RUnlock()
 	return port > 0 && port == defaultTrajCache.lastSyncedPort
+}
+
+// hasSyncedHistoricalTrajectories reports whether historical trajectories have already been synced
+// for the exact (port, token) pair so same-port restarts with rotated CSRF tokens trigger a fresh sync.
+func hasSyncedHistoricalTrajectories(port int, token string) bool {
+	defaultTrajCache.loadedCascadesMu.RLock()
+	defer defaultTrajCache.loadedCascadesMu.RUnlock()
+	return port > 0 && port == defaultTrajCache.lastSyncedPort && defaultTrajCache.lastSyncedToken == token
 }
 
 func estimateUpstreamTrajectoryBytes(data *upstreamTrajectoryResp) int64 {
@@ -742,10 +756,10 @@ func (tc *TrajectoryCache) evictTrajCacheLockedKeep(keepID string) {
 
 	// 3. Evict LRU entries (non-running first) while keeping keepID intact.
 	type evictCand struct {
-		key       string
-		running   bool
-		t         time.Time
-		estBytes  int64
+		key      string
+		running  bool
+		t        time.Time
+		estBytes int64
 	}
 	cands := make([]evictCand, 0, len(tc.trajCache))
 	for k, v := range tc.trajCache {
@@ -1161,12 +1175,36 @@ func readAnnotationFieldsInDirs(candidates []string, cascadeID string) annotatio
 	defaultTrajCache.annotationFieldsCacheMu.RUnlock()
 
 	filename := cascadeID + ".pbtxt"
-	targetPath := ""
+	var matchedBases []string
 	for _, base := range candidates {
 		annDir := filepath.Join(base, "annotations")
 		if annotationFileExistsInDir(annDir, filename) {
-			targetPath = filepath.Join(annDir, filename)
-			break
+			matchedBases = append(matchedBases, base)
+		}
+	}
+	targetPath := ""
+	if len(matchedBases) == 1 {
+		targetPath = filepath.Join(matchedBases[0], "annotations", filename)
+	} else if len(matchedBases) > 1 {
+		// When duplicate annotations/<id>.pbtxt files exist across candidate data dirs
+		// (for example a stale file in ~/.gemini/antigravity/annotations while the real
+		// .db lives under ~/.gemini/antigravity-cli/conversations), prefer the directory
+		// that holds conversations/<id>.{db,pb}.
+		for _, base := range matchedBases {
+			convDir := filepath.Join(base, "conversations")
+			if ids, ok := loadCachedDiskConvIDs(convDir); ok {
+				if _, exists := ids[cascadeID]; exists {
+					targetPath = filepath.Join(base, "annotations", filename)
+					break
+				}
+			}
+			if hasBackingConversationFileOnDisk(convDir, cascadeID) {
+				targetPath = filepath.Join(base, "annotations", filename)
+				break
+			}
+		}
+		if targetPath == "" {
+			targetPath = filepath.Join(matchedBases[0], "annotations", filename)
 		}
 	}
 
@@ -1204,6 +1242,9 @@ func readAnnotationFieldsInDirs(candidates []string, cascadeID string) annotatio
 			if spans := findPbtxtTopLevelFields(s, "marked_as_unread", isPbtxtBoolVal); len(spans) > 0 {
 				parsed.hasMarkedAsUnread = true
 				parsed.markedAsUnread = spans[len(spans)-1].val == "true"
+			}
+			if pid, ok := findPbtxtTopLevelStringField(s, "project_id"); ok {
+				parsed.projectID = strings.TrimSpace(pid)
 			}
 		}
 	}
@@ -1437,6 +1478,101 @@ func findPbtxtTopLevelFields(s, fieldName string, valPredicate func(string) bool
 		i++
 	}
 	return spans
+}
+
+// findPbtxtTopLevelStringField returns the last top-level quoted string value for `fieldName: "..."`
+// while ignoring nested blocks, quoted literals, and '#' comments.
+func findPbtxtTopLevelStringField(s, fieldName string) (string, bool) {
+	n := len(s)
+	depth := 0
+	var lastVal string
+	found := false
+	for i := 0; i < n; {
+		c := s[i]
+		if c == '"' || c == '\'' {
+			quote := c
+			i++
+			for i < n {
+				if s[i] == '\\' {
+					i += 2
+					continue
+				}
+				if s[i] == quote {
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if c == '#' {
+			for i < n && s[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		switch c {
+		case '{', '[', '<':
+			depth++
+			i++
+			continue
+		case '}', ']', '>':
+			if depth > 0 {
+				depth--
+			}
+			i++
+			continue
+		}
+		if depth == 0 && isPbtxtIdentByte(c) {
+			identStart := i
+			for i < n && isPbtxtIdentByte(s[i]) {
+				i++
+			}
+			if s[identStart:i] != fieldName {
+				continue
+			}
+			j := i
+			for j < n && (s[j] == ' ' || s[j] == '\t') {
+				j++
+			}
+			if j >= n || s[j] != ':' {
+				continue
+			}
+			j++
+			for j < n && isPbtxtSpace(s[j]) {
+				j++
+			}
+			if j >= n || (s[j] != '"' && s[j] != '\'') {
+				i = j
+				continue
+			}
+			quote := s[j]
+			j++
+			valStart := j
+			closed := false
+			for j < n {
+				if s[j] == '\\' {
+					j += 2
+					continue
+				}
+				if s[j] == quote {
+					closed = true
+					break
+				}
+				j++
+			}
+			if closed {
+				lastVal = unquotePbtxtString(s[valStart:j])
+				found = true
+				i = j + 1
+			} else {
+				i = j
+			}
+			continue
+		}
+		i++
+	}
+	return lastVal, found
 }
 
 func replacePbtxtTopLevelField(s, fieldName string, valPredicate func(string) bool, replacement string) (string, bool) {
@@ -1719,4 +1855,3 @@ func writeAnnotationPermissionPresetInDir(baseDir, cascadeID, upPreset string) {
 	newContent := appendPbtxtTopLevelField(s, entry)
 	_ = writeFileAtomic(p, []byte(newContent), 0600)
 }
-

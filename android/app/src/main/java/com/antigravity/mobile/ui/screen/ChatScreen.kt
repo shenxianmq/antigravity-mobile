@@ -287,7 +287,9 @@ fun ChatScreen(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val textToolbar = LocalTextToolbar.current
+    val composerState = remember(cascadeId) { ChatComposerState(viewModel.inputText.value) }
     val dismissKeyboard: () -> Unit = {
+        composerState.cancelPendingInlineInputFocus()
         focusManager.clearFocus()
         keyboardController?.hide()
     }
@@ -419,6 +421,7 @@ fun ChatScreen(
     var mcpSkillsInitialTabOverride by mcpSkillsInitialTabOverrideState
     val showSwarmSheetState = remember { mutableStateOf(false) }
     var showSwarmSheet by showSwarmSheetState
+    var activeSidecarLaunch by remember { mutableStateOf<SidecarPanelLaunch?>(null) }
     val showContextAuditSheetState = remember { mutableStateOf(false) }
     var showContextAuditSheet by showContextAuditSheetState
     val showErrorTroubleshootSheetState = remember { mutableStateOf(false) }
@@ -429,11 +432,12 @@ fun ChatScreen(
     var queuedItemToSendNow by queuedItemToSendNowState
     val pendingSendAllMergedConfirmState = remember { mutableStateOf(false) }
     var pendingSendAllMergedConfirm by pendingSendAllMergedConfirmState
+    val pendingForceImmediateDraftConfirmState = remember { mutableStateOf(false) }
+    var pendingForceImmediateDraftConfirm by pendingForceImmediateDraftConfirmState
     val showWorkflowTemplateSheetState = remember { mutableStateOf(false) }
     var showWorkflowTemplateSheet by showWorkflowTemplateSheetState
     val workflowSheetStartEditingState = remember { mutableStateOf(false) }
     var workflowSheetStartEditing by workflowSheetStartEditingState
-    val composerState = remember(cascadeId) { ChatComposerState(viewModel.inputText.value) }
     val modelSlidePickerState = remember { com.antigravity.mobile.ui.components.ModelSlidePickerState() }
     val permissionSlidePickerState = remember { com.antigravity.mobile.ui.components.PermissionSlidePickerState() }
     val workflowSlidePickerState = remember { com.antigravity.mobile.ui.components.WorkflowSlidePickerState() }
@@ -1095,10 +1099,7 @@ fun ChatScreen(
             coroutineScope.launch {
                 delay(220)
                 if (!latestIsSessionMismatched && latestOwnedUiState.pendingInteraction == null) {
-                    try {
-                        focusRequester.requestFocus()
-                        keyboardController?.show()
-                    } catch (_: Exception) {}
+                    composerState.requestInlineInputFocus(showKeyboard = true, revealTextEditor = true)
                 }
             }
         }
@@ -1582,6 +1583,8 @@ fun ChatScreen(
     var showPromoteSideQuestionDialog by showPromoteSideQuestionDialogState
     val selectedGitHubPRUrlState = remember { mutableStateOf<String?>(null) }
     var selectedGitHubPRUrl by selectedGitHubPRUrlState
+    val hostBrowserTakeoverUrlState = remember { mutableStateOf<String?>(null) }
+    var hostBrowserTakeoverUrl by hostBrowserTakeoverUrlState
     val pendingExternalLinkState = remember(cascadeId, effectiveCascadeId) { mutableStateOf<PendingExternalLinkAction?>(null) }
     var pendingExternalLink by pendingExternalLinkState
     val pendingExternalLinkFromModalState = remember(cascadeId, effectiveCascadeId) { mutableStateOf(false) }
@@ -1639,6 +1642,7 @@ fun ChatScreen(
             initialText = viewModel.inputText.value,
             triggerSource = source,
             isHoldToTalk = isHold,
+            readCurrentText = { viewModel.inputText.value },
             onTranscriptUpdate = { fullText ->
                 viewModel.onInputTextChanged(fullText)
             },
@@ -1785,6 +1789,7 @@ fun ChatScreen(
         context = context,
         haptic = haptic,
         focusRequester = focusRequester,
+        composerState = composerState,
         keyboardController = keyboardController,
         textToolbar = textToolbar,
         dismissKeyboard = dismissKeyboard,
@@ -1886,28 +1891,25 @@ fun ChatScreen(
                 showMcpSkillsSheet = true
             } else if (rest.isNotEmpty()) {
                 val base = viewModel.apiClient.currentBaseUrl?.trimEnd('/').orEmpty()
-                val mgyCascade = effectiveCascadeId.trim().takeIf { it.isNotEmpty() && !isDraftCascadeId(it) }
-                val mgyTheme = if (colors.isDark) "dark" else "light"
-                val safeUnauthed = com.antigravity.mobile.ui.components.buildSafeSidecarGatewayUrl(
-                    base,
-                    clean,
-                    mgyCascade = mgyCascade,
-                    mgyTheme = mgyTheme
-                )
-                if (safeUnauthed != null) {
-                    haptic.light()
-                    coroutineScope.launch {
-                        val ticket = viewModel.apiClient.getWsTicket().getOrNull()
-                        val authedUrl = com.antigravity.mobile.ui.components.buildSafeSidecarGatewayUrl(
-                            base,
-                            clean,
-                            ticket = ticket,
-                            mgyCascade = mgyCascade,
-                            mgyTheme = mgyTheme
-                        ) ?: safeUnauthed
-                        com.antigravity.mobile.ui.util.InAppBrowserUtils.openUrl(context, authedUrl)
+                if (base.isNotEmpty()) {
+                    val launch = SidecarUrlHelper.buildLaunch(
+                        rawSidecarUrl = clean,
+                        title = title.takeIf { it.isNotBlank() },
+                        cascadeId = effectiveCascadeId,
+                        isDraft = isDraftCascadeId(effectiveCascadeId),
+                        isDarkTheme = colors.isDark
+                    )
+                    if (launch != null) {
+                        haptic.light()
+                        activeSidecarLaunch = launch
                     }
                 }
+            }
+        } else if (DevPreviewUrlHelper.isLocalhostDevUrl(clean)) {
+            val launch = DevPreviewUrlHelper.buildLaunch(clean, title.takeIf { it.isNotBlank() })
+            if (launch != null) {
+                haptic.light()
+                activeSidecarLaunch = launch
             }
         } else if (isExternalWebUrl(clean) && isSafeExternalHttpUrl(clean)) {
             if (GitHubPRLinkExtractor.parseUrl(clean) != null) {
@@ -2084,6 +2086,7 @@ fun ChatScreen(
         showSendQueuedNowConfirmDialogState = showSendQueuedNowConfirmDialogState,
         queuedItemToSendNowState = queuedItemToSendNowState,
         pendingSendAllMergedConfirmState = pendingSendAllMergedConfirmState,
+        pendingForceImmediateDraftConfirmState = pendingForceImmediateDraftConfirmState,
         showWorkflowTemplateSheetState = showWorkflowTemplateSheetState,
         workflowSheetStartEditingState = workflowSheetStartEditingState,
         workflowTemplatesState = workflowTemplatesState,
@@ -2121,6 +2124,7 @@ fun ChatScreen(
         showSharedBranchContextState = showSharedBranchContextState,
         showPromoteSideQuestionDialogState = showPromoteSideQuestionDialogState,
         selectedGitHubPRUrlState = selectedGitHubPRUrlState,
+        hostBrowserTakeoverUrlState = hostBrowserTakeoverUrlState,
         pendingExternalLinkState = pendingExternalLinkState,
         pendingExternalLinkFromModalState = pendingExternalLinkFromModalState,
         textCopiedHintVisibleState = textCopiedHintVisibleState,
@@ -2134,6 +2138,7 @@ fun ChatScreen(
         com.antigravity.mobile.ui.components.LocalMarkdownBodyScale provides com.antigravity.mobile.data.service.PreferencesManager.bodyScaleFactor(fontSizeScaleSetting),
         com.antigravity.mobile.ui.components.LocalMarkdownCodeScale provides com.antigravity.mobile.data.service.PreferencesManager.codeScaleFactor(fontSizeScaleSetting),
         com.antigravity.mobile.ui.components.LocalCurrentCascadeId provides uiState.cascadeId,
+        com.antigravity.mobile.ui.components.LocalRootBrowserCascadeId provides (uiState.parentConversationId?.takeIf { it.isNotBlank() } ?: uiState.cascadeId),
         com.antigravity.mobile.ui.components.LocalAddQuoteFromEmbed provides { snippet ->
             viewModel.addQuote(snippet)
         },
@@ -2189,6 +2194,16 @@ fun ChatScreen(
     }
 
     ChatScreenModalsAndOverlays(uiHost)
+    activeSidecarLaunch?.let { launch ->
+        SidecarBrowserDialog(
+            launch = launch,
+            apiClient = viewModel.apiClient,
+            onDismiss = { activeSidecarLaunch = null },
+            onAddElementQuote = { snippet ->
+                viewModel.addQuote(snippet)
+            }
+        )
+    }
     }
     }
 }

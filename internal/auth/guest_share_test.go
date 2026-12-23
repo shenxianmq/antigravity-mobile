@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"antigravity-mobile/internal/i18n"
 )
 
 func TestGuestShareStore_LifecycleTTLGraceRenewAndCaps(t *testing.T) {
@@ -246,5 +248,196 @@ func TestAuthMiddleware_GuestScopeIsolationAndExpiredState(t *testing.T) {
 	reqSharePost := httptest.NewRequest(http.MethodPost, "http://example.com/share", nil)
 	if IsWhitelistedRequest(reqSharePost) {
 		t.Fatalf("expected POST /share to NOT be whitelisted")
+	}
+}
+
+func TestAuthHandler_ShareBaseURLForRequest(t *testing.T) {
+	t.Setenv("MULTIGRAVITY_ALLOWED_ORIGINS", "")
+	t.Setenv("ALLOWED_ORIGINS", "")
+	store, err := NewAuthStore(filepath.Join(t.TempDir(), "auth.json"))
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	defer store.Close()
+
+	h := NewAuthHandler(store, NewPairingManager(), "192.168.1.10", 58900, false)
+	h.SetEndpoints("192.168.1.10", "my.example.com")
+	h.SetCloudEndpoint("https://r-demo.tw2.multigravity.app", "relay_v1")
+
+	// 1. Explicit MGY_SHARE_BASE_URL wins unconditionally (normalized origin).
+	reqRelay := httptest.NewRequest(http.MethodPost, "http://r-demo.tw2.multigravity.app/api/v1/shares", nil)
+	reqRelay.Host = "r-demo.tw2.multigravity.app"
+	if got := h.ShareBaseURLForRequest(reqRelay, "https://share.example.com:8443/path#frag"); got != "https://share.example.com:8443" {
+		t.Fatalf("explicit share base URL failed, got %q", got)
+	}
+
+	// 2. Host matching configured DDNS_HOST uses canonical https:// origin even when official relay is active
+	// and even if the reverse proxy omitted X-Forwarded-Proto.
+	reqDDNS := httptest.NewRequest(http.MethodPost, "http://my.example.com/api/v1/shares", nil)
+	reqDDNS.Host = "my.example.com"
+	if got := h.ShareBaseURLForRequest(reqDDNS, ""); got != "https://my.example.com" {
+		t.Fatalf("matching DDNS_HOST failed, got %q", got)
+	}
+
+	// 3. Spoofed Host header is NEVER echoed back (falls through to managed relay URL).
+	reqSpoof := httptest.NewRequest(http.MethodPost, "http://evil.attacker.com/api/v1/shares", nil)
+	reqSpoof.Host = "evil.attacker.com"
+	reqSpoof.Header.Set("X-Forwarded-Proto", "https")
+	if got := h.ShareBaseURLForRequest(reqSpoof, ""); got != "https://r-demo.tw2.multigravity.app" {
+		t.Fatalf("spoofed Host must fall through to relay URL, got %q", got)
+	}
+
+	// 4. Host matching MULTIGRAVITY_ALLOWED_ORIGINS HTTPS origin keeps custom domain.
+	t.Setenv("MULTIGRAVITY_ALLOWED_ORIGINS", "https://proxy.example.org")
+	reqAllowed := httptest.NewRequest(http.MethodPost, "http://proxy.example.org/api/v1/shares", nil)
+	reqAllowed.Host = "proxy.example.org"
+	if got := h.ShareBaseURLForRequest(reqAllowed, ""); got != "https://proxy.example.org" {
+		t.Fatalf("matching ALLOWED_ORIGINS failed, got %q", got)
+	}
+
+	// 5. Dual-track mode: matching custom CF_DOMAIN keeps custom CF URL instead of switching to dual relayCloudURL.
+	h.SetCloudEndpoint("https://cf-custom.example.net", "cloudflare")
+	h.SetDualTrackRelayURL("https://r-dual.tw2.multigravity.app")
+	reqCF := httptest.NewRequest(http.MethodPost, "http://cf-custom.example.net/api/v1/shares", nil)
+	reqCF.Host = "cf-custom.example.net"
+	if got := h.ShareBaseURLForRequest(reqCF, ""); got != "https://cf-custom.example.net" {
+		t.Fatalf("matching dual-track cfURL failed, got %q", got)
+	}
+
+	// 6. No tunnel + DDNS_HOST configured: LAN request uses HTTPS DDNS_HOST instead of dead private LAN IP.
+	hNoTunnel := NewAuthHandler(store, NewPairingManager(), "192.168.1.10", 58900, false)
+	hNoTunnel.SetEndpoints("192.168.1.10", "home.example.com")
+	reqLAN := httptest.NewRequest(http.MethodPost, "http://192.168.1.10:58900/api/v1/shares", nil)
+	reqLAN.Host = "192.168.1.10:58900"
+	if got := hNoTunnel.ShareBaseURLForRequest(reqLAN, ""); got != "https://home.example.com" {
+		t.Fatalf("no-tunnel DDNS fallback failed, got %q", got)
+	}
+
+	// 7. Native TLS port mismatch must NOT collapse bare host onto wrong port.
+	hNativeTLS := NewAuthHandler(store, NewPairingManager(), "192.168.1.10", 58900, false)
+	hNativeTLS.SetEndpoints("192.168.1.10", "tls.example.com")
+	hNativeTLS.SetNativeTLSPort(58943)
+	hNativeTLS.SetCloudEndpoint("https://r-demo.tw2.multigravity.app", "relay_v1")
+	reqWrongPort := httptest.NewRequest(http.MethodPost, "http://tls.example.com/api/v1/shares", nil)
+	reqWrongPort.Host = "tls.example.com"
+	if got := hNativeTLS.ShareBaseURLForRequest(reqWrongPort, ""); got != "https://r-demo.tw2.multigravity.app" {
+		t.Fatalf("bare host must not match native TLS port 58943, got %q", got)
+	}
+	reqRightPort := httptest.NewRequest(http.MethodPost, "http://tls.example.com:58943/api/v1/shares", nil)
+	reqRightPort.Host = "tls.example.com:58943"
+	if got := hNativeTLS.ShareBaseURLForRequest(reqRightPort, ""); got != "https://tls.example.com:58943" {
+		t.Fatalf("matching native TLS port failed, got %q", got)
+	}
+
+	// 8. No explicit base, no custom domain, no tunnel -> LAN URL fallback preserved.
+	hLANOnly := NewAuthHandler(store, NewPairingManager(), "192.168.1.10", 58900, false)
+	hLANOnly.SetEndpoints("192.168.1.10", "")
+	if got := hLANOnly.ShareBaseURLForRequest(reqLAN, ""); got != "http://192.168.1.10:58900" {
+		t.Fatalf("LAN fallback failed, got %q", got)
+	}
+}
+
+func TestGuestShare_DefaultTitleEmptyAndExpiredLocalized20Langs(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	store, err := NewAuthStore(filepath.Join(dir, "auth_store.json"))
+	if err != nil {
+		t.Fatalf("NewAuthStore failed: %v", err)
+	}
+	defer store.Close()
+
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	store.GuestShares().SetClock(func() time.Time { return now })
+
+	// 1. Omitted Title stays empty (no hardcoded Chinese fallback); explicit Title is preserved.
+	shEmpty, guestTok, _, _, err := store.GuestShares().Create(CreateGuestShareParams{
+		CascadeID:      "cas-untitled",
+		FromStepIndex:  2,
+		FromTurnNumber: 3,
+		TTL:            10 * time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("Create untitled failed: %v", err)
+	}
+	if shEmpty.Title != "" {
+		t.Fatalf("expected empty Title when host omits title, got %q", shEmpty.Title)
+	}
+	if gvTitle, _ := shEmpty.GuestView()["title"].(string); gvTitle != "" {
+		t.Fatalf("expected empty GuestView title, got %q", gvTitle)
+	}
+
+	shNamed, _, _, _, err := store.GuestShares().Create(CreateGuestShareParams{
+		CascadeID:     "cas-named",
+		FromStepIndex: 0,
+		Title:         "  Sprint Planning  ",
+		TTL:           10 * time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("Create named failed: %v", err)
+	}
+	if shNamed.Title != "Sprint Planning" {
+		t.Fatalf("expected trimmed explicit title, got %q", shNamed.Title)
+	}
+
+	// 2. Expired guest requests return 410 + stable share_expired code + localized 20-lang message.
+	now = now.Add(15 * time.Minute)
+	handler := AuthMiddlewareWithPolicy(store, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}), AuthPolicy{TrustLAN: true})
+
+	langs := []struct {
+		header string
+		want   string
+	}{
+		{"zh-CN", "一键延续"},
+		{"zh-TW", "一鍵延續"},
+		{"en-US", "Share paused after timeout"},
+		{"ja-JP", "延長"},
+		{"tr-TR", "Yenile"},
+		{"vi-VN", "Gia hạn"},
+		{"ko-KR", "연장"},
+		{"pt-BR", "Renovar"},
+		{"ru-RU", "Продлить"},
+		{"es-ES", "Renovar"},
+		{"de-DE", "Verlängern"},
+		{"fr-FR", "Prolonger"},
+		{"id-ID", "Perpanjang"},
+		{"th-TH", "ต่ออายุ"},
+		{"it-IT", "Rinnova"},
+		{"pl-PL", "Odnów"},
+		{"ar-SA", "مؤقتًا"},
+		{"uk-UA", "Продовжити"},
+		{"he-IL", "יש לבקש"},
+		{"ms-MY", "Perbaharui"},
+	}
+
+	for _, tc := range langs {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/gateway/cascade/steps?cascadeId=cas-untitled", nil)
+		req.Header.Set("Authorization", "Bearer "+guestTok)
+		req.Header.Set("Accept-Language", tc.header)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusGone {
+			t.Fatalf("%s: expected 410, got %d body=%s", tc.header, rec.Code, rec.Body.String())
+		}
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("%s: decode body: %v", tc.header, err)
+		}
+		if body["error"] != "share_expired" || body["status"] != GuestShareStatusExpired {
+			t.Fatalf("%s: contract mismatch: %+v", tc.header, body)
+		}
+		msg, _ := body["message"].(string)
+		if !strings.Contains(msg, tc.want) {
+			t.Errorf("%s: message = %q, want substring %q", tc.header, msg, tc.want)
+		}
+		if strings.Contains(msg, "اً") {
+			t.Errorf("%s: Arabic tanwin after alef found in %q", tc.header, msg)
+		}
+	}
+
+	// Ensure i18n helper covers all 20 canonical codes directly.
+	if got := GuestShareExpiredMessage(i18n.LangHe); !strings.Contains(got, "יש לבקש") {
+		t.Errorf("he message = %q", got)
 	}
 }

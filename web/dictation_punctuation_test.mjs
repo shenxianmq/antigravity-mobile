@@ -310,3 +310,86 @@ test("stale Web dictation ticket callback must not clear newer session dictateSt
   await runLateTicketScenario(false);
   await runLateTicketScenario(true);
 });
+
+test("Web dictation replace:true preserves restored cross-turn punctuation and respects trailing punctuation toggle", async () => {
+  const src = fs.readFileSync(new URL("./js/phase3/03-suggestions-dictation-fork.js", import.meta.url), "utf8");
+  const startIdx = src.indexOf("_isDictationTrailingPunctuationEnabled()");
+  const endIdx = src.indexOf("// --- 7. Fork & Narration ---");
+  assert.ok(startIdx >= 0 && endIdx > startIdx);
+
+  const sockets = [];
+  const chatInput = { value: "", dispatchEvent() {} };
+  let keepTrailing = false;
+
+  class FakeWS {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 1;
+      this.closed = false;
+      sockets.push(this);
+    }
+    send() {}
+    close() {
+      this.closed = true;
+      this.readyState = 3;
+    }
+  }
+
+  const ctx = {
+    window: {
+      AIAssist: { isDictationTrailingPunctuationEnabled: () => keepTrailing },
+      AudioContext: class {
+        constructor() { this.sampleRate = 16000; this.destination = {}; }
+        createMediaStreamSource() { return { connect() {} }; }
+        createScriptProcessor() { return { connect() {} }; }
+        close() {}
+      },
+    },
+    navigator: {
+      mediaDevices: {
+        getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }),
+      },
+    },
+    location: { protocol: "https:", host: "127.0.0.1:58900" },
+    document: { getElementById: (id) => (id === "chat-input" ? chatInput : null) },
+    Event: class { constructor(type) { this.type = type; } },
+    WebSocket: FakeWS,
+    setTimeout,
+    clearTimeout,
+    triggerHaptic: () => {},
+    showToast: () => {},
+    getActiveDraftScopeKey: () => "conv:session-a",
+    activeCascadeId: "session-a",
+  };
+
+  const obj = vm.runInNewContext(`({
+    isDictating: false,
+    dictateWs: null,
+    dictateStream: null,
+    dictateCtx: null,
+    syncHoldVoiceUi() {},
+    async acquireWsTicketQueryParam() { return ""; },
+    ${src.slice(startIdx, endIdx)}
+  })`, ctx);
+
+  // Turn 1 strips trailing `?` and remembers it.
+  await obj.startDictation({ source: "voice_btn", isHold: false });
+  assert.match(sockets[0].url, /supportsReplace=1/);
+  sockets[0].onmessage({ data: JSON.stringify({ text: "这样对吗？", isFinal: true }) });
+  assert.equal(chatInput.value, "这样对吗");
+  sockets[0].onmessage({ data: JSON.stringify({ type: "complete" }) });
+  obj.stopDictation({ immediate: true });
+
+  // Turn 2: streaming final followed by end-of-utterance LLM refine replace:true.
+  await obj.startDictation({ source: "voice_btn", isHold: false });
+  sockets[1].onmessage({ data: JSON.stringify({ text: "嗯那个帮我改一下。", isFinal: true }) });
+  assert.equal(chatInput.value, "这样对吗？嗯那个帮我改一下");
+  sockets[1].onmessage({ data: JSON.stringify({ text: "帮我改一下。", isFinal: true, replace: true }) });
+  assert.equal(chatInput.value, "这样对吗？帮我改一下");
+
+  keepTrailing = true;
+  sockets[1].onmessage({ data: JSON.stringify({ text: "帮我改一下。", isFinal: true, replace: true }) });
+  assert.equal(chatInput.value, "这样对吗？帮我改一下。");
+  sockets[1].onmessage({ data: JSON.stringify({ type: "complete" }) });
+  obj.stopDictation({ immediate: true });
+});

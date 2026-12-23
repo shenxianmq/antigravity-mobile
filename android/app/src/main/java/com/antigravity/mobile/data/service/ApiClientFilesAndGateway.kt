@@ -108,10 +108,16 @@ internal suspend fun ApiClient.downloadFileConditionalImpl(
                         header("Authorization", "Bearer $token")
                     }
                 }
+                if (onProgress != null) {
+                    tag(E2eeDownloadProgressTag::class.java, E2eeDownloadProgressTag(onProgress))
+                }
             }
             .build()
 
-        val call = client.newCall(request)
+        // Use a dedicated 60s read/write timeout (aligned with iOS) rather than the default 30s
+        // API client so slow relay/E2EE file fetches are not cut off prematurely while genuine
+        // stalls still surface a clear timeout error promptly.
+        val call = clientWithTimeoutSeconds(60L).newCall(request)
         val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
             if (cause != null) {
                 try {
@@ -225,6 +231,9 @@ internal suspend fun ApiClient.downloadFileConditionalImpl(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
+        // Blocking OkHttp input.read() throws IOException("Canceled") when call.cancel() fires on
+        // coroutine cancellation; propagate CancellationException instead of logging a false error.
+        coroutineContext.ensureActive()
         val dlElapsedMs = android.os.SystemClock.elapsedRealtime() - dlStartedMs
         DiagnosticLogStore.recordError("File", "downloadFile failed file=$dlFileLabel ms=$dlElapsedMs", e)
         Result.failure(e)
@@ -612,7 +621,7 @@ internal suspend fun ApiClient.fetchAIAssistStatusImpl() : Result<AIAssistStatus
     val url = "$baseUrl/gateway/ai-assist/prefs"
     try {
         val req = buildAuthorizedRequest(url)
-            .header("X-MGY-AI-Assist-Capabilities", "translation-providers-v1")
+            .header("X-MGY-AI-Assist-Capabilities", "translation-providers-v1,translation-providers-v2,translation-providers-v3")
             .header("Accept-Language", DeviceTitleTargetLanguage.current().bcp47Tag)
             .get()
             .build()
@@ -656,7 +665,7 @@ internal suspend fun ApiClient.patchAIAssistPrefsImpl(
     val url = "$baseUrl/gateway/ai-assist/prefs"
     try {
         val req = buildAuthorizedRequest(url)
-            .header("X-MGY-AI-Assist-Capabilities", "translation-providers-v1")
+            .header("X-MGY-AI-Assist-Capabilities", "translation-providers-v1,translation-providers-v2,translation-providers-v3")
             .header("Accept-Language", DeviceTitleTargetLanguage.current().bcp47Tag)
             .post(patch.toString().toRequestBody(jsonMediaType))
             .build()
@@ -695,7 +704,7 @@ internal suspend fun ApiClient.fetchAIAssistRemoteModelsImpl(
             }
         }
         val req = buildAuthorizedRequest(url)
-            .header("X-MGY-AI-Assist-Capabilities", "translation-providers-v1")
+            .header("X-MGY-AI-Assist-Capabilities", "translation-providers-v1,translation-providers-v2,translation-providers-v3")
             .header("Accept-Language", DeviceTitleTargetLanguage.current().bcp47Tag)
             .post(payload.toString().toRequestBody(jsonMediaType))
             .build()

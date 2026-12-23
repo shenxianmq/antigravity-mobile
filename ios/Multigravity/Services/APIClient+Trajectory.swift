@@ -113,6 +113,9 @@ extension APIClient {
             title: decoded.title,
             canProceed: decoded.canProceed ?? false,
             proceedDismissed: decoded.proceedDismissed ?? false,
+            errorDismissed: decoded.errorDismissed ?? false,
+            interactionDismissed: decoded.interactionDismissed ?? false,
+            attentionRev: decoded.attentionRev ?? 0,
             proceedArtifactUri: decoded.proceedArtifactUri,
             pendingInteraction: decoded.pendingInteraction,
             queuedMessages: sanitizedQueuedMessages,
@@ -141,7 +144,8 @@ extension APIClient {
             activePlan: decoded.activePlan,
             branchOrigin: decoded.branchOrigin,
             sideQuestions: decoded.sideQuestions,
-            isScheduledTask: decoded.isScheduledTask
+            isScheduledTask: decoded.isScheduledTask,
+            ciRuns: decoded.ciRuns
         )
     }
 
@@ -242,6 +246,9 @@ extension APIClient {
             title: title,
             canProceed: false,
             proceedDismissed: false,
+            errorDismissed: false,
+            interactionDismissed: false,
+            attentionRev: 0,
             proceedArtifactUri: nil,
             pendingInteraction: nil,
             queuedMessages: [],

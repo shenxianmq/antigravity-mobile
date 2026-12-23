@@ -39,6 +39,32 @@ struct NotificationAlertsSettingsView: View {
         settings.isDemoMode || pushManager.alertPreferences.supportsDesktopApprovalDelay
     }
 
+    private func quietHoursDateBinding(
+        get rawClock: @escaping () -> String,
+        fallbackHour: Int,
+        fallbackMinute: Int,
+        onCommit: @escaping (String) -> Void
+    ) -> Binding<Date> {
+        Binding(
+            get: {
+                let parts = rawClock().split(separator: ":")
+                let h = (parts.count == 2 ? Int(parts[0]) : nil) ?? fallbackHour
+                let m = (parts.count == 2 ? Int(parts[1]) : nil) ?? fallbackMinute
+                var comps = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+                comps.hour = min(max(h, 0), 23)
+                comps.minute = min(max(m, 0), 59)
+                return Calendar.current.date(from: comps) ?? Date()
+            },
+            set: { newDate in
+                let comps = Calendar.current.dateComponents([.hour, .minute], from: newDate)
+                let h = min(max(comps.hour ?? fallbackHour, 0), 23)
+                let m = min(max(comps.minute ?? fallbackMinute, 0), 59)
+                let formatted = String(format: "%02d:%02d", locale: Locale(identifier: "en_US_POSIX"), h, m)
+                onCommit(formatted)
+            }
+        )
+    }
+
     private var currentApprovalStrategySummary: String {
         if !pushManager.alertPreferences.desktopActiveMuteApprovals {
             return String(localized: "立即提醒")
@@ -214,6 +240,71 @@ struct NotificationAlertsSettingsView: View {
                                 key: "desktop_active_mute_approvals",
                                 isOn: pushManager.alertPreferences.desktopActiveMuteApprovals
                             )
+                        }
+                    }
+                }
+            }
+
+            if settings.isDemoMode || pushManager.alertPreferences.supportsQuietHours {
+                Section(
+                    header: Text(String(localized: "夜间免打扰")),
+                    footer: Text(String(localized: "支持跨午夜时段（如 23:00 至 08:00）；自动按当前设备时区生效，审批消除等静默控制消息不受影响。"))
+                ) {
+                    Toggle(isOn: Binding(
+                        get: { pushManager.alertPreferences.quietHoursEnabled },
+                        set: { newVal in
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            Task { await pushManager.updateQuietHours(enabled: newVal) }
+                        }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(String(localized: "夜间免打扰时段"))
+                            Text(String(localized: "指定时段内静音推送（同时覆盖 App 与外部推送渠道）"))
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
+                    if pushManager.alertPreferences.quietHoursEnabled {
+                        DatePicker(
+                            String(localized: "开始时间"),
+                            selection: quietHoursDateBinding(
+                                get: { pushManager.alertPreferences.quietHoursStart },
+                                fallbackHour: 23,
+                                fallbackMinute: 0,
+                                onCommit: { formatted in
+                                    Task { await pushManager.updateQuietHours(start: formatted) }
+                                }
+                            ),
+                            displayedComponents: .hourAndMinute
+                        )
+
+                        DatePicker(
+                            String(localized: "结束时间"),
+                            selection: quietHoursDateBinding(
+                                get: { pushManager.alertPreferences.quietHoursEnd },
+                                fallbackHour: 8,
+                                fallbackMinute: 0,
+                                onCommit: { formatted in
+                                    Task { await pushManager.updateQuietHours(end: formatted) }
+                                }
+                            ),
+                            displayedComponents: .hourAndMinute
+                        )
+
+                        Picker(
+                            String(localized: "免打扰期间放行"),
+                            selection: Binding(
+                                get: { pushManager.alertPreferences.quietHoursAllow },
+                                set: { newVal in
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    Task { await pushManager.updateQuietHours(allow: newVal) }
+                                }
+                            )
+                        ) {
+                            Text(String(localized: "仅放行高危审批")).tag("high_risk_only")
+                            Text(String(localized: "放行所有待审批")).tag("approvals")
+                            Text(String(localized: "全部静默")).tag("none")
                         }
                     }
                 }
@@ -900,6 +991,35 @@ struct HomeListSettingsView: View {
 
             Section(
                 header: Text("快捷新建会话"),
+                footer: Text("开启后将在首页右侧偏下拇指区显示悬浮「+」按钮：轻点直达默认目标，原地按住滑选其他工作区，直接拖动可自由调整高度与左右吸边并自动记住。")
+            ) {
+                settingsDisplayToggle(
+                    title: "悬浮快捷新建按钮",
+                    subtitle: "单手直达新建，支持自由拖动调整位置并吸边记住",
+                    isOn: $settings.showFloatingQuickNewChatButton
+                )
+
+                if settings.showFloatingQuickNewChatButton {
+                    NavigationLink {
+                        QuickNewChatTargetSettingsView()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text("默认新建目标")
+                                .lineLimit(1)
+                                .layoutPriority(1)
+                            Spacer(minLength: 8)
+                            Text(settings.quickNewChatTargetSummary(from: ProjectCacheManager.shared.loadProjects()))
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                }
+            }
+
+            Section(
+                header: Text("快捷新建会话"),
                 footer: Text("默认悬浮在首页右侧偏下拇指区：轻点直达默认目标，原地按住滑选其他工作区，直接拖动可自由调整高度与左右吸边并自动记住。")
             ) {
                 settingsDisplayToggle(
@@ -936,12 +1056,11 @@ struct QuickNewChatTargetSettingsView: View {
     @State private var isLoading: Bool = false
 
     private var workspaceProjects: [ProjectItem] {
-        projects.filter { !$0.isPureChat && !$0.isSmartRoute && !$0.isCloud }
+        projects.filter { !$0.isPureChat && !$0.isSmartRoute && !$0.isCloud && !$0.archived }
     }
 
     private var resolvedWorkspaceID: String? {
-        guard settings.quickNewChatTargetMode == .workspace else { return nil }
-        return settings.resolveQuickNewChatProject(from: projects)?.id
+        settings.selectedQuickNewChatWorkspace(from: projects)?.id
     }
 
     var body: some View {
@@ -992,7 +1111,7 @@ struct QuickNewChatTargetSettingsView: View {
                 footer: Text("轻点任意工作区即锁定为默认目标；之后在首页轻点悬浮「+」会直接进入该工作区新开会话。")
             ) {
                 if workspaceProjects.isEmpty {
-                    Text(isLoading ? "正在拉取工作区列表..." : "暂未获取到工作区，可先返回首页刷新后再试")
+                    Text(isLoading ? String(localized: "正在拉取工作区列表...") : String(localized: "暂未获取到工作区，可先返回首页刷新后再试"))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 } else {
@@ -1019,6 +1138,7 @@ struct QuickNewChatTargetSettingsView: View {
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
                                             .truncationMode(.head)
+                                            .environment(\.layoutDirection, .leftToRight)
                                     }
                                 }
 
@@ -1110,6 +1230,7 @@ struct QuickNewChatTargetSettingsView: View {
 // MARK: - 对话界面二级页
 
 struct ChatInterfaceSettingsView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @State private var settings = AppSettings.shared
 
     private var taskAssistFooter: String {
@@ -1141,6 +1262,49 @@ struct ChatInterfaceSettingsView: View {
             }
 
             Section("消息与顶栏") {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("消息气泡配色")
+                        Text("切换自己发出消息的气泡背景色（深浅模式自动适配）")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    Menu {
+                        Picker("消息气泡配色", selection: $settings.userBubbleStyle) {
+                            ForEach(UserBubbleStyle.allCases) { style in
+                                Label {
+                                    Text(style.displayName)
+                                } icon: {
+                                    Image(uiImage: style.menuSwatchImage(for: colorScheme))
+                                        .renderingMode(.original)
+                                }
+                                .tag(style)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            UserBubbleSwatchBadge(style: settings.userBubbleStyle)
+                            Text(settings.userBubbleStyle.displayName)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("mgy.userBubbleStyleMenu")
+                    .onChange(of: settings.userBubbleStyle) { _, _ in
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    }
+                }
+                .padding(.vertical, 2)
+
                 settingsDisplayToggle(
                     title: "工具执行详情",
                     subtitle: "展开检索与命令步骤；关闭后收起为单行摘要",
@@ -1240,6 +1404,10 @@ struct InputInteractionSettingsView: View {
     @State private var gatewaySupportsDeliveryStrategy: Bool? = nil
     @State private var deliveryStrategyNotice: String? = nil
     @State private var deliveryStrategyNoticeIsWarning: Bool = false
+    @State private var voiceSettingsSupported: Bool? = nil
+    @State private var isSyncingVoiceName = false
+    @State private var voiceNotice: String? = nil
+    @State private var voiceNoticeIsError = false
 
     private var messageDeliveryStrategyBinding: Binding<String> {
         Binding(
@@ -1350,15 +1518,75 @@ struct InputInteractionSettingsView: View {
                     isOn: $settings.useGlassAttachmentPopover
                 )
                 settingsDisplayToggle(
-                    title: "输入栏显示单会话权限胶囊",
-                    subtitle: "开启后在聊天底边栏模型胶囊旁显示当前对话权限胶囊，轻点循环切换三种权限，长按上滑可快速直选；关闭时保持底边栏简洁，仍可长按右上角工具按钮修改当前会话权限。",
-                    isOn: $settings.showInputBarPermissionChip
-                )
-                settingsDisplayToggle(
                     title: "实时语音对话",
                     subtitle: "开启后，输入框为空且空闲时右侧按钮支持单击实时双工语音通话、长按原生流式语音听写。",
                     isOn: voiceModeBinding
                 )
+                settingsDisplayToggle(
+                    title: "独立语音输入按钮",
+                    subtitle: "在输入框左侧显示微信式语音切换键，切换后按住长条零延迟说话；键盘态自动隐藏框内重叠语音入口。",
+                    isOn: $settings.enableWeChatHoldToTalk
+                )
+                if settings.enableWeChatHoldToTalk {
+                    settingsDisplayToggle(
+                        title: "松手后直接发送",
+                        subtitle: "默认关闭：松手后将识别文字填入输入框确认后再发；开启后松手定稿将自动发送。",
+                        isOn: $settings.dictationHoldToTalkAutoSend
+                    )
+                }
+                if settings.enableVoiceMode && settings.isPaired && !settings.isDemoMode && voiceSettingsSupported != false {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("语音音色")
+                                Text("与桌面端同步，下次实时语音会话生效")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Menu {
+                                ForEach(settings.availableVoices, id: \.self) { option in
+                                    Button {
+                                        selectVoiceName(option)
+                                    } label: {
+                                        if option.caseInsensitiveCompare(settings.voiceName) == .orderedSame {
+                                            Label(option, systemImage: "checkmark")
+                                        } else {
+                                            Text(option)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(settings.voiceName)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(Color.indigo)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .disabled(isSyncingVoiceName)
+                        }
+                        if let voiceNotice, !voiceNotice.isEmpty {
+                            HStack(alignment: .top, spacing: 6) {
+                                Image(systemName: voiceNoticeIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(voiceNoticeIsError ? Color.orange : Color.indigo)
+                                    .padding(.top, 1)
+                                Text(voiceNotice)
+                                    .font(.caption)
+                                    .foregroundStyle(voiceNoticeIsError ? Color.orange : Color.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .transition(.opacity)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                    .opacity(isSyncingVoiceName ? 0.65 : 1.0)
+                }
             }
 
             Section("发送与停止") {
@@ -1380,6 +1608,15 @@ struct InputInteractionSettingsView: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .disabled(isSyncingDeliveryStrategy)
+
+                    Text(
+                        settings.messageDeliveryStrategy == "immediate"
+                            ? String(localized: "快捷操作：运行中长按发送键可直接加入队列，无需修改此设置")
+                            : String(localized: "快捷操作：运行中长按发送键可直接立即发送，无需修改此设置")
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
 
                     if let notice = deliveryStrategyNotice, !notice.isEmpty {
                         HStack(alignment: .top, spacing: 6) {
@@ -1418,13 +1655,81 @@ struct InputInteractionSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             guard settings.isPaired, !settings.isDemoMode, let gwUrl = settings.gatewayURL else { return }
-            if let qState = try? await APIClient.shared.fetchQueueModeState(baseURL: gwUrl) {
+            async let queueTask = try? APIClient.shared.fetchQueueModeState(baseURL: gwUrl)
+            async let voiceTask: Result<APIClient.VoiceSettingsState, Error> = {
+                do {
+                    return .success(try await APIClient.shared.fetchVoiceSettings(baseURL: gwUrl))
+                } catch {
+                    return .failure(error)
+                }
+            }()
+            if let qState = await queueTask {
                 gatewaySupportsDeliveryStrategy = qState.supportsDeliveryStrategy
                 if settings.messageDeliveryStrategy != qState.deliveryStrategy {
                     settings.messageDeliveryStrategy = qState.deliveryStrategy
                 }
                 if settings.managedQueueMergeEnabled != qState.enabled {
                     settings.managedQueueMergeEnabled = qState.enabled
+                }
+            }
+            switch await voiceTask {
+            case .success(let vState):
+                voiceSettingsSupported = vState.supported
+                settings.voiceName = vState.voiceName
+                settings.updateAvailableVoices(vState.availableVoices)
+            case .failure(let err):
+                if case let APIError.serverError(code, msg) = err,
+                   code == 501 || msg == "voiceSettings_unsupported" {
+                    voiceSettingsSupported = false
+                }
+            }
+        }
+    }
+
+    private func selectVoiceName(_ option: String) {
+        let previous = settings.voiceName
+        guard option.caseInsensitiveCompare(previous) != .orderedSame else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        settings.voiceName = option
+        voiceNotice = nil
+        voiceNoticeIsError = false
+        guard settings.isPaired, !settings.isDemoMode, let gwUrl = settings.gatewayURL else { return }
+        isSyncingVoiceName = true
+        Task {
+            defer {
+                Task { @MainActor in isSyncingVoiceName = false }
+            }
+            do {
+                let confirmed = try await APIClient.shared.setVoiceName(option, baseURL: gwUrl)
+                await MainActor.run {
+                    voiceSettingsSupported = confirmed.supported
+                    settings.voiceName = confirmed.voiceName
+                    settings.updateAvailableVoices(confirmed.availableVoices)
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        voiceNoticeIsError = false
+                        voiceNotice = "\(confirmed.voiceName) · \(String(localized: "下次实时语音会话生效"))"
+                    }
+                }
+            } catch {
+                let isUnsupported: Bool = {
+                    if case let APIError.serverError(code, msg) = error,
+                       code == 501 || msg == "voiceSettings_unsupported" {
+                        return true
+                    }
+                    return false
+                }()
+                await MainActor.run {
+                    UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                    settings.voiceName = previous
+                    if isUnsupported {
+                        voiceSettingsSupported = false
+                    }
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        voiceNoticeIsError = true
+                        voiceNotice = isUnsupported
+                            ? String(localized: "当前电脑网关版本较旧，不支持切换「语音音色」，请先运行 mgy update 升级网关。")
+                            : String(localized: "同步失败，请检查网关连接")
+                    }
                 }
             }
         }

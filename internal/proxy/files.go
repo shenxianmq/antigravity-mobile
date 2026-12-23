@@ -234,6 +234,9 @@ func resolvePathUnderWorkspaces(rel string, workspaceDirs []string) (string, err
 		if err != nil {
 			return "", nil, false
 		}
+		if isBlockedWindowsRemotePath(cand) {
+			return "", errAccessRestricted, true
+		}
 		if _, lErr := os.Lstat(cand); lErr != nil {
 			return "", nil, false
 		}
@@ -486,7 +489,7 @@ func shouldTryCascadeWorkspaceLookup(rawURI string, fastErr error) bool {
 		}
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
 			expanded := filepath.Join(home, clean[2:])
-			if hasSensitiveDirComponent(expanded) || hasSensitiveDirComponent(evalSymlinksExistingPrefix(expanded)) {
+			if isBlockedWindowsRemotePath(expanded) || hasSensitiveDirComponent(expanded) || hasSensitiveDirComponent(evalSymlinksExistingPrefix(expanded)) {
 				return false
 			}
 		}
@@ -496,6 +499,7 @@ func shouldTryCascadeWorkspaceLookup(rawURI string, fastErr error) bool {
 		return true
 	}
 	return errors.Is(fastErr, errAccessRestricted) &&
+		!isBlockedWindowsRemotePath(clean) &&
 		!hasSensitiveDirComponent(clean) &&
 		!hasSensitiveDirComponent(evalSymlinksExistingPrefix(clean))
 }
@@ -644,7 +648,7 @@ func (p *Proxy) resolveCascadeWorkspaceDirs(ctx context.Context, cascadeID strin
 	seenDirs := make(map[string]struct{}, len(rawURIs))
 	for _, raw := range rawURIs {
 		for _, localDir := range expandWorkspaceRootCandidates(raw) {
-			if localDir == "" || !filepath.IsAbs(localDir) || isDriveRoot(localDir) {
+			if localDir == "" || !filepath.IsAbs(localDir) || isDriveRoot(localDir) || isWindowsNetworkOrRemotePath(localDir) {
 				continue
 			}
 			resolvedDir := evalSymlinksExistingPrefix(filepath.Clean(localDir))
@@ -782,7 +786,18 @@ func joinUnder(root, extra string) (string, error) {
 	return full, nil
 }
 
-const autoWorkspaceRootsTTL = 2 * time.Second
+const (
+	autoWorkspaceRootsTTL        = 10 * time.Second
+	slowAutoWorkspaceRootDelay   = 250 * time.Millisecond
+	slowAutoWorkspaceRootNegTTL  = 60 * time.Second
+)
+
+type workspaceRootsFlight struct {
+	key   string
+	done  chan struct{}
+	roots []string
+	seq   uint64
+}
 
 var (
 	workspaceRootsMu         sync.RWMutex
@@ -790,15 +805,24 @@ var (
 	workspaceRootsExtra      string
 	workspaceRootsEnvKey     string
 	workspaceRootsDiscVer    uint64
+	workspaceRootsGen        uint64
 	workspaceRootsSeq        uint64
 	workspaceRootsAt         time.Time
 	workspaceRoots           []string
+	workspaceRootsInFlight   *workspaceRootsFlight
+	fastBaseRootsHome        string
+	fastBaseRootsEnvKey      string
+	fastBaseRootsTmpDir      string
+	fastBaseWorkspaceRoots   []string
+	fastBaseReadableRoots    []string
 	readableRootsTmpDir      string
 	readableRootsSeq         uint64
 	readableFileRoots        []string
 	discoveredRootsEnvKey    string
 	discoveredRootsVersion   uint64
 	discoveredWorkspaceRoots []string
+	slowAutoRootNegMu        sync.Mutex
+	slowAutoRootNeg          map[string]time.Time
 )
 
 // sensitiveDirSubstrings lists lower-cased directory substrings blocked from file and workspace access.

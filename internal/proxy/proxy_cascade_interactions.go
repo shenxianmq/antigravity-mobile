@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"antigravity-mobile/internal/auth"
 	"antigravity-mobile/internal/cockpit"
 	"antigravity-mobile/internal/config"
 )
@@ -66,7 +67,7 @@ func (p *Proxy) handleJetboxWriteState(w http.ResponseWriter, r *http.Request, r
 	// Protect against OOM for excessively large state requests by limiting to 5MB
 	bodyBytes, cleanup, err := readBodyToPool(r.Body, 5*1024*1024)
 	if err != nil {
-		http.Error(w, `{"error":"failed to read request body"}`, http.StatusBadRequest)
+		writeAPIError(w, r, http.StatusBadRequest, "read_body_failed", "api.err.read_body_failed")
 		return
 	}
 	defer cleanup()
@@ -170,7 +171,7 @@ func (p *Proxy) handleJetboxWriteState(w http.ResponseWriter, r *http.Request, r
 
 func (p *Proxy) handleArtifactProxy(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		writeAPIError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "api.err.method_not_allowed")
 		return
 	}
 	cleanPath, ok := validateUpstreamProxySubpath(r.URL, "/static/artifacts/")
@@ -590,13 +591,19 @@ func (p *Proxy) handleUpdateConversationAnnotations(w http.ResponseWriter, r *ht
 			Pinned           *bool   `json:"pinned,omitempty"`
 			Archived         *bool   `json:"archived,omitempty"`
 			Starred          *bool   `json:"starred,omitempty"`
-			ProjectID        *string `json:"projectId,omitempty"`
-			PermissionPreset *string `json:"permissionPreset,omitempty"`
+			ProjectID             *string `json:"projectId,omitempty"`
+			ProjectIDSnake        *string `json:"project_id,omitempty"`
+			PermissionPreset      *string `json:"permissionPreset,omitempty"`
+			PermissionPresetSnake *string `json:"permission_preset,omitempty"`
 		} `json:"annotations"`
 		MergeAnnotations *bool `json:"mergeAnnotations,omitempty"`
 	}
 	if err := json.Unmarshal(bodyBytes, &payload); err == nil {
-		if config.GetDisableTurbo() && payload.Annotations.PermissionPreset != nil && isTurboOrAutoRunMode(*payload.Annotations.PermissionPreset) {
+		rawPermPreset := payload.Annotations.PermissionPreset
+		if rawPermPreset == nil {
+			rawPermPreset = payload.Annotations.PermissionPresetSnake
+		}
+		if config.GetDisableTurbo() && rawPermPreset != nil && isTurboOrAutoRunMode(*rawPermPreset) {
 			writeJSONError(w, "turbo mode disabled by host policy", http.StatusForbidden)
 			return
 		}
@@ -626,61 +633,50 @@ func (p *Proxy) handleUpdateConversationAnnotations(w http.ResponseWriter, r *ht
 		}
 
 		title := strings.TrimSpace(payload.Annotations.Title)
-		agHomeDir := p.resolveAntigravityHomeDir()
-		if title != "" && title != "未命名会话" {
-			for _, cid := range activeIDs {
-				if cid != "" {
-					setCachedCascadeTitle(cid, title)
-					writeAnnotationTitleInDir(agHomeDir, cid, title)
-					p.MarkConversationTitleUserEdited(cid, title)
-				}
-			}
-		}
-
-		if payload.Annotations.Pinned != nil {
-			for _, cid := range activeIDs {
-				if cid != "" {
-					writeAnnotationPinnedInDir(agHomeDir, cid, *payload.Annotations.Pinned)
-				}
-			}
-			p.SyncPinnedConversationFromAnnotation(activeIDs, *payload.Annotations.Pinned)
-			p.invalidateAllTrajectories()
-		}
-
-		if payload.Annotations.Archived != nil {
-			for _, cid := range activeIDs {
-				if cid != "" {
-					writeAnnotationArchivedInDir(agHomeDir, cid, *payload.Annotations.Archived)
-					if *payload.Annotations.Archived {
-						p.notifyCascadeAlertCleared(cid, "archived", "COMPLETED")
-					}
-				}
-			}
-			p.invalidateAllTrajectories()
-		}
-
-		if payload.Annotations.Starred != nil {
-			for _, cid := range activeIDs {
-				if cid != "" {
-					writeAnnotationStarredInDir(agHomeDir, cid, *payload.Annotations.Starred)
-				}
-			}
-			p.invalidateAllTrajectories()
-		}
-
-		if payload.Annotations.ProjectID != nil {
-			p.invalidateProjectsListCache()
-			p.invalidateAllTrajectories()
-		}
-
 		var pendingPermPreset *string
-		if payload.Annotations.PermissionPreset != nil {
-			v := strings.TrimSpace(*payload.Annotations.PermissionPreset)
+		if rawPermPreset != nil {
+			v := strings.TrimSpace(*rawPermPreset)
 			pendingPermPreset = &v
 		}
 
 		var effectiveReadViewTime time.Time
+		isTitleMutation := title != "" && title != "未命名会话"
+		isPinnedMutation := payload.Annotations.Pinned != nil
+		isArchivedMutation := payload.Annotations.Archived != nil
+		isStarredMutation := payload.Annotations.Starred != nil
 		isReadStateMutation := payload.Annotations.MarkedAsUnread != nil || strings.TrimSpace(payload.Annotations.LastUserViewTime) != ""
+		isProjectIDMutation := false
+		var canonicalProjectID string
+		rawProjectIDPtr := payload.Annotations.ProjectID
+		if rawProjectIDPtr == nil {
+			rawProjectIDPtr = payload.Annotations.ProjectIDSnake
+		}
+		if rawProjectIDPtr != nil {
+			rawPID := strings.TrimSpace(*rawProjectIDPtr)
+			if rawPID != "" {
+				isProjectIDMutation = true
+				canonicalProjectID, _ = normalizeMoveTargetProjectID(rawPID, false)
+			} else {
+				// Treat empty projectId:"" as a standalone move only when annotations carries no other keys.
+				var rawObj map[string]interface{}
+				if json.Unmarshal(bodyBytes, &rawObj) == nil && rawObj != nil {
+					if annObj, ok := rawObj["annotations"].(map[string]interface{}); ok && len(annObj) == 1 {
+						isProjectIDMutation = true
+						canonicalProjectID = outsideOfProjectID
+						if _, hasSnake := annObj["project_id"]; hasSnake && payload.Annotations.ProjectID == nil {
+							annObj["project_id"] = canonicalProjectID
+						} else {
+							annObj["projectId"] = canonicalProjectID
+						}
+						if rewritten, merr := json.Marshal(rawObj); merr == nil {
+							bodyBytes = rewritten
+						}
+						normalized := canonicalProjectID
+						payload.Annotations.ProjectID = &normalized
+					}
+				}
+			}
+		}
 		if strings.TrimSpace(payload.Annotations.LastUserViewTime) != "" &&
 			(payload.Annotations.MarkedAsUnread == nil || !*payload.Annotations.MarkedAsUnread) {
 			reqViewT, parseErr := parseTime(payload.Annotations.LastUserViewTime)
@@ -739,8 +735,7 @@ func (p *Proxy) handleUpdateConversationAnnotations(w http.ResponseWriter, r *ht
 		fwdReq.URL.RawPath = ""
 		fwdReq.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 		fwdReq.ContentLength = int64(len(bodyBytes))
-		isTitleMutation := title != "" && title != "未命名会话"
-		if pendingPermPreset != nil || isReadStateMutation || isTitleMutation {
+		if pendingPermPreset != nil || isReadStateMutation || isTitleMutation || isPinnedMutation || isArchivedMutation || isStarredMutation || isProjectIDMutation {
 			rw := newBufferedResponseWriter()
 			defer rw.release()
 			rp.ServeHTTP(rw, fwdReq)
@@ -751,13 +746,16 @@ func (p *Proxy) handleUpdateConversationAnnotations(w http.ResponseWriter, r *ht
 			if rw.statusCode >= 200 && rw.statusCode < 400 {
 				port, _ := p.ActiveUpstream()
 				if pendingPermPreset != nil {
+					normMode := normalizeCascadePermissionMode(*pendingPermPreset)
 					upPreset := upstreamPresetForCanonicalMode(*pendingPermPreset)
 					for _, cid := range activeIDs {
 						if cid != "" {
-							writeAnnotationPermissionPresetInDir(agHomeDir, cid, upPreset)
+							writeAnnotationPermissionPresetInDir(p.resolveAnnotationWriteDirForCascade(cid), cid, upPreset)
 							ObserveUpstreamCascadePermissionPreset(cid, upPreset)
 							stripCachedCascadePermissionConfig(cid)
 							ClearTrajectoryCache(cid)
+							p.SyncGuestSharePermissionForCascade(r.Context(), cid, normMode)
+							p.notifyStreamTouch(cid)
 						}
 					}
 				}
@@ -766,9 +764,37 @@ func (p *Proxy) handleUpdateConversationAnnotations(w http.ResponseWriter, r *ht
 						if cid == "" {
 							continue
 						}
+						setCachedCascadeTitle(cid, title)
+						writeAnnotationTitleInDir(p.resolveAnnotationWriteDirForCascade(cid), cid, title)
+						p.MarkConversationTitleUserEdited(cid, title)
 						p.summariesHub.PatchEntryTitle(port, cid, title)
 						MarkCascadeMutated(cid, 4*time.Second)
 						invalidateAnnotationCache(cid)
+					}
+				}
+				if isPinnedMutation {
+					for _, cid := range activeIDs {
+						if cid != "" {
+							writeAnnotationPinnedInDir(p.resolveAnnotationWriteDirForCascade(cid), cid, *payload.Annotations.Pinned)
+						}
+					}
+					p.SyncPinnedConversationFromAnnotation(activeIDs, *payload.Annotations.Pinned)
+				}
+				if isArchivedMutation {
+					for _, cid := range activeIDs {
+						if cid != "" {
+							writeAnnotationArchivedInDir(p.resolveAnnotationWriteDirForCascade(cid), cid, *payload.Annotations.Archived)
+							if *payload.Annotations.Archived {
+								p.notifyCascadeAlertCleared(cid, "archived", "COMPLETED")
+							}
+						}
+					}
+				}
+				if isStarredMutation {
+					for _, cid := range activeIDs {
+						if cid != "" {
+							writeAnnotationStarredInDir(p.resolveAnnotationWriteDirForCascade(cid), cid, *payload.Annotations.Starred)
+						}
 					}
 				}
 				if isReadStateMutation {
@@ -781,8 +807,36 @@ func (p *Proxy) handleUpdateConversationAnnotations(w http.ResponseWriter, r *ht
 						invalidateAnnotationCache(cid)
 					}
 				}
+				if isProjectIDMutation {
+					p.invalidateProjectsCache()
+					p.invalidateAllTrajectories()
+					verifyState, localNotApplied := p.verifyProjectMoveBatchApplied(r.Context(), activeIDs, canonicalProjectID)
+					if verifyState == projectMoveNotApplied {
+						uiLang := resolveRequestUILang(r)
+						msg := localizedMoveProjectNotAppliedMsg(uiLang)
+						if localNotApplied {
+							msg = localizedLocalMoveProjectUnsupportedMsg(uiLang)
+						}
+						writeJSONStatus(w, http.StatusNotImplemented, map[string]interface{}{
+							"code":        "unimplemented",
+							"ok":          false,
+							"unsupported": true,
+							"message":     msg,
+							"error":       msg,
+						})
+						return
+					}
+					for _, cid := range activeIDs {
+						if cid == "" {
+							continue
+						}
+						MarkCascadeMutated(cid, 4*time.Second)
+						invalidateAnnotationCache(cid)
+						p.notifyStreamTouch(cid)
+					}
+				}
 				p.invalidateAllTrajectories()
-				if isReadStateMutation || isTitleMutation {
+				if isReadStateMutation || isTitleMutation || isPinnedMutation || isArchivedMutation || isStarredMutation || isProjectIDMutation {
 					p.notifyEnrichedListChanged()
 				}
 			}
@@ -834,8 +888,6 @@ func (p *Proxy) HandleArchiveCascade(w http.ResponseWriter, r *http.Request) {
 		archived = *req.Archived
 	}
 
-	writeAnnotationArchivedInDir(p.resolveAntigravityHomeDir(), cascadeID, archived)
-
 	if port, _ := p.ActiveUpstream(); port > 0 {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
@@ -853,6 +905,8 @@ func (p *Proxy) HandleArchiveCascade(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+
+	writeAnnotationArchivedInDir(p.resolveAnnotationWriteDirForCascade(cascadeID), cascadeID, archived)
 
 	p.SuppressDesktopFocus(AntiReflectionDuration)
 	p.invalidateAllTrajectories()
@@ -911,6 +965,8 @@ func (p *Proxy) HandleCascadeInteraction(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, "invalid request: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	reqType := strings.ToLower(strings.TrimSpace(req.Type))
+	req.Type = reqType
 	if req.ExpectedStepIndex != nil && req.StepIndex != *req.ExpectedStepIndex {
 		writeJSONStatus(w, http.StatusConflict, map[string]string{
 			"error": "pending step index changed; please review before approving",
@@ -928,8 +984,18 @@ func (p *Proxy) HandleCascadeInteraction(w http.ResponseWriter, r *http.Request)
 	if errStatus, errMsg, allowed := p.ValidateGuestInteractionRequest(r, &req, port, token); !allowed {
 		if errStatus == http.StatusGone {
 			w.Header().Set("X-Mgy-Error", "share_expired")
+			writeJSONStatus(w, http.StatusGone, map[string]any{
+				"error":   "share_expired",
+				"status":  auth.GuestShareStatusExpired,
+				"message": auth.GuestShareExpiredMessage(resolveRequestUILang(r)),
+			})
+			return
 		}
 		writeJSONError(w, errMsg, errStatus)
+		return
+	}
+	if sh, isGuest := auth.GuestShareFromContext(r.Context()); isGuest && sh != nil && reqType != "ask_question" {
+		writeJSONError(w, guestAskQuestionOnlyMessage(resolveRequestUILang(r)), http.StatusForbidden)
 		return
 	}
 
@@ -955,7 +1021,7 @@ func (p *Proxy) HandleCascadeInteraction(w http.ResponseWriter, r *http.Request)
 		StepIndex:    req.StepIndex,
 	}
 
-	switch req.Type {
+	switch reqType {
 	case "permission":
 		allow := req.Allow
 		scope := req.Scope
@@ -1282,7 +1348,7 @@ func (p *Proxy) handleCascadeTaskStop(w http.ResponseWriter, r *http.Request) {
 // HandleCascadeRevertPreview handles POST /gateway/cascade/revert/preview.
 func (p *Proxy) HandleCascadeRevertPreview(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		writeAPIError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "api.err.method_not_allowed")
 		return
 	}
 	var req RevertPreviewRequest
@@ -1322,7 +1388,7 @@ func (p *Proxy) HandleCascadeRevertPreview(w http.ResponseWriter, r *http.Reques
 // HandleCascadeRevertExecute handles POST /gateway/cascade/revert/execute.
 func (p *Proxy) HandleCascadeRevertExecute(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		writeAPIError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "api.err.method_not_allowed")
 		return
 	}
 	var req RevertExecuteRequest

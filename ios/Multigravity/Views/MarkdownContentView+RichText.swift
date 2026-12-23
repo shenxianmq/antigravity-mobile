@@ -433,7 +433,24 @@ extension MarkdownContentView {
         return combined
     }
     
-    public static func renderRichText(
+    enum RichInlineOverlayOp {
+        case icon(name: String, at: AttributedString.Index)
+        case mathImage(formula: RenderedMathFormula, range: Range<AttributedString.Index>)
+
+        var sortIndex: AttributedString.Index {
+            switch self {
+            case .icon(_, let idx): return idx
+            case .mathImage(_, let range): return range.lowerBound
+            }
+        }
+    }
+
+    struct PreparedRichAttributedData {
+        let attr: AttributedString
+        let overlays: [RichInlineOverlayOp]
+    }
+
+    static func prepareRichAttributedData(
         _ rawText: String,
         size: CGFloat = 15,
         weight: Font.Weight = .regular,
@@ -442,7 +459,7 @@ extension MarkdownContentView {
         isStreaming: Bool = false,
         enableInlineCopyLinks: Bool = true,
         maxInlineWidth: CGFloat? = nil
-    ) -> Text {
+    ) -> PreparedRichAttributedData {
         let hasInlineMathDelimiters = rawText.contains("$") || rawText.contains(#"\("#) || rawText.contains(#"\["#)
         let canUsePreparedCache = inlineMathImages.isEmpty && !hasInlineMathDelimiters
         let preparedKey: RichTextPreparedCache.Key? = canUsePreparedCache
@@ -457,7 +474,8 @@ extension MarkdownContentView {
         if let key = preparedKey,
            let cached = RichTextPreparedCache.shared.get(key, isStreaming: isStreaming),
            (!enableInlineCopyLinks || InlineCopyActionRegistry.shared.allInternalCopyLinksAlive(in: cached.attr)) {
-            return buildText(from: cached.attr, icons: cached.icons, size: size)
+            let overlays = cached.icons.map { RichInlineOverlayOp.icon(name: $0.name, at: $0.index) }
+            return PreparedRichAttributedData(attr: cached.attr, overlays: overlays)
         }
 
         struct ExtractedInlineMath {
@@ -594,19 +612,7 @@ extension MarkdownContentView {
             inlineMathCopyFallbacks: inlineMathCopyFallbacks
         )
         
-        enum InlineOverlayOp {
-            case icon(name: String, at: AttributedString.Index)
-            case mathImage(formula: RenderedMathFormula, range: Range<AttributedString.Index>)
-            
-            var sortIndex: AttributedString.Index {
-                switch self {
-                case .icon(_, let idx): return idx
-                case .mathImage(_, let range): return range.lowerBound
-                }
-            }
-        }
-        
-        var overlayOps: [InlineOverlayOp] = []
+        var overlayOps: [RichInlineOverlayOp] = []
         
         if !extractedMath.isEmpty {
             let isDark = (colorScheme == .dark)
@@ -708,14 +714,39 @@ extension MarkdownContentView {
                 return nil
             }.sorted { $0.index < $1.index }
             RichTextPreparedCache.shared.set(key, value: .init(attr: attr, icons: iconList), isStreaming: isStreaming)
-            return buildText(from: attr, icons: iconList, size: size)
+            let sortedOps = iconList.map { RichInlineOverlayOp.icon(name: $0.name, at: $0.index) }
+            return PreparedRichAttributedData(attr: attr, overlays: sortedOps)
         }
 
+        overlayOps.sort { $0.sortIndex < $1.sortIndex }
+        return PreparedRichAttributedData(attr: attr, overlays: overlayOps)
+    }
+
+    public static func renderRichText(
+        _ rawText: String,
+        size: CGFloat = 15,
+        weight: Font.Weight = .regular,
+        colorScheme: ColorScheme? = nil,
+        inlineMathImages: [String: RenderedMathFormula] = [:],
+        isStreaming: Bool = false,
+        enableInlineCopyLinks: Bool = true,
+        maxInlineWidth: CGFloat? = nil
+    ) -> Text {
+        let prepared = prepareRichAttributedData(
+            rawText,
+            size: size,
+            weight: weight,
+            colorScheme: colorScheme,
+            inlineMathImages: inlineMathImages,
+            isStreaming: isStreaming,
+            enableInlineCopyLinks: enableInlineCopyLinks,
+            maxInlineWidth: maxInlineWidth
+        )
+        let attr = prepared.attr
+        let overlayOps = prepared.overlays
         if overlayOps.isEmpty {
             return buildText(from: attr, icons: [], size: size)
         }
-        
-        overlayOps.sort { $0.sortIndex < $1.sortIndex }
         
         var combined = Text("")
         var nextSpanID = 1
@@ -803,8 +834,13 @@ extension MarkdownContentView {
         pattern: #"<sub\b[^>]*>([\s\S]*?)<\/sub>"#,
         options: [.caseInsensitive]
     )
+    // Orphaned residual <summary>/<details> tag fallback when not parsed as a block-level `.details` node.
     static let htmlSummaryRegex = try? NSRegularExpression(
         pattern: #"<summary\b[^>]*>([\s\S]*?)<\/summary>"#,
+        options: [.caseInsensitive]
+    )
+    static let htmlOrphanSummaryTagRegex = try? NSRegularExpression(
+        pattern: #"<\/?summary\b[^>]*>"#,
         options: [.caseInsensitive]
     )
     static let htmlDetailsTagRegex = try? NSRegularExpression(
@@ -892,7 +928,7 @@ extension MarkdownContentView {
         return segments
     }
     
-    public static func codeSpanIndexSet(in text: String) -> IndexSet {
+    public nonisolated static func codeSpanIndexSet(in text: String) -> IndexSet {
         guard text.contains("`") else { return IndexSet() }
         var occupied = IndexSet()
         var loc = 0
@@ -956,6 +992,9 @@ extension MarkdownContentView {
                 }
                 if let regex = htmlSummaryRegex {
                     out = regex.stringByReplacingMatches(in: out, options: [], range: NSRange(location: 0, length: (out as NSString).length), withTemplate: "**▸ $1**\n")
+                }
+                if let regex = htmlOrphanSummaryTagRegex {
+                    out = regex.stringByReplacingMatches(in: out, options: [], range: NSRange(location: 0, length: (out as NSString).length), withTemplate: "")
                 }
                 if let regex = htmlDetailsTagRegex {
                     out = regex.stringByReplacingMatches(in: out, options: [], range: NSRange(location: 0, length: (out as NSString).length), withTemplate: "")
@@ -1278,8 +1317,12 @@ extension MarkdownContentView {
 
     private static func scanAngleURL(in chars: [Character], from start: Int) -> Int? {
         guard start < chars.count, chars[start] == "<" else { return nil }
-        let rest = String(chars[(start + 1)..<min(chars.count, start + 10)]).lowercased()
-        guard rest.hasPrefix("https://") || rest.hasPrefix("http://") || rest.hasPrefix("file://") else {
+        let rest = String(chars[(start + 1)..<min(chars.count, start + 16)]).lowercased()
+        guard rest.hasPrefix("conversation://")
+            || rest.hasPrefix("sidecar://")
+            || rest.hasPrefix("https://")
+            || rest.hasPrefix("http://")
+            || rest.hasPrefix("file://") else {
             return nil
         }
         var i = start + 1
@@ -1518,9 +1561,16 @@ extension MarkdownContentView {
     static func conversationId(from url: URL) -> String? {
         guard url.scheme?.lowercased() == "conversation" else { return nil }
 
-        let host = url.host ?? ""
-        let targetId = (host.isEmpty ? url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")) : host)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let host = (url.host ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetId: String
+        if !host.isEmpty {
+            guard url.path.isEmpty || url.path == "/" else { return nil }
+            targetId = host
+        } else {
+            targetId = url.path
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         guard !targetId.isEmpty, targetId.allSatisfy({
             $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_")
         }) else { return nil }

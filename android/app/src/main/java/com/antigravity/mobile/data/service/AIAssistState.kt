@@ -43,19 +43,33 @@ data class AIAssistPrefsPayload(
     val voiceSummaryTranslateEnabled: Boolean = false,
     val nextPromptEnabled: Boolean = false,
     val postCompactRehydrateEnabled: Boolean = false,
+    val autoCompactMode: String = "off",
+    val autoCompactThresholdPercent: Int = 75,
+    val autoCompactThresholdTokens: Long = 200000L,
+    val autoCompactSettleSec: Int = 90,
+    val autoCompactIdleEnabled: Boolean = false,
+    val autoCompactIdleMinutes: Int = 15,
+    val autoCompactIdleMinTokens: Long = 120000L,
     val engineMode: String = "",
     val customBaseUrl: String = "",
     val customModel: String = "",
     val translateEngineMode: String = "",
     val translateCustomBaseUrl: String = "",
     val translateCustomModel: String = "",
+    val translationProtocol: String = "",
     val nextPromptEngineMode: String = "",
     val nextPromptCustomBaseUrl: String = "",
     val nextPromptCustomModel: String = "",
     val dictationEngineMode: String = "",
     val dictationBaseUrl: String = "",
     val dictationModel: String = "",
-    val dictationLanguage: String = ""
+    val dictationLanguage: String = "",
+    val dictationPrompt: String = "",
+    val dictationRefineEnabled: Boolean = false,
+    val dictationRefineEngineMode: String = "",
+    val dictationRefineBaseUrl: String = "",
+    val dictationRefineModel: String = "",
+    val dictationTrailingPunctuation: Boolean = false
 ) {
     /** Unified "实时状态翻译" toggle combining live focus status + step plan checklist. */
     val liveStatusTranslateEnabled: Boolean
@@ -70,6 +84,34 @@ data class AIAssistPrefsPayload(
 
     val isCustomDictationMode: Boolean
         get() = dictationEngineMode.trim().lowercase(Locale.ROOT) == "openai_stt"
+
+    val isCustomDictationRefineMode: Boolean
+        get() = dictationRefineEngineMode.trim().lowercase(Locale.ROOT) == "custom"
+
+    val normalizedAutoCompactMode: String
+        get() = when (autoCompactMode.trim().lowercase(Locale.ROOT)) {
+            "notify" -> "notify"
+            "auto" -> "auto"
+            else -> "off"
+        }
+
+    val isAutoCompactActive: Boolean
+        get() = normalizedAutoCompactMode != "off"
+
+    val effectiveAutoCompactThresholdPercent: Int
+        get() = if (autoCompactThresholdPercent > 0) autoCompactThresholdPercent.coerceIn(50, 90) else 75
+
+    val effectiveAutoCompactThresholdTokens: Long
+        get() = if (autoCompactThresholdTokens <= 0L) 0L else autoCompactThresholdTokens.coerceIn(50000L, 1_000_000L)
+
+    val effectiveAutoCompactSettleSec: Int
+        get() = if (autoCompactSettleSec > 0) autoCompactSettleSec.coerceIn(60, 300) else 90
+
+    val effectiveAutoCompactIdleMinutes: Int
+        get() = if (autoCompactIdleMinutes > 0) autoCompactIdleMinutes.coerceIn(10, 60) else 15
+
+    val effectiveAutoCompactIdleMinTokens: Long
+        get() = if (autoCompactIdleMinTokens > 0L) autoCompactIdleMinTokens.coerceIn(50000L, 500000L) else 120000L
 }
 
 @Serializable
@@ -87,10 +129,12 @@ data class AIAssistProviderSpec(
     val defaultBaseUrl: String = "",
     val defaultModel: String = "",
     val keyPlaceholder: String = "",
+    val credentialFormat: String = "",
     val recommendedModels: List<String> = emptyList(),
     val endpointPresets: List<AIAssistEndpointPreset> = emptyList(),
     val supportsModelFetch: Boolean = false,
     val requiresApiKey: Boolean = true,
+    val category: String = "",
     val translationOnly: Boolean? = null,
     val usesModel: Boolean? = null,
     val usesBaseUrl: Boolean? = null,
@@ -106,8 +150,20 @@ data class AIAssistProviderSpec(
     val isFreeMachine: Boolean
         get() = normalizedId == "bing_translate" || normalizedId == "google_translate"
 
+    val effectiveCategory: String
+        get() {
+            val c = category.trim().lowercase(Locale.ROOT)
+            if (c.isNotEmpty()) return c
+            return when (normalizedId) {
+                "bing_translate", "google_translate" -> "machine_free"
+                "deepl", "deeplx", "libretranslate", "youdao", "youdao_translate" -> "machine_api"
+                "openai_mt" -> "dedicated_mt"
+                else -> if (isTranslationOnly) "machine_api" else "llm"
+            }
+        }
+
     val effectiveUsesModel: Boolean
-        get() = usesModel ?: (normalizedId != "builtin" && normalizedId != "inherit" && !isTranslationOnly)
+        get() = usesModel ?: (normalizedId != "builtin" && normalizedId != "inherit" && (!isTranslationOnly || normalizedId == "openai_mt"))
 
     val effectiveUsesBaseUrl: Boolean
         get() = usesBaseUrl ?: (normalizedId != "builtin" && normalizedId != "inherit" && !isFreeMachine)
@@ -117,6 +173,10 @@ data class AIAssistProviderSpec(
 
     val effectiveRequiresApiKey: Boolean
         get() = if (!effectiveAcceptsApiKey) false else requiresApiKey
+
+    val usesKeyPairCredentials: Boolean
+        get() = credentialFormat.trim().lowercase(Locale.ROOT) == "app_key_secret" ||
+            normalizedId == "youdao" || normalizedId == "youdao_translate"
 }
 
 @Serializable
@@ -135,10 +195,11 @@ data class AIAssistModelsResponse(
 @Serializable
 data class AIAssistEngineProfile(
     val baseUrl: String = "",
-    val model: String = ""
+    val model: String = "",
+    val protocol: String = ""
 ) {
     val hasAnyValue: Boolean
-        get() = baseUrl.isNotBlank() || model.isNotBlank()
+        get() = baseUrl.isNotBlank() || model.isNotBlank() || protocol.isNotBlank()
 }
 
 @Serializable
@@ -177,6 +238,11 @@ data class AIAssistStatusPayload(
     val dictationMaskedApiKey: String = "",
     val dictationDisplayName: String = "",
     val dictationPresets: List<AIAssistEndpointPreset> = emptyList(),
+    val dictationRefineAvailable: Boolean = false,
+    val dictationRefineHasCustomApiKey: Boolean = false,
+    val dictationRefineMaskedApiKey: String = "",
+    val dictationRefineDisplayName: String = "",
+    val dictationRefinePresets: List<AIAssistEndpointPreset> = emptyList(),
     val providers: List<AIAssistProviderSpec> = emptyList(),
     val testOk: Boolean? = null,
     val testMessage: String = "",
@@ -854,7 +920,9 @@ object AIAssistCache {
         "google_translate",
         "deepl",
         "deeplx",
-        "libretranslate"
+        "libretranslate",
+        "youdao",
+        "openai_mt"
     )
 
     @JvmOverloads
@@ -872,19 +940,26 @@ object AIAssistCache {
         if (rawMode.isEmpty()) return null
         val spec = status.providers.firstOrNull { it.id.trim().lowercase(Locale.ROOT) == rawMode }
         if (spec != null && spec.isTranslationOnly) {
-            return spec.name.trim().ifEmpty { status.effectiveTranslateModelName.ifBlank { spec.id } }
+            val baseName = localizedProviderName(spec).ifBlank { status.effectiveTranslateModelName.ifBlank { spec.id } }
+            val mdl = status.prefs.translateCustomModel.trim()
+            return if (spec.effectiveUsesModel && mdl.isNotEmpty()) "$baseName · $mdl" else baseName
         }
         if (rawMode in MACHINE_PROVIDER_IDS) {
-            return status.effectiveTranslateModelName.ifBlank {
-                when (rawMode) {
-                    "bing_translate" -> "Bing Translate"
-                    "google_translate" -> "Google Translate"
-                    "deepl" -> "DeepL"
-                    "deeplx" -> "DeepLX"
-                    "libretranslate" -> "LibreTranslate"
-                    else -> rawMode
-                }
+            val fallbackName = when (rawMode) {
+                "bing_translate" -> "Bing Translate"
+                "google_translate" -> "Google Translate"
+                "deepl" -> "DeepL"
+                "deeplx" -> "DeepLX"
+                "libretranslate" -> "LibreTranslate"
+                "youdao" -> localizedProviderName(AIAssistProviderSpec(id = "youdao"))
+                "openai_mt" -> localizedProviderName(AIAssistProviderSpec(id = "openai_mt"))
+                else -> rawMode
             }
+            if (rawMode == "openai_mt") {
+                val mdl = status.prefs.translateCustomModel.trim()
+                if (mdl.isNotEmpty()) return "$fallbackName · $mdl"
+            }
+            return status.effectiveTranslateModelName.ifBlank { fallbackName }
         }
         return null
     }
@@ -930,7 +1005,7 @@ object AIAssistCache {
                 L10n.AppLang.DE -> "OpenAI-kompatible API"
                 L10n.AppLang.FR -> "API compatible OpenAI"
                 L10n.AppLang.ID -> "API Kompatibel OpenAI"
-                L10n.AppLang.TH -> "API ที่รองรับ OpenAI"
+                L10n.AppLang.TH -> "API เข้ากันได้กับ OpenAI"
                 L10n.AppLang.IT -> "API compatibile con OpenAI"
                 L10n.AppLang.PL -> "API zgodne z OpenAI"
                 L10n.AppLang.AR -> "واجهة API متوافقة مع OpenAI"
@@ -941,6 +1016,50 @@ object AIAssistCache {
                 L10n.AppLang.ZH -> "OpenAI 兼容接口"
             }
             "anthropic" -> "Anthropic Claude API"
+            "youdao", "youdao_translate" -> when (L10n.currentLang) {
+                L10n.AppLang.ZH -> "有道智云"
+                L10n.AppLang.ZH_HANT -> "有道智雲"
+                L10n.AppLang.JA -> "Youdao 翻訳"
+                L10n.AppLang.TR -> "Youdao Çeviri"
+                L10n.AppLang.VI -> "Youdao Dịch"
+                L10n.AppLang.KO -> "Youdao 번역"
+                L10n.AppLang.PT_BR -> "Youdao Tradutor"
+                L10n.AppLang.RU -> "Youdao Переводчик"
+                L10n.AppLang.ES -> "Traductor Youdao"
+                L10n.AppLang.DE -> "Youdao Übersetzer"
+                L10n.AppLang.FR -> "Youdao Traduction"
+                L10n.AppLang.ID -> "Youdao Terjemahan"
+                L10n.AppLang.TH -> "Youdao แปลภาษา"
+                L10n.AppLang.IT -> "Youdao Traduttore"
+                L10n.AppLang.PL -> "Tłumacz Youdao"
+                L10n.AppLang.AR -> "ترجمة Youdao"
+                L10n.AppLang.UK -> "Перекладач Youdao"
+                L10n.AppLang.HE -> "תרגום Youdao"
+                L10n.AppLang.MS -> "Terjemahan Youdao"
+                L10n.AppLang.EN -> "Youdao Translate"
+            }
+            "openai_mt" -> when (L10n.currentLang) {
+                L10n.AppLang.EN -> "OpenAI-Compatible MT"
+                L10n.AppLang.JA -> "OpenAI 互換翻訳モデル"
+                L10n.AppLang.TR -> "OpenAI Uyumlu Çeviri Modeli"
+                L10n.AppLang.VI -> "Mô hình dịch tương thích OpenAI"
+                L10n.AppLang.KO -> "OpenAI 호환 번역 모델"
+                L10n.AppLang.PT_BR -> "MT compatível com OpenAI"
+                L10n.AppLang.RU -> "OpenAI-совместимый переводчик"
+                L10n.AppLang.ES -> "MT compatible con OpenAI"
+                L10n.AppLang.DE -> "OpenAI-kompatibles Übersetzungsmodell"
+                L10n.AppLang.FR -> "MT compatible OpenAI"
+                L10n.AppLang.ID -> "MT Kompatibel OpenAI"
+                L10n.AppLang.TH -> "โมเดลแปลภาษาเข้ากันได้กับ OpenAI"
+                L10n.AppLang.IT -> "MT compatibile OpenAI"
+                L10n.AppLang.PL -> "MT zgodny z OpenAI"
+                L10n.AppLang.AR -> "نموذج ترجمة متوافق مع OpenAI"
+                L10n.AppLang.UK -> "OpenAI-сумісний перекладач"
+                L10n.AppLang.HE -> "מודל תרגום תואם OpenAI"
+                L10n.AppLang.MS -> "Model Terjemahan Serasi OpenAI"
+                L10n.AppLang.ZH_HANT -> "OpenAI 相容翻譯模型"
+                L10n.AppLang.ZH -> "OpenAI 兼容翻译模型"
+            }
             else -> spec.name.ifBlank { spec.id }
         }
     }
@@ -1006,6 +1125,7 @@ object AIAssistCache {
             "anthropic" -> "https://api.anthropic.com"
             "deepl" -> "https://api.deepl.com"
             "libretranslate" -> "https://libretranslate.com"
+            "youdao" -> "https://openapi.youdao.com"
             else -> ""
         }
         val effective = trimmed.ifEmpty { fallbackUrl }
@@ -1099,8 +1219,9 @@ object AIAssistCache {
             if (activeTrMode == m) {
                 val u = status.prefs.translateCustomBaseUrl.trim()
                 val mod = status.prefs.translateCustomModel.trim()
-                if (u.isNotEmpty() || mod.isNotEmpty()) {
-                    return AIAssistEngineProfile(baseUrl = u, model = mod)
+                val proto = if (m == "openai_mt") status.prefs.translationProtocol.trim().lowercase(Locale.ROOT) else ""
+                if (u.isNotEmpty() || mod.isNotEmpty() || proto.isNotEmpty()) {
+                    return AIAssistEngineProfile(baseUrl = u, model = mod, protocol = proto)
                 }
             }
             status.translateProviderProfiles[m]?.takeIf { it.hasAnyValue }?.let { return it }
@@ -1163,6 +1284,36 @@ object AIAssistCache {
         if (status.dictationHasCustomApiKey && status.dictationMaskedApiKey.isNotBlank()) {
             val activeSlot = dictationOriginSlotKey(status.prefs.dictationBaseUrl)
             if (slot == activeSlot) return status.dictationMaskedApiKey.trim()
+        }
+        return null
+    }
+
+    fun dictationRefineOriginSlotKey(baseUrl: String): String {
+        val trimmed = baseUrl.trim()
+        if (trimmed.isEmpty()) return ""
+        return try {
+            val uri = URI(trimmed)
+            val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return ""
+            if (scheme != "http" && scheme != "https") return ""
+            val rawHost = uri.host?.lowercase(Locale.ROOT)?.trim() ?: return ""
+            if (rawHost.isEmpty()) return ""
+            val host = if (rawHost.contains(":") && !rawHost.startsWith("[")) "[$rawHost]" else rawHost
+            val port = uri.port
+            val includePort = port > 0 && !((scheme == "https" && port == 443) || (scheme == "http" && port == 80))
+            val origin = if (includePort) "$scheme://$host:$port" else "$scheme://$host"
+            "dictation_refine|$origin"
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    fun savedDictationRefineMaskedKey(status: AIAssistStatusPayload, baseUrl: String): String? {
+        val slot = dictationRefineOriginSlotKey(baseUrl)
+        if (slot.isEmpty()) return null
+        status.savedKeySlots[slot]?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        if (status.dictationRefineHasCustomApiKey && status.dictationRefineMaskedApiKey.isNotBlank()) {
+            val activeSlot = dictationRefineOriginSlotKey(status.prefs.dictationRefineBaseUrl)
+            if (slot == activeSlot) return status.dictationRefineMaskedApiKey.trim()
         }
         return null
     }

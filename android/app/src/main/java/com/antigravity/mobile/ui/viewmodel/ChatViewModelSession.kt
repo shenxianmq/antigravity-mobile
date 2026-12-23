@@ -316,6 +316,13 @@ internal fun ChatViewModel.resetSession() {
     fetchJob = null
     runningFallbackPollJob?.cancel()
     runningFallbackPollJob = null
+    undoPreviewJob?.cancel()
+    undoPreviewJob = null
+    cancelDocumentDownload()
+    fileUploadJobs.values.forEach { it.cancel() }
+    fileUploadJobs.clear()
+    inFlightQueueUploadJobs.values.forEach { it.cancel() }
+    inFlightQueueUploadJobs.clear()
     wsJob?.cancel()
     wsJob = null
     wsClient.disconnect()
@@ -486,6 +493,9 @@ internal fun ChatViewModel.prepareSession(
     fetchJob = null
     runningFallbackPollJob?.cancel()
     runningFallbackPollJob = null
+    undoPreviewJob?.cancel()
+    undoPreviewJob = null
+    cancelDocumentDownload()
     wsJob?.cancel()
     wsJob = null
     wsClient.disconnect()
@@ -810,8 +820,10 @@ internal fun ChatViewModel.initSession(
 
     apiClient.notifySessionFocus(cascadeId)
 
-    viewModelScope.launch {
-        apiClient.markConversationAsRead(cascadeId)
+    if (_uiState.value.branchOrigin?.isSideQuestion != true) {
+        viewModelScope.launch {
+            apiClient.markConversationAsRead(cascadeId)
+        }
     }
 
     // Hydrate cold disk cache on Dispatchers.IO first, then fetch latest messages via HTTP
@@ -991,6 +1003,7 @@ internal fun ChatViewModel.initSession(
                         activePlan = payload.activePlan,
                         branchOrigin = payload.branchOrigin ?: if (payload.totalSteps > 0 || mergedMsgs.isNotEmpty()) null else _uiState.value.branchOrigin,
                         sideQuestions = payload.sideQuestions.orEmpty(),
+                        ciRuns = payload.ciRuns.orEmpty(),
                         isScheduledTask = payload.isScheduledTask || _uiState.value.isScheduledTask
                     )
 
@@ -1291,9 +1304,11 @@ internal fun ChatViewModel.handleAppForegrounded() {
             if (!switchedToLan) {
                 val lastProbe = cm.lastProbeTime.value
                 val probeStale = lastProbe == null || (System.currentTimeMillis() - lastProbe) > 15_000L
-                val lanKey = ConnectionManager.normalizedEndpointKey(p.lanServerUrl)
-                val activeKey = ConnectionManager.normalizedEndpointKey(p.gatewayBaseUrl)
-                val needsVpnLanCheck = cm.isVpnActive && !cm.isDirectWifi && lanKey != null && activeKey != lanKey
+                val hasDirectCandidate = ConnectionManager.normalizedEndpointKey(p.lanServerUrl) != null ||
+                    (!p.customServerUrl.isNullOrBlank() && ConnectionManager.isPrivateOrTailscaleHost(ConnectionManager.extractHost(p.customServerUrl!!)))
+                val activeIsPrivateDirect = !p.gatewayBaseUrl.isNullOrBlank() &&
+                    ConnectionManager.isPrivateOrTailscaleHost(ConnectionManager.extractHost(p.gatewayBaseUrl!!))
+                val needsVpnLanCheck = cm.isVpnActive && !cm.isDirectWifi && hasDirectCandidate && !activeIsPrivateDirect
                 val streamNotConnected = !isDraftCid && wsClient.connectionStatus.value != ConnectionStatus.CONNECTED
                 if (probeStale || needsVpnLanCheck || streamNotConnected) {
                     launch(Dispatchers.IO) {
@@ -1547,6 +1562,7 @@ internal fun ChatViewModel.ensureWebSocketObserving() {
                     activePlan = payload.activePlan,
                     branchOrigin = payload.branchOrigin ?: if (payload.totalSteps > 0 || msgs.isNotEmpty()) null else _uiState.value.branchOrigin,
                     sideQuestions = payload.sideQuestions.orEmpty(),
+                    ciRuns = payload.ciRuns.orEmpty(),
                     isScheduledTask = payload.isScheduledTask || _uiState.value.isScheduledTask
                 )
                 if (wasSyncVisible) {
@@ -1708,6 +1724,7 @@ internal fun ChatViewModel.refresh(onComplete: (() -> Unit)? = null) {
                             activePlan = payload.activePlan,
                             branchOrigin = payload.branchOrigin ?: if (payload.totalSteps > 0 || msgs.isNotEmpty()) null else _uiState.value.branchOrigin,
                             sideQuestions = payload.sideQuestions.orEmpty(),
+                            ciRuns = payload.ciRuns.orEmpty(),
                             isScheduledTask = payload.isScheduledTask || _uiState.value.isScheduledTask
                         )
                         if (wasSyncVisible) {

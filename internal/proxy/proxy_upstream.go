@@ -896,6 +896,8 @@ func (p *Proxy) updateUpstream(info inspector.InstanceInfo) {
 	rp.Director = func(req *http.Request) {
 		originalDirector(req)
 		req.Host = fmt.Sprintf("127.0.0.1:%d", port)
+		// Preserve resolved UI language (including mgy_lang cookie) before stripping gateway cookies.
+		withResolvedDesktopLang(req, ResolveDesktopLang(req))
 		sanitizeUpstreamProxyHeaders(req, upstreamOrigin)
 		req.Header.Set("x-codeium-csrf-token", token)
 		if req.Header.Get("Connect-Protocol-Version") == "" {
@@ -1060,16 +1062,15 @@ func (p *Proxy) updateUpstream(info inspector.InstanceInfo) {
 	// to a genuinely new language_server instance. Reconnecting to the exact same PID+Port+CSRFToken
 	// after a transient timeout must NOT re-blast 200 LoadTrajectory RPCs into an overloaded server.
 	if !sameProcessInstance {
-		ResetHistoricalSyncState()
+		p.resetHistoricalSyncStateIfActive(port, token)
 	}
-	if port > 0 && p.shortClient != nil && (!sameProcessInstance || !HasSyncedHistoricalTrajectories(port)) {
-		prt, tok := port, token
-		safeGo("proxy.syncHistoricalTrajectories", func() {
-			if curPort, _ := p.ActiveUpstream(); curPort != prt {
-				return
-			}
-			_ = p.SyncHistoricalTrajectories(prt, tok)
-		})
+	if port > 0 && p.shortClient != nil && (!sameProcessInstance || !hasSyncedHistoricalTrajectories(port, token)) {
+		if p.IsActiveUpstream(port, token) {
+			prt, tok := port, token
+			safeGo("proxy.syncHistoricalTrajectories", func() {
+				_ = p.syncHistoricalTrajectories(prt, tok, true)
+			})
+		}
 	}
 
 	if !sameProcessInstance {

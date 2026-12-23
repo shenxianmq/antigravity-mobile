@@ -108,6 +108,7 @@
   const managedQueueRow = document.getElementById("settings-managed-queue-row");
   const deliveryStrategySeg = document.getElementById("settings-delivery-strategy-seg");
   const deliveryStrategyDesc = document.getElementById("settings-delivery-strategy-desc");
+  const deliveryStrategyHint = document.getElementById("settings-delivery-strategy-hint");
   const paceCursorCheckbox = document.getElementById("settings-display-pace-cursor");
   const pickerQuotaCheckbox = document.getElementById("settings-display-picker-quota");
   const pickerQuotaWindowRow = document.getElementById("settings-picker-quota-window-row");
@@ -170,6 +171,13 @@
       deliveryStrategyDesc.setAttribute("data-i18n", descKey);
       deliveryStrategyDesc.textContent = tr(descKey);
     }
+    if (deliveryStrategyHint) {
+      const hintKey = isImmediateStrategy
+        ? "快捷操作：运行中长按发送键或按 Ctrl/⌘+Enter 可直接加入队列，无需修改此设置"
+        : "快捷操作：运行中长按发送键或按 Ctrl/⌘+Enter 可直接立即发送，无需修改此设置";
+      deliveryStrategyHint.setAttribute("data-i18n", hintKey);
+      deliveryStrategyHint.textContent = tr(hintKey);
+    }
     if (deliveryStrategySeg) {
       deliveryStrategySeg.querySelectorAll(".settings-seg-btn").forEach((btn) => {
         const active = btn.getAttribute("data-delivery-strategy") === deliveryStrategy;
@@ -202,7 +210,14 @@
       homeListSummaryEl.textContent = isHomeDefault ? tr("默认") : tr("自定义");
     }
     if (chatInterfaceSummaryEl) {
-      const isChatDefault = showTools
+      let bubbleStyle = "indigo";
+      try {
+        bubbleStyle = typeof window.getNormalizedUserBubbleStyle === "function"
+          ? window.getNormalizedUserBubbleStyle()
+          : (localStorage.getItem("antigravity_user_bubble_style") || "indigo");
+      } catch (_) {}
+      const isChatDefault = bubbleStyle === "indigo"
+        && showTools
         && showAlwaysCtx
         && !showLaunchpad
         && showPickerQuota
@@ -210,18 +225,15 @@
       chatInterfaceSummaryEl.textContent = isChatDefault ? tr("默认") : tr("自定义");
     }
     if (inputInteractionSummaryEl) {
-      let permChipOn = false;
       let confirmStopOn = false;
       let voiceOn = false;
       try {
-        permChipOn = localStorage.getItem("agy_show_input_bar_perm_chip") === "1";
         confirmStopOn = localStorage.getItem("agy_confirm_before_stop") === "1";
         voiceOn = typeof WebVoiceCallManager !== "undefined"
           ? Boolean(WebVoiceCallManager.isVoiceModeEnabled())
           : (localStorage.getItem("antigravity_voice_mode") === "1");
       } catch (_) {}
       const anyInputCustomized = window.WorkbenchPrefs.isFloatingComposerEnabled()
-        || permChipOn
         || voiceOn
         || (!isImmediateStrategy && showManagedQueue)
         || confirmStopOn;
@@ -515,8 +527,22 @@
     quota_bonus_reset: true,
     quota_anomaly: true,
     stall_minutes: 8,
+    quiet_hours_enabled: false,
+    quiet_hours_start: "23:00",
+    quiet_hours_end: "08:00",
+    quiet_hours_allow: "high_risk_only",
+    quiet_hours_tz: "",
   };
   let muteAppPushSupported = false;
+  let quietHoursSupported = false;
+
+  const detectLocalTimeZone = () => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    } catch (_) {
+      return "";
+    }
+  };
 
   const syncAlertPrefsUI = (errorText = "") => {
     const p4 = (zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de, fr, id, th, it, pl, ar, uk, he, ms) => window.I18n?.pick
@@ -542,6 +568,28 @@
     }
     if (muteAppInput) {
       muteAppInput.checked = currentAlertPrefs.mute_app_push_when_external_active === true;
+    }
+    const qhWrap = document.getElementById("settings-alert-quiet-hours-wrap");
+    const qhChk = document.getElementById("settings-alert-quiet-hours-enabled");
+    const qhPanel = document.getElementById("settings-alert-quiet-hours-panel");
+    const qhStart = document.getElementById("settings-alert-quiet-hours-start");
+    const qhEnd = document.getElementById("settings-alert-quiet-hours-end");
+    const qhAllow = document.getElementById("settings-alert-quiet-hours-allow");
+    if (qhWrap) {
+      qhWrap.classList.toggle("hidden", !quietHoursSupported);
+    }
+    const qhOn = currentAlertPrefs.quiet_hours_enabled === true;
+    if (qhChk) qhChk.checked = qhOn;
+    if (qhPanel) qhPanel.classList.toggle("hidden", !qhOn);
+    if (qhStart && typeof currentAlertPrefs.quiet_hours_start === "string" && currentAlertPrefs.quiet_hours_start) {
+      qhStart.value = currentAlertPrefs.quiet_hours_start;
+    }
+    if (qhEnd && typeof currentAlertPrefs.quiet_hours_end === "string" && currentAlertPrefs.quiet_hours_end) {
+      qhEnd.value = currentAlertPrefs.quiet_hours_end;
+    }
+    if (qhAllow) {
+      const rawAllow = String(currentAlertPrefs.quiet_hours_allow || "high_risk_only").trim().toLowerCase();
+      qhAllow.value = (rawAllow === "approvals" || rawAllow === "none") ? rawAllow : "high_risk_only";
     }
     for (const k of visibleAlertKeys) {
       if (currentAlertPrefs[k] !== false) enabled++;
@@ -644,6 +692,7 @@
           const data = await resp.json();
           if (data && typeof data === "object") {
             muteAppPushSupported = typeof data.mute_app_push_when_external_active === "boolean";
+            quietHoursSupported = typeof data.quiet_hours_enabled === "boolean";
             currentAlertPrefs = { ...currentAlertPrefs, ...data };
             if (!muteAppPushSupported) {
               delete currentAlertPrefs.mute_app_push_when_external_active;
@@ -657,15 +706,16 @@
         window.PushChannels?.refresh?.();
       }
     },
-    async update(key, value) {
+    async updateFields(fields) {
+      if (!fields || typeof fields !== "object") return;
       const prev = { ...currentAlertPrefs };
-      currentAlertPrefs[key] = Boolean(value);
+      currentAlertPrefs = { ...currentAlertPrefs, ...fields };
       syncAlertPrefsUI();
       try {
         const resp = await fetch("/api/v1/push/preferences", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ [key]: Boolean(value) }),
+          body: JSON.stringify(fields),
         });
         if (!resp || !resp.ok) {
           currentAlertPrefs = prev;
@@ -680,6 +730,9 @@
           if (typeof data.mute_app_push_when_external_active === "boolean") {
             muteAppPushSupported = true;
           }
+          if (typeof data.quiet_hours_enabled === "boolean") {
+            quietHoursSupported = true;
+          }
           currentAlertPrefs = { ...currentAlertPrefs, ...data };
         }
         syncAlertPrefsUI();
@@ -688,6 +741,9 @@
         syncAlertPrefsUI(typeof t === "function" ? t("同步失败，请检查网关连接") : "同步失败，请检查网关连接");
       }
     },
+    async update(key, value) {
+      return this.updateFields({ [key]: Boolean(value) });
+    },
   };
 
   document.querySelectorAll("#settings-sub-alerts input[data-alert-key]").forEach((input) => {
@@ -695,6 +751,37 @@
       const key = e.target.getAttribute("data-alert-key");
       if (key) window.PushAlertPrefs.update(key, e.target.checked);
     });
+  });
+  document.getElementById("settings-alert-quiet-hours-enabled")?.addEventListener("change", (e) => {
+    const enabled = Boolean(e.target.checked);
+    const patch = { quiet_hours_enabled: enabled };
+    if (enabled) {
+      const tz = detectLocalTimeZone();
+      if (tz) patch.quiet_hours_tz = tz;
+    }
+    window.PushAlertPrefs.updateFields(patch);
+  });
+  document.getElementById("settings-alert-quiet-hours-start")?.addEventListener("change", (e) => {
+    const v = String(e.target.value || "").trim();
+    if (/^\d{2}:\d{2}$/.test(v)) {
+      const patch = { quiet_hours_start: v };
+      const tz = detectLocalTimeZone();
+      if (tz) patch.quiet_hours_tz = tz;
+      window.PushAlertPrefs.updateFields(patch);
+    }
+  });
+  document.getElementById("settings-alert-quiet-hours-end")?.addEventListener("change", (e) => {
+    const v = String(e.target.value || "").trim();
+    if (/^\d{2}:\d{2}$/.test(v)) {
+      const patch = { quiet_hours_end: v };
+      const tz = detectLocalTimeZone();
+      if (tz) patch.quiet_hours_tz = tz;
+      window.PushAlertPrefs.updateFields(patch);
+    }
+  });
+  document.getElementById("settings-alert-quiet-hours-allow")?.addEventListener("change", (e) => {
+    const v = String(e.target.value || "high_risk_only").trim().toLowerCase();
+    window.PushAlertPrefs.updateFields({ quiet_hours_allow: v });
   });
   syncAlertPrefsUI();
   // Deferred until Settings opens (openSettingsSheet calls PushAlertPrefs.refresh()) to avoid a cold-boot RTT.
@@ -717,6 +804,13 @@
       postCompactRehydrateEnabled: false,
       postCompactRehydrateScope: "",
       postCompactRehydratePaths: [],
+      autoCompactMode: "off",
+      autoCompactThresholdPercent: 75,
+      autoCompactThresholdTokens: 200000,
+      autoCompactSettleSec: 90,
+      autoCompactIdleEnabled: false,
+      autoCompactIdleMinutes: 15,
+      autoCompactIdleMinTokens: 120000,
       engineMode: "openai",
       customBaseUrl: "",
       customModel: "",
@@ -727,6 +821,11 @@
       dictationBaseUrl: "",
       dictationModel: "",
       dictationLanguage: "",
+      dictationPrompt: "",
+      dictationRefineEnabled: false,
+      dictationRefineEngineMode: "",
+      dictationRefineBaseUrl: "",
+      dictationRefineModel: "",
       dictationTrailingPunctuation: false,
     },
     engineSchemaVersion: 2,
@@ -744,6 +843,11 @@
     dictationMaskedApiKey: "",
     dictationDisplayName: "",
     dictationPresets: [],
+    dictationRefineAvailable: false,
+    dictationRefineHasCustomApiKey: false,
+    dictationRefineMaskedApiKey: "",
+    dictationRefineDisplayName: "",
+    dictationRefinePresets: [],
     rehydrateHookInstalled: false,
     rehydrateProjectsCache: null,
     rehydrateProjectsLoading: false,
@@ -770,6 +874,8 @@
       mode: "openai",
       baseUrl: "",
       model: "",
+      protocol: "",
+      appId: "",
       apiKey: "",
       dirty: false,
       showKey: false,
@@ -784,7 +890,14 @@
       baseUrl: "",
       model: "",
       language: "",
+      prompt: "",
       apiKey: "",
+      refineEnabled: false,
+      refineMode: "", // "" (inherit) | "custom"
+      refineBaseUrl: "https://api.deepseek.com/v1",
+      refineModel: "deepseek-chat",
+      refineApiKey: "",
+      showRefineKey: false,
       dirty: false,
       showKey: false,
       busy: false,

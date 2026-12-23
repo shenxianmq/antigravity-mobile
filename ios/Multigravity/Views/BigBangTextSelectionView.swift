@@ -157,6 +157,12 @@ nonisolated enum BigBangTokenizer {
                 case .blockquote(_, let content):
                     let clean = MarkdownPlainText.convert(content)
                     if !clean.isEmpty { rawBlocks.append(RawBlock(text: clean, isCode: false, isHeading: false)) }
+                case .details(_, let summary, let content, _, _):
+                    let inlineSummary = summary.isEmpty ? "" : MarkdownPlainText.inline(summary)
+                    let title = inlineSummary.isEmpty ? String(localized: "详情") : inlineSummary
+                    let inner = MarkdownPlainText.convert(content)
+                    let text = inner.isEmpty ? title : "\(title)\n\(inner)"
+                    if !text.isEmpty { rawBlocks.append(RawBlock(text: text, isCode: false, isHeading: false)) }
                 case .alert(_, let type, let content):
                     let inner = MarkdownPlainText.convert(content)
                     let text = inner.isEmpty ? "[\(type.title)]" : "[\(type.title)]\n\(inner)"
@@ -1137,7 +1143,7 @@ struct BigBangCollectionViewRepresentable: UIViewRepresentable {
         private var sweepAnchorIndex: Int?
         private var lastSweepEndIndex: Int?
         private var lastDragViewportPoint: CGPoint = .zero
-        private var autoScrollLink: CADisplayLink?
+        private nonisolated(unsafe) var autoScrollLink: CADisplayLink?
         private let selectionHaptic = UISelectionFeedbackGenerator()
         private let impactHaptic = UIImpactFeedbackGenerator(style: .light)
 
@@ -1274,9 +1280,28 @@ struct BigBangCollectionViewRepresentable: UIViewRepresentable {
             }
         }
 
+        private final class WeakDisplayLinkProxy: NSObject {
+            weak var owner: Coordinator?
+            init(_ owner: Coordinator) { self.owner = owner }
+            @objc func step(_ link: CADisplayLink) {
+                if let owner {
+                    MainActor.assumeIsolated {
+                        owner.stepAutoScroll()
+                    }
+                } else {
+                    link.invalidate()
+                }
+            }
+        }
+
+        deinit {
+            autoScrollLink?.invalidate()
+        }
+
         private func startAutoScrollIfNeeded() {
             guard autoScrollLink == nil else { return }
-            let link = CADisplayLink(target: self, selector: #selector(stepAutoScroll))
+            let proxy = WeakDisplayLinkProxy(self)
+            let link = CADisplayLink(target: proxy, selector: #selector(WeakDisplayLinkProxy.step(_:)))
             link.add(to: .main, forMode: .common)
             autoScrollLink = link
         }

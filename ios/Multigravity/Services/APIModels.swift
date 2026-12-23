@@ -194,6 +194,9 @@ public nonisolated struct GatewayStatusResponse: Codable, Sendable {
     public let canLaunchUpstream: Bool?
     public let launchTarget: String?
     public let launchState: String?
+    public let canStopUpstream: Bool?
+    public let stopTarget: String?
+    public let stopState: String?
     public var usedInterface: String?
     public var connectionDescription: String?
     public var unifiedCursor: UnifiedCursorInfo?
@@ -211,6 +214,9 @@ public nonisolated struct GatewayStatusResponse: Codable, Sendable {
         case canLaunchUpstream = "can_launch_upstream"
         case launchTarget = "launch_target"
         case launchState = "launch_state"
+        case canStopUpstream = "can_stop_upstream"
+        case stopTarget = "stop_target"
+        case stopState = "stop_state"
         case usedInterface
         case connectionDescription
         case unifiedCursor = "unified_cursor"
@@ -261,6 +267,26 @@ public nonisolated struct UpstreamLaunchResponse: Codable, Sendable {
     }
 }
 
+public nonisolated struct UpstreamStopResponse: Codable, Sendable {
+    public let ok: Bool
+    public let status: String?
+    public let target: String?
+    public let code: String?
+    public let error: String?
+    public let message: String?
+    public let activeTaskCount: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case status
+        case target
+        case code
+        case error
+        case message
+        case activeTaskCount = "active_task_count"
+    }
+}
+
 public nonisolated struct PaginatedMessagesResponse: Codable, Sendable {
     public let cascadeId: String
     public let title: String?
@@ -280,6 +306,9 @@ public nonisolated struct PaginatedMessagesResponse: Codable, Sendable {
     public let cascadeConfigRaw: String?
     public let canProceed: Bool?
     public let proceedDismissed: Bool?
+    public let errorDismissed: Bool?
+    public let interactionDismissed: Bool?
+    public let attentionRev: Int64?
     public let proceedArtifactUri: String?
     public let pendingInteraction: PendingInteraction?
     public let queuedMessages: [QueuedMessageItem]?
@@ -309,6 +338,7 @@ public nonisolated struct PaginatedMessagesResponse: Codable, Sendable {
     public let branchOrigin: SideQuestionOrigin?
     public let sideQuestions: [SideQuestionCardItem]?
     public let isScheduledTask: Bool?
+    public let ciRuns: [CIRunItem]?
     
     public nonisolated struct GatewayMessageItem: Codable, Sendable {
         public let id: String
@@ -584,6 +614,9 @@ public nonisolated struct FetchMessagesResult: Sendable {
     public let title: String?
     public let canProceed: Bool
     public let proceedDismissed: Bool
+    public let errorDismissed: Bool
+    public let interactionDismissed: Bool
+    public let attentionRev: Int64
     public let proceedArtifactUri: String?
     public let pendingInteraction: PendingInteraction?
     public let queuedMessages: [QueuedMessageItem]
@@ -613,4 +646,5 @@ public nonisolated struct FetchMessagesResult: Sendable {
     public let branchOrigin: SideQuestionOrigin?
     public let sideQuestions: [SideQuestionCardItem]?
     public let isScheduledTask: Bool?
+    public var ciRuns: [CIRunItem]? = nil
 }

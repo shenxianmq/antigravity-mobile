@@ -17,6 +17,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
@@ -155,7 +156,8 @@ internal object RichTextRenderCache {
         baseFontWeight: FontWeight
     ): String {
         val darkBit = if (colors.isDark) 1 else 0
-        return "$darkBit|${colors.themeId}|${colors.accentBlue.value}|${baseFontSize.value}|${baseFontWeight.weight}|$rawText"
+        val rtlBit = if (com.antigravity.mobile.ui.util.L10n.isRtl) 1 else 0
+        return "$darkBit|$rtlBit|${colors.themeId}|${colors.accentBlue.value}|${baseFontSize.value}|${baseFontWeight.weight}|$rawText"
     }
 
     internal fun isCacheable(rawText: String, inlineMathImages: Map<String, RenderedMathFormula>): Boolean {
@@ -230,7 +232,8 @@ internal fun RichTextRenderer(
     colors: AppColors,
     baseFontSize: TextUnit = 15.sp,
     baseFontWeight: FontWeight = FontWeight.Normal,
-    onPlanClick: ((String, String) -> Unit)? = null
+    onPlanClick: ((String, String) -> Unit)? = null,
+    interactive: Boolean = true
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -482,7 +485,7 @@ internal fun RichTextRenderer(
             )
             .registerTextHit(layoutRef)
             .then(
-                if (isExport) {
+                if (isExport || !interactive) {
                     Modifier
                 } else {
                     Modifier.pointerInput(renderData.annotatedString, onLongPress) {
@@ -1126,8 +1129,10 @@ internal fun buildRichTextRenderData(
                         val isScript = !isExternalWeb && (FileIconResolver.isBlockedExecutableFile(linkUrl) || FileIconResolver.isBlockedExecutableFile(cleanTitle))
 
                         // 1. Resolve SVG Icon (1:1 with iOS resolveIcon); skip local file icons on external web URLs
-                        val linkAnnotationStart = length
                         val iconName = if (isExternalWeb) null else (FileIconResolver.resolveIcon(cleanTitle) ?: FileIconResolver.resolveIcon(linkUrl))
+                        val isolateRtlFileChip = com.antigravity.mobile.ui.util.L10n.isRtl && iconName != null
+                        if (isolateRtlFileChip) append("\u2066")
+                        val linkAnnotationStart = length
                         if (iconName != null) {
                             val inlineId = "icon_${iconName}_${iconIndex++}"
                             val iconSp = (baseFontSize.value * 0.9f).sp
@@ -1137,12 +1142,16 @@ internal fun buildRichTextRenderData(
                                 placeholder = Placeholder(
                                     width = iconSp,
                                     height = iconSp,
-                                    placeholderVerticalAlign = PlaceholderVerticalAlign.Center
+                                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
                                 )
                             ) {
                                 FileIconSvgView(
                                     iconName = iconName,
-                                    modifier = Modifier.fillMaxSize()
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            translationY = 0.2f * density
+                                        }
                                 )
                             }
                         }
@@ -1185,6 +1194,7 @@ internal fun buildRichTextRenderData(
                                 end = length
                             )
                         }
+                        if (isolateRtlFileChip) append("\u2069")
                     }
 
                     inlineCode != null -> {
@@ -2334,7 +2344,9 @@ private val HTML_MARK_REGEX = Regex("""<mark\b[^>]*>([\s\S]*?)<\/mark>""", Regex
 private val HTML_UNDERLINE_REGEX = Regex("""<(u|ins)\b[^>]*>([\s\S]*?)<\/\1>""", RegexOption.IGNORE_CASE)
 private val HTML_SUP_REGEX = Regex("""<sup\b[^>]*>([\s\S]*?)<\/sup>""", RegexOption.IGNORE_CASE)
 private val HTML_SUB_REGEX = Regex("""<sub\b[^>]*>([\s\S]*?)<\/sub>""", RegexOption.IGNORE_CASE)
+// Orphaned residual <summary>/<details> tag fallback when not parsed as a block-level MarkdownBlock.Details node.
 private val HTML_SUMMARY_REGEX = Regex("""<summary\b[^>]*>([\s\S]*?)<\/summary>""", RegexOption.IGNORE_CASE)
+private val HTML_ORPHAN_SUMMARY_TAG_REGEX = Regex("""<\/?summary\b[^>]*>""", RegexOption.IGNORE_CASE)
 private val HTML_DETAILS_TAG_REGEX = Regex("""<\/?details\b[^>]*>""", RegexOption.IGNORE_CASE)
 
 /**
@@ -2370,7 +2382,9 @@ internal fun replaceHtmlBreaks(text: String): String {
             out = HTML_SUB_REGEX.replace(out) { m ->
                 MathSymbolProcessor.cleanMathExpression("_{${m.groupValues[1]}}")
             }
-            out = HTML_SUMMARY_REGEX.replace(out, "**▸ $1**\n")
+            val summaryTri = if (com.antigravity.mobile.ui.util.L10n.isRtl) "◂" else "▸"
+            out = HTML_SUMMARY_REGEX.replace(out, "**$summaryTri $1**\n")
+            out = HTML_ORPHAN_SUMMARY_TAG_REGEX.replace(out, "")
             out = HTML_DETAILS_TAG_REGEX.replace(out, "")
         }
         if (out.contains('&')) {

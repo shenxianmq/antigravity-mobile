@@ -205,6 +205,7 @@ public struct DictationTranscriptAssembler: Sendable {
 
     private var committedRawText: String = ""
     private var pendingRestoredBasePunctuation: String = ""
+    private var initialRestoredBasePunctuation: String = ""
     private var currentInterimRaw: String = ""
 
     // Cross-session memory of the exact trailing punctuation stripped on the previous dictation turn.
@@ -222,12 +223,15 @@ public struct DictationTranscriptAssembler: Sendable {
         if trimmed.isEmpty {
             self.committedRawText = ""
             self.pendingRestoredBasePunctuation = ""
+            self.initialRestoredBasePunctuation = ""
         } else if initialText == lastStrippedDisplayText && !lastStrippedPunctuation.isEmpty {
             self.committedRawText = initialText
             self.pendingRestoredBasePunctuation = lastStrippedPunctuation
+            self.initialRestoredBasePunctuation = lastStrippedPunctuation
         } else {
             self.committedRawText = initialText
             self.pendingRestoredBasePunctuation = ""
+            self.initialRestoredBasePunctuation = ""
         }
     }
 
@@ -264,6 +268,28 @@ public struct DictationTranscriptAssembler: Sendable {
             base: committedRawText,
             append: clean,
             restoredBasePunctuation: pendingRestoredBasePunctuation
+        )
+        pendingRestoredBasePunctuation = ""
+        currentInterimRaw = ""
+        return formatOutput(raw: committedRawText, keepTrailingPunctuation: keepTrailingPunctuation, updateCrossSessionCache: true)
+    }
+
+    /// Replaces the entire dictated portion of the current session (e.g. end-of-utterance LLM speech polish
+    /// with `replace: true`), while preserving any pre-session draft prefix and respecting trailing punctuation policy.
+    public mutating func applyReplace(_ text: String, keepTrailingPunctuation: Bool) -> String? {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        let basePrefix = initialRawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : initialRawText
+        if !keepTrailingPunctuation &&
+            basePrefix.isEmpty &&
+            DictationPunctuation.stripTrailingPunctuation(clean).body.isEmpty {
+            return nil
+        }
+        recognizedNewSpeech = true
+        committedRawText = DictationPunctuation.joinSegments(
+            base: basePrefix,
+            append: clean,
+            restoredBasePunctuation: initialRestoredBasePunctuation
         )
         pendingRestoredBasePunctuation = ""
         currentInterimRaw = ""

@@ -68,12 +68,74 @@
     }
   }
 
-  window.addEventListener("focus", stopTitleBlink);
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) stopTitleBlink();
-  });
-
   const activeSysNotifs = new Map();
+  const allActiveSysNotifs = new Set();
+  const TOAST_TTL_MS = { done: 7000, error: 12000, action: 20000 };
+  const OS_NOTIF_TTL_MS = { done: 8000, error: 12000 };
+
+  function clearTimerSafe(id) {
+    if (id && typeof clearTimeout === "function") {
+      try { clearTimeout(id); } catch (_) {}
+    }
+  }
+
+  function closeSysNotif(n, cid) {
+    if (!n) return;
+    clearTimerSafe(n._mgyAutoCloseTimer);
+    n._mgyAutoCloseTimer = 0;
+    allActiveSysNotifs.delete(n);
+    const key = cid || n._mgyCid || "";
+    if (key && activeSysNotifs.get(key) === n) {
+      activeSysNotifs.delete(key);
+    }
+    try { n.close(); } catch (_) {}
+  }
+
+  function closeAllSysNotifs() {
+    Array.from(allActiveSysNotifs).forEach((n) => closeSysNotif(n, n._mgyCid));
+    activeSysNotifs.clear();
+    allActiveSysNotifs.clear();
+  }
+
+  function dismissNotificationsForCascade(cid) {
+    if (!cid) return;
+    if (activeSysNotifs.has(cid)) {
+      closeSysNotif(activeSysNotifs.get(cid), cid);
+    }
+    const stack = document.getElementById("mgy-toast-stack");
+    if (!stack) return;
+    stack.querySelectorAll(`[data-notif-cid="${CSS.escape(cid)}"]`).forEach((el) => {
+      if (typeof el._mgyDismiss === "function") el._mgyDismiss();
+      else el.remove();
+    });
+    syncToastClearBar(stack);
+  }
+
+  function onAlertTabBecameActive() {
+    stopTitleBlink();
+    closeAllSysNotifs();
+    const activeCid = getActiveCascadeId();
+    if (activeCid) {
+      dismissNotificationsForCascade(activeCid);
+    }
+    const stack = document.getElementById("mgy-toast-stack");
+    if (stack) {
+      stack.querySelectorAll('.mgy-notif-toast:not([data-mgy-copy-toast="1"])').forEach((el) => {
+        if (typeof el._mgyArmAutoDismiss === "function") {
+          el._mgyArmAutoDismiss();
+        }
+      });
+    }
+  }
+
+  window.addEventListener("focus", onAlertTabBecameActive);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) onAlertTabBecameActive();
+  });
+  window.addEventListener("popstate", () => {
+    const activeCid = getActiveCascadeId();
+    if (activeCid) dismissNotificationsForCascade(activeCid);
+  });
 
   function lookupSidebarTitleByCascadeId(cascadeId) {
     if (!cascadeId) return "";
@@ -90,14 +152,14 @@
   function clearAllInAppToasts() {
     const stack = document.getElementById("mgy-toast-stack");
     if (stack) {
-      stack.querySelectorAll('.mgy-notif-toast:not([data-mgy-copy-toast="1"])').forEach((el) => el.remove());
+      stack.querySelectorAll('.mgy-notif-toast:not([data-mgy-copy-toast="1"])').forEach((el) => {
+        if (typeof el._mgyClearTimer === "function") el._mgyClearTimer();
+        el.remove();
+      });
       const bar = stack.querySelector(".mgy-notif-clear-bar");
       if (bar) bar.remove();
     }
-    activeSysNotifs.forEach((n) => {
-      try { n.close(); } catch (_) {}
-    });
-    activeSysNotifs.clear();
+    closeAllSysNotifs();
     stopTitleBlink();
   }
 
@@ -138,7 +200,10 @@
       document.body.appendChild(stack);
     }
     if (cascadeId) {
-      stack.querySelectorAll(`[data-notif-cid="${CSS.escape(cascadeId)}"]`).forEach((oldEl) => oldEl.remove());
+      stack.querySelectorAll(`[data-notif-cid="${CSS.escape(cascadeId)}"]`).forEach((oldEl) => {
+        if (typeof oldEl._mgyClearTimer === "function") oldEl._mgyClearTimer();
+        oldEl.remove();
+      });
     }
 
     const iconSvg = kind === "action" ? ICONS.bell : (kind === "error" ? ICONS.alertCircle : ICONS.checkCircle);
@@ -146,10 +211,11 @@
       ? "var(--mgy-orange-text)"
       : (kind === "error" ? "var(--mgy-red-text)" : "var(--mgy-green-text)");
 
-    const convTitle = String(meta?.conversationTitle || "").trim();
-    const workspaceName = String(meta?.workspaceName || "").trim();
-    const stepCount = Number(meta?.stepCount || 0);
-    const summaryText = String(meta?.summary || meta?.body || "").trim();
+    const isMetaObj = meta && typeof meta === "object";
+    const convTitle = String(isMetaObj ? (meta.conversationTitle || "") : "").trim();
+    const workspaceName = String(isMetaObj ? (meta.workspaceName || "") : "").trim();
+    const stepCount = Number(isMetaObj ? (meta.stepCount || 0) : 0);
+    const summaryText = String(isMetaObj ? (meta.summary || meta.body || "") : (meta || "")).trim();
 
     const item = document.createElement("div");
     item.className = "mgy-notif-toast";
@@ -166,19 +232,55 @@
         ${summaryText ? `<div class="mgy-notif-summary">${esc(summaryText)}</div>` : ""}
         ${cascadeId ? `<div class="mgy-notif-cta">${esc(T.notifClickView)}</div>` : ""}
       </div>
-      <button data-notif-close type="button" class="mgy-notif-close" aria-label="Close" title="${esc(T.dismissTip)}">${ICONS.closeSm}</button>
+      <button data-notif-close type="button" class="mgy-notif-close" aria-label="${esc(T.dismissTip)}" title="${esc(T.dismissTip)}">${ICONS.closeSm}</button>
     `;
 
+    const ttlMs = TOAST_TTL_MS[kind] || TOAST_TTL_MS.done;
+    let dismissTimer = 0;
+    let remainingMs = ttlMs;
+    let timerStartedAt = 0;
+    let hovered = false;
+
+    const clearAutoTimer = () => {
+      clearTimerSafe(dismissTimer);
+      dismissTimer = 0;
+      timerStartedAt = 0;
+    };
+
     const dismissBoth = () => {
+      clearAutoTimer();
       item.remove();
       syncToastClearBar(stack);
       if (sysNotif) {
-        try { sysNotif.close(); } catch (_) {}
-      }
-      if (cascadeId && activeSysNotifs.get(cascadeId) === sysNotif) {
-        activeSysNotifs.delete(cascadeId);
+        closeSysNotif(sysNotif, cascadeId);
       }
     };
+
+    const armAutoDismiss = () => {
+      if (!item.isConnected || hovered || dismissTimer || document.hidden) return;
+      timerStartedAt = Date.now();
+      dismissTimer = setTimeout(() => {
+        dismissTimer = 0;
+        if (item.isConnected) dismissBoth();
+      }, Math.max(1500, remainingMs));
+    };
+
+    item._mgyClearTimer = clearAutoTimer;
+    item._mgyDismiss = dismissBoth;
+    item._mgyArmAutoDismiss = armAutoDismiss;
+
+    item.addEventListener("mouseenter", () => {
+      hovered = true;
+      if (dismissTimer) {
+        const elapsed = timerStartedAt ? (Date.now() - timerStartedAt) : 0;
+        remainingMs = Math.max(2500, remainingMs - elapsed);
+        clearAutoTimer();
+      }
+    });
+    item.addEventListener("mouseleave", () => {
+      hovered = false;
+      armAutoDismiss();
+    });
 
     const closeBtn = item.querySelector("[data-notif-close]");
     if (closeBtn) {
@@ -204,15 +306,18 @@
     while (allCards.length > 8) {
       const oldest = allCards.shift();
       if (oldest) {
+        if (typeof oldest._mgyClearTimer === "function") oldest._mgyClearTimer();
         const oldCid = oldest.getAttribute("data-notif-cid");
         if (oldCid && activeSysNotifs.has(oldCid)) {
-          try { activeSysNotifs.get(oldCid).close(); } catch (_) {}
-          activeSysNotifs.delete(oldCid);
+          closeSysNotif(activeSysNotifs.get(oldCid), oldCid);
         }
         oldest.remove();
       }
     }
     syncToastClearBar(stack);
+    if (!document.hidden) {
+      armAutoDismiss();
+    }
     return item;
   }
 
@@ -220,7 +325,8 @@
     if (!notifPrefs.enabled && !forceEvenIfActive) return;
     const isObj = payloadOrBody && typeof payloadOrBody === "object";
     const resolvedCid = String(cascadeId || (isObj ? payloadOrBody.cascadeId : "") || "").trim();
-    const isViewingSame = !document.hidden && document.hasFocus() && resolvedCid && getActiveCascadeId() === resolvedCid;
+    const isTabFocused = !document.hidden && (typeof document.hasFocus === "function" ? document.hasFocus() : true);
+    const isViewingSame = isTabFocused && resolvedCid && getActiveCascadeId() === resolvedCid;
     if (isViewingSame && !forceEvenIfActive) return;
 
     const heading = kind === "action" ? T.notifActionTitle : (kind === "error" ? T.notifErrorTitle : T.notifDoneTitle);
@@ -247,34 +353,43 @@
     const osBody = meta.summary ? `${heading} · ${meta.summary}` : heading;
 
     let sysNotif = null;
-    if ("Notification" in window && Notification.permission === "granted") {
+    const shouldFireOS = Boolean(forceEvenIfActive || !isTabFocused);
+    if (shouldFireOS && "Notification" in window && Notification.permission === "granted") {
       try {
         if (resolvedCid && activeSysNotifs.has(resolvedCid)) {
-          try { activeSysNotifs.get(resolvedCid).close(); } catch (_) {}
-          activeSysNotifs.delete(resolvedCid);
+          closeSysNotif(activeSysNotifs.get(resolvedCid), resolvedCid);
         }
         const n = new Notification(osTitle, {
           body: osBody,
           tag: "mgy-" + (resolvedCid || "test"),
-          requireInteraction: true
+          requireInteraction: kind === "action"
         });
+        n._mgyCid = resolvedCid || "";
         sysNotif = n;
+        allActiveSysNotifs.add(n);
         if (resolvedCid) activeSysNotifs.set(resolvedCid, n);
+        const osTtl = OS_NOTIF_TTL_MS[kind];
+        if (osTtl) {
+          n._mgyAutoCloseTimer = setTimeout(() => closeSysNotif(n, resolvedCid), osTtl);
+        }
+        n.onclose = () => {
+          clearTimerSafe(n._mgyAutoCloseTimer);
+          n._mgyAutoCloseTimer = 0;
+          allActiveSysNotifs.delete(n);
+          if (resolvedCid && activeSysNotifs.get(resolvedCid) === n) {
+            activeSysNotifs.delete(resolvedCid);
+          }
+        };
         n.onclick = () => {
           window.focus();
           if (resolvedCid) {
-            const stack = document.getElementById("mgy-toast-stack");
-            if (stack) {
-              stack.querySelectorAll(`[data-notif-cid="${CSS.escape(resolvedCid)}"]`).forEach((el) => el.remove());
-              syncToastClearBar(stack);
-            }
+            dismissNotificationsForCascade(resolvedCid);
             if (getActiveCascadeId() !== resolvedCid) {
               history.pushState(null, "", `/c/${resolvedCid}`);
               window.dispatchEvent(new PopStateEvent("popstate"));
             }
-            activeSysNotifs.delete(resolvedCid);
           }
-          n.close();
+          closeSysNotif(n, resolvedCid);
         };
       } catch (_) {}
     }
@@ -397,7 +512,34 @@
       const c = containers[i];
       const hdr = c.firstElementChild;
       const txt = ((hdr ? hdr.textContent : c.textContent) || "").slice(0, 160);
-      if (txt.includes("消息与通知") || txt.includes("Notifications") || txt.includes("通知偏好") || txt.includes("通知設定") || txt.includes("Уведомления") || txt.includes("Notificaciones") || txt.includes("Benachrichtigungen") || txt.includes("Notifikasi") || txt.includes("การแจ้งเตือน") || txt.includes("Notifiche") || txt.includes("Powiadomienia") || txt.includes("الإشعارات") || txt.includes("Сповіщення") || txt.includes("התראות") || txt.includes("Pemberitahuan")) {
+      const trimmedTxt = txt.trim();
+      const hEl = hdr ? hdr.querySelector("h1,h2,h3") : null;
+      const hTxt = (hEl ? hEl.textContent : "").trim();
+      if (
+        txt.includes("消息与通知") ||
+        txt.includes("Notifications") ||
+        txt.includes("通知偏好") ||
+        txt.includes("通知設定") ||
+        txt.includes("デスクトップ通知") ||
+        txt.includes("桌面通知") ||
+        txt.includes("Уведомления") ||
+        txt.includes("Notificaciones") ||
+        txt.includes("Benachrichtigungen") ||
+        txt.includes("Notifikasi") ||
+        txt.includes("การแจ้งเตือน") ||
+        txt.includes("Notifiche") ||
+        txt.includes("Powiadomienia") ||
+        txt.includes("الإشعارات") ||
+        txt.includes("Сповіщення") ||
+        txt.includes("התראות") ||
+        txt.includes("Pemberitahuan") ||
+        txt.includes("Notificações") ||
+        txt.includes("Bildirimler") ||
+        txt.includes("Thông báo") ||
+        txt.includes("알림") ||
+        hTxt === "通知" ||
+        /^通知(?:\s|$|[：:·\-—(（])/.test(trimmedTxt)
+      ) {
         targetCol = c;
         break;
       }
@@ -643,17 +785,17 @@
     if (onRelay) {
       if (maxDlMB > 0 && maxDlMB < RELAY_MAX_SINGLE_FILE_MB && sizeBytes > maxDlMB * 1048576) {
         const sizeMB = Math.ceil(sizeBytes / 1048576);
-        showInAppToast("error", T.notifErrorTitle, T.downloadBlockedMsg(sizeMB, maxDlMB), "");
+        showInAppToast("error", T.notifErrorTitle, { summary: T.downloadBlockedMsg(sizeMB, maxDlMB) }, "");
         return true;
       }
       if (sizeBytes > RELAY_MAX_SINGLE_FILE_MB * 1048576) {
         const sizeMB = Math.ceil(sizeBytes / 1048576);
-        showInAppToast("error", T.notifErrorTitle, T.relayDownloadBlockedMsg(sizeMB), "");
+        showInAppToast("error", T.notifErrorTitle, { summary: T.relayDownloadBlockedMsg(sizeMB) }, "");
         return true;
       }
     } else if (maxDlMB > 0 && sizeBytes > maxDlMB * 1048576) {
       const sizeMB = Math.ceil(sizeBytes / 1048576);
-      showInAppToast("error", T.notifErrorTitle, T.downloadBlockedMsg(sizeMB, maxDlMB), "");
+      showInAppToast("error", T.notifErrorTitle, { summary: T.downloadBlockedMsg(sizeMB, maxDlMB) }, "");
       return true;
     }
     const dlUrl = buildGatewayRawDownloadUrl(rawUri, convId);

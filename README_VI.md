@@ -1,7 +1,9 @@
 # Multigravity 📱✨
 
 <p align="center">
-  <a href="README.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <a href="README_EN.md">English</a> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a> &nbsp;|&nbsp; <a href="README_TR.md">Türkçe</a> &nbsp;|&nbsp; <b>Tiếng Việt</b> &nbsp;|&nbsp; <a href="README_KO.md">한국어</a> &nbsp;|&nbsp; <a href="README_PT_BR.md">Português (BR)</a> &nbsp;|&nbsp; <a href="README_RU.md">Русский</a> &nbsp;|&nbsp; <a href="README_ES.md">Español</a> &nbsp;|&nbsp; <a href="README_DE.md">Deutsch</a> &nbsp;|&nbsp; <a href="README_FR.md">Français</a> &nbsp;|&nbsp; <a href="README_ID.md">Bahasa Indonesia</a> &nbsp;|&nbsp; <a href="README_TH.md">ไทย</a> &nbsp;|&nbsp; <a href="README_IT.md">Italiano</a> &nbsp;|&nbsp; <a href="README_PL.md">Polski</a> &nbsp;|&nbsp; <a href="README_AR.md">العربية</a> &nbsp;|&nbsp; <a href="README_UK.md">Українська</a> &nbsp;|&nbsp; <a href="README_HE.md">עברית</a> &nbsp;|&nbsp; <a href="README_MS.md">Bahasa Melayu</a>
+  <a href="README.md">English</a> &nbsp;|&nbsp; <a href="README_ZH.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a>
+  <br />
+  <sub><a href="README_TR.md">Türkçe</a> &nbsp;|&nbsp; <b>Tiếng Việt</b> &nbsp;|&nbsp; <a href="README_KO.md">한국어</a> &nbsp;|&nbsp; <a href="README_PT_BR.md">Português (BR)</a> &nbsp;|&nbsp; <a href="README_RU.md">Русский</a> &nbsp;|&nbsp; <a href="README_ES.md">Español</a> &nbsp;|&nbsp; <a href="README_DE.md">Deutsch</a> &nbsp;|&nbsp; <a href="README_FR.md">Français</a> &nbsp;|&nbsp; <a href="README_ID.md">Bahasa Indonesia</a> &nbsp;|&nbsp; <a href="README_TH.md">ไทย</a> &nbsp;|&nbsp; <a href="README_IT.md">Italiano</a> &nbsp;|&nbsp; <a href="README_PL.md">Polski</a> &nbsp;|&nbsp; <a href="README_AR.md">العربية</a> &nbsp;|&nbsp; <a href="README_UK.md">Українська</a> &nbsp;|&nbsp; <a href="README_HE.md">עברית</a> &nbsp;|&nbsp; <a href="README_MS.md">Bahasa Melayu</a></sub>
 </p>
 
 
@@ -31,13 +33,13 @@
 </p>
 
 <p align="center">
-  🌐 <b>Trang chủ</b>: <a href="https://multigravity.app/vi.html">multigravity.app/vi.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">Tải cho iOS</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">Bản Beta công khai</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">Bản mới nhất v1.3.7</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">Kênh Beta</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">Nhóm WeChat</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">Ủng hộ</a>
+  🌐 <b>Trang chủ</b>: <a href="https://multigravity.app/vi.html">multigravity.app/vi.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">Tải cho iOS</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">Bản Beta công khai</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">Bản mới nhất v1.3.8</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">Kênh Beta</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">Nhóm WeChat</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">Ủng hộ</a>
 </p>
 
 > 🎉 **Multigravity cho iOS đã chính thức lên kệ Apple App Store!**  
 > Không cần tự biên dịch hay tự ký ứng dụng. Tải trực tiếp từ **[App Store](https://apps.apple.com/app/id6835508934)** (khả dụng tại 174 quốc gia và vùng lãnh thổ bao gồm Mỹ & Việt Nam; tích hợp sẵn **Chế độ Demo ngoại tuyến** không cần thiết lập); hoặc tham gia **[TestFlight Public Beta](https://testflight.apple.com/join/YM7f4aSK)** để trải nghiệm sớm các bản dựng mới nhất.
 
-https://github.com/user-attachments/assets/3aac99fc-f03f-4d1b-acc5-d8e252c7ce6b
+https://github.com/user-attachments/assets/fd2f8abb-2e07-4434-9896-4ad378228c4d
 
 ---
 
@@ -86,7 +88,7 @@ irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mob
 
 ### 2. Cài đặt hoặc mở ứng dụng Di động / Web
 - **iOS**: 🎉 Đã phát hành chính thức trên Apple App Store! Cài đặt một chạm qua **[App Store](https://apps.apple.com/app/id6835508934)** (giao diện gốc **20 ngôn ngữ: Tiếng Việt / English / 简体中文 / 繁體中文 / 日本語 / Türkçe / 한국어 / Português (BR) / Русский / Español / Deutsch / Français / Bahasa Indonesia / ไทย / Italiano / Polski / العربية / Українська / עברית / Bahasa Melayu**), tham gia **[TestFlight Public Beta](https://testflight.apple.com/join/YM7f4aSK)**, hoặc sideload `Multigravity-*-unsigned.ipa` mới nhất từ **[Kênh Beta](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)** (IPA chưa ký chỉ phát hành ở kênh Beta; bản iOS ổn định qua App Store; xem [Hướng dẫn build iOS cục bộ](docs/ios_build_guide_en.md) nếu tự biên dịch từ mã nguồn).
-- **Android**: Tải trực tiếp `Multigravity-v1.3.7.apk` từ [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest; ký bằng release keystore cố định, tích hợp kiểm tra & tự cập nhật xác thực SHA-256 trong **Cài đặt → Giới thiệu → Phiên bản** và hỗ trợ [Obtainium](https://github.com/ImranR98/Obtainium); người dùng `v1.2.7`–`v1.3.6` nâng cấp đè trực tiếp, bản `v1.2.6` trở về trước cần gỡ cài đặt một lần trước).
+- **Android**: Tải trực tiếp `Multigravity-v1.3.8.apk` từ [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest; ký bằng release keystore cố định, tích hợp kiểm tra & tự cập nhật xác thực SHA-256 trong **Cài đặt → Giới thiệu → Phiên bản** và hỗ trợ [Obtainium](https://github.com/ImranR98/Obtainium); người dùng `v1.2.7`–`v1.3.7` nâng cấp đè trực tiếp, bản `v1.2.6` trở về trước cần gỡ cài đặt một lần trước).
 - **Web máy tính / PWA di động**: Không cần cài đặt app. Mở tên miền phụ cố định (`https://<8hex>.multigravity.app`) hiển thị trên console `mgy` để dùng **Bàn làm việc Desktop (không phải PWA)** trên PC hoặc thêm **PWA di động (`/?view=pwa`)** ra Màn hình chính — mã hóa E2EE toàn trình và tự bám theo chuyển đổi nút relay mà không cần ghép nối lại.
 - **🧪 Kênh Beta cố định (Trải nghiệm sớm / Sideload)**: Truy cập liên kết cố định **[GitHub Beta Channel](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)** để tải bản gateway thử nghiệm mới nhất, Android Beta APK ký cùng khóa và **iOS IPA chưa ký**. Trên máy tính, chạy `mgy update --beta` để theo dõi bản beta và `mgy update` để quay lại bản ổn định bất cứ lúc nào.
 
@@ -201,7 +203,7 @@ Thiết kế chuyên biệt cho **iPhone Duo** và iOS 27.1+: màn hình ngoài 
 mgy                  # Khởi chạy gateway foreground và in mã QR ghép nối (Tiếng Việt: mgy --lang vi)
 mgy service install  # Đăng ký dịch vụ nền tự khởi động (Windows Task Scheduler / macOS launchd / Linux systemd)
 mgy service status   # Xem trạng thái & nhật ký dịch vụ (hỗ trợ start / stop / restart / logs -f / uninstall)
-mgy update           # Kiểm tra & tự cập nhật mgy gateway (hỗ trợ chỉ định bản, vd: mgy update v1.3.7)
+mgy update           # Kiểm tra & tự cập nhật mgy gateway (hỗ trợ chỉ định bản, vd: mgy update v1.3.8)
 mgy pair             # Tạo mã QR ghép nối mới (hỗ trợ -copy / -uri / -hub cho mã Hub 6 ký tự)
 mgy hub              # Khởi chạy Hub đa máy chủ (tự quét máy chủ mgy trong LAN; hỗ trợ -headless)
 mgy hub pair <name>  # Ghép nối máy chủ mgy trong LAN bằng mã xác nhận 6 ký tự
@@ -246,20 +248,20 @@ make test           # Chạy toàn bộ unit test và integration test Go
 
 ## ⚖️ So sánh các cách dùng Google Antigravity trên điện thoại
 
-| Khả năng | Remote Control chính thức (Web PWA) | Điều khiển màn hình từ xa (RDP / RustDesk / VNC) | Công cụ bọc Đa-Agent bên thứ ba | **Multigravity (Ứng dụng gốc cục bộ)** |
+| Khả năng | Antigravity Mobile & Web chính thức | Điều khiển màn hình từ xa (RDP / RustDesk / VNC) | Công cụ bọc Đa-Agent bên thứ ba | **Multigravity (Ứng dụng gốc cục bộ · MIT)** |
 | :--- | :--- | :--- | :--- | :--- |
-| **App gốc iOS / iPadOS / Android** | Chỉ trình duyệt / Web PWA | Chỉ xem luồng màn hình chung | Giao diện bọc tách biệt (tùy hãng) | **SwiftUI gốc (App Store) + Jetpack Compose (Android)** |
-| **Giữ nguyên Antigravity cục bộ chính thức** | Có | Có (qua toàn bộ GUI máy tính) | Thay thế hoặc bọc harness / MCP / skills | **Có — Gateway Go `mgy` nói chuyện trực tiếp với Antigravity chính thức** |
-| **Phê duyệt Màn hình khóa & Dynamic Island** | Đẩy trình duyệt (hạn chế trên iOS) | Không (phải mở app xem màn hình) | Hạn chế / tùy nền tảng | **APNs gốc Cho phép/Từ chối trên Màn hình khóa, Dynamic Island & Live Activities** |
-| **Hạn mức 5g/tuần, Cache Hit & Kiểm toán Token** | Trạng thái cơ bản | Chỉ xem trên màn hình máy tính | Thường thiếu đồng bộ hạn mức Antigravity | **Đo 5 nhóm 5g/7 ngày, Widget iOS, biểu đồ nhiệt 20 tuần & cảnh báo tụt cache** |
-| **Chạy trên macOS / Linux / Enterprise / GCP** | Phụ thuộc lộ trình cloud & chính sách tổ chức | Yêu cầu mở cổng điều khiển màn hình | Phụ thuộc API hãng / hỗ trợ ACP | **Có — Gateway tự chủ qua LAN, Tailscale, Cloudflare hoặc E2EE relay** |
-| **Mã hóa Không biết dữ liệu & Theo dõi** | Relay phiên đặt trên cloud | Phụ thuộc máy chủ relay | Phụ thuộc backend nhà cung cấp | **Mã hóa đầu-cuối (`mgy-e2ee-v1`), không theo dõi, mã nguồn mở MIT** |
-| **Chi phí & Dùng thử ngoại tuyến** | Miễn phí (kèm gói Google AI) | Miễn phí / Trả phí | Miễn phí / Thuê bao tháng | **100% Miễn phí & MIT, không paywall, tích hợp Chế độ Demo iOS ngoại tuyến** |
+| **HĐH, Thiết bị & Khu vực** | Bắt buộc iOS 26+ / Android 14+ (không hỗ trợ tablet Android Wi-Fi); trừ EEA, Anh, Thụy Sĩ & Gemini Enterprise | Trình xem màn hình chung | Giao diện bọc tách biệt (tùy hãng) | **iOS 17+ / iPad / iPhone Duo (App Store), Android 8.0+ (điện thoại & tablet, APK ký sẵn) & Web; dùng toàn cầu gồm EEA/UK/Enterprise** |
+| **Ngôn ngữ & AI Assist** | Chỉ giao diện tiếng Anh | Phản chiếu giao diện máy tính | Tùy nhà cung cấp | **20 ngôn ngữ gốc (có Tiếng Việt) cho UI & thông báo + AI Assist dịch lười & gợi ý lệnh tiếp theo** |
+| **Phê duyệt màn hình khóa & Dynamic Island** | Thông báo đẩy ẩn chi tiết; không có Dynamic Island, Live Activities hay widget màn hình chính | Không (phải mở trình xem màn hình) | Hạn chế / tùy nền tảng | **Phê duyệt APNs 1 chạm ngoài màn hình khóa, Dynamic Island trực tiếp, Live Activities, CarPlay & watchOS độc lập (`v1.3.9 Beta`)** |
+| **Hạn mức 5g/7 ngày, Cache & Đa tài khoản** | Không có widget hạn mức 5g/tuần, biểu đồ nhiệt token hay chuyển đổi nhiều tài khoản | Chỉ xem trên màn hình PC | Thường thiếu đồng bộ hạn mức Antigravity | **Đồng hồ 5 nhóm 5g/7 ngày, widget gốc iOS/Android, bản đồ nhiệt 20 tuần, phân tích Ngữ cảnh & chuyển nhanh nhiều tài khoản** |
+| **Công cụ Workbench nâng cao** | Không có PTY terminal, Git Commit/Push, Fork/Hoàn tác, Live Voice, `/btw`, hay tải lên âm thanh/video/ZIP | GUI máy tính đầy đủ (phải phóng to thu nhỏ) | Thay thế hoặc bọc harness / MCP / skills | **PTY terminal, Git Commit & Push, Hoàn tác/Fork, gọi thoại song công, ngăn `/btw`, Automations, tải 200MB media/ZIP & `/swarm` Hive** |
+| **Kiến trúc, Đám mây vs Cục bộ & Quyền riêng tư** | Mã nguồn đóng, relay đám mây Google & WebRTC; có Remote Agents đám mây chạy khi tắt máy (Workspace mặc định tắt) | Cần giữ phiên đồ họa & relay hãng | Phụ thuộc API / backend bên thứ ba | **ConnectRPC tự host (macOS/Linux/NAS/Windows) + E2EE (`mgy-e2ee-v1`) không lộ token OAuth; giữ ghép nối khi đổi tài khoản PC, LAN/Tailscale/IPv6/Docker `mgy-relay` (`v1.3.9 Beta`) & Hub** |
+| **Giấy phép, Chi phí & Dùng thử ngoại tuyến** | Miễn phí (cần tài khoản Google); mã nguồn đóng | Miễn phí / Trả phí | Miễn phí / Thuê bao | **Miễn phí 100% & mã nguồn mở MIT, không theo dõi, không khóa tính năng, có Chế độ Demo ngoại tuyến 5 giây** |
 
 ## ❓ Câu hỏi thường gặp (FAQ)
 
-- **Có dùng Google Antigravity trên điện thoại được không? Đã có app iOS / Android gốc chính thức chưa?**  
-  Tính đến tháng 12/2026, mục `Google Antigravity` trên Google Play hướng tới **Googlebook OS** chứ không phải điện thoại phổ thông, và chưa có app iOS độc lập chính thức — phương thức di động chính thức của Google là Remote Control qua trình duyệt (Web PWA), còn ứng dụng cùng tên "Antigravity" trên cửa hàng thuộc về phần mềm drone. **Multigravity** (`GHSaiMo/antigravity-mobile`, [multigravity.app/vi.html](https://multigravity.app/vi.html)) là ứng dụng đồng hành độc lập, **100% miễn phí mã nguồn mở MIT cho iOS (App Store) và Android (APK có chữ ký + Google Play Beta)**, cung cấp phê duyệt APNs Màn hình khóa, Dynamic Island, widget hạn mức 5g/7 ngày và giám sát `/swarm` đầy đủ.
+- **Google đã ra mắt ứng dụng Antigravity Mobile chính thức — tại sao nên chọn Multigravity (hoặc dùng song song cả hai)?**  
+  Google đã phát hành **Antigravity Mobile** chính thức vào tháng 12/2026 (`iOS 26+` / `Android 14+`), rất tiện nếu bạn chủ yếu chạy **Remote Agents** trên đám mây Google khi gập laptop. **Multigravity** (`GHSaiMo/antigravity-mobile`, [multigravity.app/vi.html](https://multigravity.app/vi.html)) bổ trợ hoàn hảo và không xung đột như một **bàn làm việc di động mã nguồn mở MIT 100% miễn phí, ưu tiên cục bộ**, dành cho khi bạn cần: dùng tại **EEA / Anh / Thụy Sĩ**, **Gemini Enterprise** hoặc Workspace bị khóa remote; hỗ trợ **iOS 17–25**, **Android 8–13**, **máy tính bảng Android** hoặc cài APK trực tiếp không cần Google Play; **20 ngôn ngữ gốc (có Tiếng Việt)** & dịch tự động AI; **Dynamic Island phê duyệt 1 chạm**, Live Activities và **widget hạn mức 5g/7 ngày cho iOS & Android**; **PTY terminal, Git Commit & Push, hoàn tác mã, thoại song công, `/btw` và tải 200MB media/ZIP** trên điện thoại; hoặc **E2EE không biết trước** qua LAN, Tailscale, IPv6 hay relay tự dựng. *(Lưu ý: app "Antigravity" khác trên cửa hàng là phần mềm drone không liên quan.)*
 - **Multigravity khác gì với `multigravity-pro` hay các wrapper bên thứ ba như T3 Code?**  
   Multigravity hoàn toàn là **ứng dụng đồng hành di động & điều khiển từ xa** (CLI `mgy`, trang chủ [multigravity.app/vi.html](https://multigravity.app/vi.html)) dành cho Antigravity IDE/CLI cục bộ chính thức của bạn — **không phải** trình khởi chạy đa hồ sơ desktop (`multigravity-pro`) và **không phải** coding harness bên thứ ba. Mọi lời gọi mô hình, skill, MCP server và worker `/swarm` đều chạy nguyên bản trên Antigravity chính thức tại máy bạn.
 - **Multigravity có tải mã nguồn hay thông tin đăng nhập Google của tôi lên đám mây bên thứ ba không?**  
@@ -291,11 +293,19 @@ Tham gia nhóm Telegram chính thức **[t.me/mgyapp](https://t.me/mgyapp)** đ�
 <a id="wechat-group"></a>
 ### 💬 Nhóm người dùng WeChat
 
-Quét mã QR bên dưới bằng WeChat để kết bạn và ghi chú **`mgy`** khi gửi lời mời kết bạn để được mời vào **Nhóm người dùng WeChat mgy**:
+Ưu tiên quét mã QR bên dưới bằng WeChat để kết bạn và ghi chú **`mgy`** khi gửi lời mời để được mời vào **Nhóm người dùng WeChat mgy**. Nếu không thể kết bạn tài khoản này, hãy mở mã QR dự phòng bên dưới:
 
 <p align="center">
-  <img src="images/wechat_group.jpg" alt="Mã QR kết bạn WeChat mgy (ghi chú mgy để vào nhóm)" width="260" />
+  <img src="images/wechat_group.jpg" alt="Mã QR nhóm WeChat Multigravity (ghi chú mgy để vào nhóm)" width="260" />
 </p>
+
+<details>
+  <summary>Không thể kết bạn? Xem mã QR WeChat dự phòng</summary>
+  <p align="center">
+    <img src="images/wechat_group_backup.jpg" alt="Mã QR WeChat dự phòng Multigravity (ghi chú mgy để vào nhóm)" width="260" /><br/>
+    <sub>Nếu không thể kết bạn tài khoản phía trên, hãy quét mã QR dự phòng này và ghi chú <b>mgy</b> khi gửi lời mời.</sub>
+  </p>
+</details>
 
 ---
 

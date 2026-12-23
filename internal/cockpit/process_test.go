@@ -56,11 +56,14 @@ func TestParseLinuxAntigravityPIDs(t *testing.T) {
 		"1007 /usr/local/bin/agy status",
 		"1008 /usr/bin/python3 helper.py agy remote-control serve",
 		"1009 grep agy remote-control serve",
+		"1010 /usr/bin/antigravity-app --no-sandbox",
+		"1011 /usr/local/bin/antigravity-ide --ozone-platform=wayland",
+		"1012 /usr/bin/python3 helper.py /usr/bin/antigravity-app",
 		"9999 /usr/local/bin/agy remote-control serve",
 	}, "\n")
 
 	got := parseLinuxAntigravityPIDs(psOut, 9999)
-	want := []int{1001, 1002, 1003, 1004, 1005}
+	want := []int{1001, 1002, 1003, 1004, 1005, 1010, 1011}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("parseLinuxAntigravityPIDs() = %v, want %v", got, want)
 	}
@@ -439,4 +442,45 @@ func TestQuitDarwinAntigravity_SkipsAppleScriptForHeadlessLSAndDetectsStuckProce
 			t.Fatalf("expected ErrAntigravityStillRunning, got %v", err)
 		}
 	})
+}
+
+func TestExtractDesktopExtraArgs_PrefersMainProcessAndSkipsSubprocesses(t *testing.T) {
+	winJSON := `[
+		{"ProcessId": 101, "Name": "Antigravity.exe", "ExecutablePath": "C:\\Users\\jostr\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe", "CommandLine": "\"C:\\Users\\jostr\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe\" --type=renderer --remote-debugging-port=9999"},
+		{"ProcessId": 100, "Name": "Antigravity.exe", "ExecutablePath": "C:\\Users\\jostr\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe", "CommandLine": "\"C:\\Users\\jostr\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe\" --remote-debugging-port=9333 --remote-debugging-address=127.0.0.1 --no-sandbox"},
+		{"ProcessId": 102, "Name": "language_server_windows_x64.exe", "ExecutablePath": "C:\\Users\\jostr\\AppData\\Local\\Programs\\antigravity\\resources\\bin\\language_server_windows_x64.exe", "CommandLine": "language_server_windows_x64.exe --standalone"}
+	]`
+
+	winArgs := extractWindowsDesktopExtraArgs(winJSON, 999, "")
+	wantWin := []string{"--remote-debugging-port=9333", "--remote-debugging-address=127.0.0.1"}
+	if !reflect.DeepEqual(winArgs, wantWin) {
+		t.Fatalf("extractWindowsDesktopExtraArgs() = %v, want %v", winArgs, wantWin)
+	}
+	if exe := extractWindowsDesktopExePath(winJSON, 999, ""); exe != `C:\Users\jostr\AppData\Local\Programs\antigravity\Antigravity.exe` {
+		t.Fatalf("extractWindowsDesktopExePath() = %q", exe)
+	}
+
+	darwinPS := strings.Join([]string{
+		"  201 /Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper (Renderer).app/Contents/MacOS/Antigravity Helper (Renderer) --type=renderer --remote-debugging-port=9999",
+		"  200 /Applications/Antigravity.app/Contents/MacOS/Antigravity --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1 --enable-logging",
+	}, "\n")
+	macArgs := extractDarwinDesktopExtraArgs(darwinPS, 999, "")
+	wantMac := []string{"--remote-debugging-port=9222", "--remote-debugging-address=127.0.0.1"}
+	if !reflect.DeepEqual(macArgs, wantMac) {
+		t.Fatalf("extractDarwinDesktopExtraArgs() = %v, want %v", macArgs, wantMac)
+	}
+	if bundle := extractDarwinDesktopBundlePath(darwinPS, 999, ""); bundle != "/Applications/Antigravity.app" {
+		t.Fatalf("extractDarwinDesktopBundlePath() = %q, want /Applications/Antigravity.app", bundle)
+	}
+
+	// Verify record/get/clear lifecycle.
+	clearSwitchRelaunchAppPath()
+	recordSwitchRelaunchExtraArgs([]string{"--remote-debugging-port=9333", "--remote-debugging-address=0.0.0.0"})
+	if got := getSwitchRelaunchExtraArgs(); !reflect.DeepEqual(got, []string{"--remote-debugging-port=9333"}) {
+		t.Fatalf("getSwitchRelaunchExtraArgs() = %v, want [--remote-debugging-port=9333]", got)
+	}
+	clearSwitchRelaunchAppPath()
+	if got := getSwitchRelaunchExtraArgs(); len(got) != 0 {
+		t.Fatalf("expected cleared extra args, got %v", got)
+	}
 }

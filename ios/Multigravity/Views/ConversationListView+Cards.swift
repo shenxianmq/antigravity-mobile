@@ -686,7 +686,6 @@ extension ConversationListView {
     func conversationCard(
         for item: ConversationItem,
         isInWorkspaceFolder: Bool = false,
-        isTooltipAnchorCard: Bool = false,
         precomputedHasDraft: Bool? = nil
     ) -> some View {
         let _ = draftsVersion
@@ -702,7 +701,6 @@ extension ConversationListView {
                 hasDraft: hasDraft,
                 isRecording: isRecording,
                 isInWorkspaceFolder: isInWorkspaceFolder,
-                isTooltipAnchorCard: isTooltipAnchorCard,
                 isRecentlyReturned: isRecentlyReturned
             )
         }
@@ -710,7 +708,7 @@ extension ConversationListView {
 
     @ViewBuilder
     func sideQuestionStatusBadge(item: ConversationItem, hasDraft: Bool) -> some View {
-        let hasPrimary = item.status.needsAction || item.status.isError || item.isWorking || item.status == .cancelled || item.isUnread
+        let hasPrimary = item.status.needsAction || item.status.isError || item.isWorking || item.status == .cancelled
         HStack(spacing: 4) {
             if hasDraft && hasPrimary {
                 Text(ConversationStatusBadgeStrings.draft)
@@ -768,16 +766,6 @@ extension ConversationListView {
                     .padding(.vertical, 2)
                     .background(Color.primary.opacity(0.07))
                     .cornerRadius(5)
-            } else if item.isUnread {
-                ZStack {
-                    Circle()
-                        .fill(Color.blue.opacity(0.16))
-                        .frame(width: 12, height: 12)
-                    Circle()
-                        .fill(Color.blue)
-                        .frame(width: 5.5, height: 5.5)
-                }
-                .frame(width: 14, height: 14)
             } else if hasDraft {
                 Text(ConversationStatusBadgeStrings.draft)
                     .font(.system(size: 10, weight: .bold))
@@ -951,7 +939,6 @@ extension ConversationListView {
         hasDraft: Bool,
         isRecording: Bool,
         isInWorkspaceFolder: Bool = false,
-        isTooltipAnchorCard: Bool = false,
         isRecentlyReturned: Bool = false
     ) -> some View {
         let indent = CGFloat(min(item.nestingDepth, 3) * 14)

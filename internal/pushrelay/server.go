@@ -222,11 +222,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		tracker := &pushResponseTracker{ResponseWriter: w}
 		w = tracker
 		defer func() {
-			s.stats.recordRequest(route, tracker.status, tracker.coalesced)
+			s.stats.recordRequest(route, tracker.status, tracker.coalesced, tracker.errOrigin, tracker.errReason)
 		}()
 	}
 
 	if !s.verifyAuth(r) {
+		markResponseErrorReason(w, "local", "unauthorized")
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "unauthorized"}, nil)
 		return
 	}
@@ -238,16 +239,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.ContentLength > maxRequestBytes {
+		markResponseErrorReason(w, "local", "body_too_large")
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "payload too large"}, nil)
 		return
 	}
 
 	rawBody, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBytes+1))
 	if err != nil {
+		markResponseErrorReason(w, "local", "body_read_failed")
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "failed to read request body"}, nil)
 		return
 	}
 	if len(rawBody) > maxRequestBytes {
+		markResponseErrorReason(w, "local", "body_too_large")
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"ok": false, "error": "payload too large"}, nil)
 		return
 	}
@@ -301,7 +305,7 @@ func (s *Server) isTrustedProxyPeer(remoteAddr string) bool {
 }
 
 func (s *Server) extractClientIP(r *http.Request) string {
-	if s.isTrustedProxyPeer(r.RemoteAddr) {
+	if s.isTrustedProxyPeer(r.RemoteAddr) && strings.TrimSpace(r.Header.Get("CF-Ray")) != "" {
 		if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
 			if parsed := net.ParseIP(strings.Trim(cf, "[]")); parsed != nil {
 				return parsed.String()
@@ -329,6 +333,17 @@ func isSafePushTargetURL(raw string) bool {
 	return safeAppSchemeRe.MatchString(u)
 }
 
+func resolveAPNsTopic(bundleID, rawSuffix string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(rawSuffix)) {
+	case "":
+		return bundleID, true
+	case ".watchkitapp":
+		return bundleID + ".watchkitapp", true
+	default:
+		return "", false
+	}
+}
+
 func (s *Server) handleAPNsAlert(w http.ResponseWriter, r *http.Request, rawBody []byte, clientIP string) {
 	if s.apns == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "apns relay not configured"}, nil)
@@ -338,6 +353,7 @@ func (s *Server) handleAPNsAlert(w http.ResponseWriter, r *http.Request, rawBody
 	var body struct {
 		DeviceToken       string `json:"device_token"`
 		Env               string `json:"env"`
+		TopicSuffix       string `json:"topic_suffix"`
 		Title             string `json:"title"`
 		Subtitle          string `json:"subtitle"`
 		Body              string `json:"body"`
@@ -352,28 +368,39 @@ func (s *Server) handleAPNsAlert(w http.ResponseWriter, r *http.Request, rawBody
 		URL               string `json:"url"`
 	}
 	if err := json.Unmarshal(rawBody, &body); err != nil {
+		markResponseErrorReason(w, "local", "invalid_json")
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json"}, nil)
 		return
 	}
 
 	deviceToken := strings.ToLower(strings.TrimSpace(body.DeviceToken))
 	if !hexTokenRe.MatchString(deviceToken) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid device_token"}, nil)
+		markResponseErrorReason(w, "local", "invalid_device_token")
+		writeInvalidToken(w, "invalid device_token", "BadDeviceToken")
+		return
+	}
+	apnsTopic, ok := resolveAPNsTopic(s.apns.bundleID, body.TopicSuffix)
+	if !ok {
+		markResponseErrorReason(w, "local", "disallowed_topic_suffix")
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "disallowed topic_suffix"}, nil)
 		return
 	}
 	collapseID := strings.TrimSpace(body.CollapseID)
 	if collapseID != "" && !safeCollapseKeyRe.MatchString(collapseID) {
+		markResponseErrorReason(w, "local", "invalid_collapse_id")
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid collapse_id"}, nil)
 		return
 	}
 	title := strings.TrimSpace(body.Title)
 	bodyText := strings.TrimSpace(body.Body)
 	if title == "" && bodyText == "" {
+		markResponseErrorReason(w, "local", "missing_title_body")
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "title or body is required"}, nil)
 		return
 	}
 	targetURL := strings.TrimSpace(body.URL)
 	if targetURL != "" && !isSafePushTargetURL(targetURL) {
+		markResponseErrorReason(w, "local", "disallowed_url")
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "disallowed url scheme (only relative '/' or app deep-links permitted)"}, nil)
 		return
 	}
@@ -440,6 +467,7 @@ func (s *Server) handleAPNsAlert(w http.ResponseWriter, r *http.Request, rawBody
 		return
 	}
 	if len(payloadBytes) > maxAPNsPayloadBytes {
+		markResponseErrorReason(w, "local", "payload_too_large")
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "apns payload exceeds 4KB limit"}, nil)
 		return
 	}
@@ -447,7 +475,7 @@ func (s *Server) handleAPNsAlert(w http.ResponseWriter, r *http.Request, rawBody
 	apnsEnv := normalizeAPNsEnv(body.Env)
 	extraHeaders := map[string]string{
 		"apns-push-type":  "alert",
-		"apns-topic":      s.apns.bundleID,
+		"apns-topic":      apnsTopic,
 		"apns-priority":   "10",
 		"apns-expiration": strconv.FormatInt(s.nowFunc().Unix()+apnsTTLAlertSec, 10),
 	}
@@ -458,6 +486,7 @@ func (s *Server) handleAPNsAlert(w http.ResponseWriter, r *http.Request, rawBody
 	start := s.nowFunc()
 	status, out, hdrs := s.apns.dispatch(r.Context(), apnsEnv, deviceToken, extraHeaders, payloadBytes)
 	s.stats.recordUpstream(pushUpstreamAPNs, s.nowFunc().Sub(start))
+	markUpstreamErrorIf4xx(w, "apns", status, out)
 	writeJSON(w, status, out, hdrs)
 }
 
@@ -470,23 +499,33 @@ func (s *Server) handleAPNsBackground(w http.ResponseWriter, r *http.Request, ra
 	var body struct {
 		DeviceToken string `json:"device_token"`
 		Env         string `json:"env"`
+		TopicSuffix string `json:"topic_suffix"`
 		Action      string `json:"action"`
 		CascadeID   string `json:"cascade_id"`
 		GatewayID   string `json:"gateway_id"`
 		CollapseID  string `json:"collapse_id"`
 	}
 	if err := json.Unmarshal(rawBody, &body); err != nil {
+		markResponseErrorReason(w, "local", "invalid_json")
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json"}, nil)
 		return
 	}
 
 	deviceToken := strings.ToLower(strings.TrimSpace(body.DeviceToken))
 	if !hexTokenRe.MatchString(deviceToken) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid device_token"}, nil)
+		markResponseErrorReason(w, "local", "invalid_device_token")
+		writeInvalidToken(w, "invalid device_token", "BadDeviceToken")
+		return
+	}
+	apnsTopic, ok := resolveAPNsTopic(s.apns.bundleID, body.TopicSuffix)
+	if !ok {
+		markResponseErrorReason(w, "local", "disallowed_topic_suffix")
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "disallowed topic_suffix"}, nil)
 		return
 	}
 	action := strings.TrimSpace(body.Action)
 	if !safeBGActionRe.MatchString(action) {
+		markResponseErrorReason(w, "local", "invalid_action")
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid or missing action"}, nil)
 		return
 	}
@@ -498,6 +537,7 @@ func (s *Server) handleAPNsBackground(w http.ResponseWriter, r *http.Request, ra
 	}
 	bgCollapseID := strings.TrimSpace(body.CollapseID)
 	if bgCollapseID != "" && !safeCollapseKeyRe.MatchString(bgCollapseID) {
+		markResponseErrorReason(w, "local", "invalid_collapse_id")
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid collapse_id"}, nil)
 		return
 	}
@@ -555,13 +595,14 @@ func (s *Server) handleAPNsBackground(w http.ResponseWriter, r *http.Request, ra
 		return
 	}
 	if len(payloadBytes) > maxAPNsPayloadBytes {
+		markResponseErrorReason(w, "local", "payload_too_large")
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "apns payload exceeds 4KB limit"}, nil)
 		return
 	}
 
 	extraHeaders := map[string]string{
 		"apns-push-type":  "background",
-		"apns-topic":      s.apns.bundleID,
+		"apns-topic":      apnsTopic,
 		"apns-priority":   "5",
 		"apns-expiration": strconv.FormatInt(s.nowFunc().Unix()+apnsTTLBackgroundSec, 10),
 	}
@@ -572,6 +613,7 @@ func (s *Server) handleAPNsBackground(w http.ResponseWriter, r *http.Request, ra
 	start := s.nowFunc()
 	status, out, hdrs := s.apns.dispatch(r.Context(), apnsEnv, deviceToken, extraHeaders, payloadBytes)
 	s.stats.recordUpstream(pushUpstreamAPNs, s.nowFunc().Sub(start))
+	markUpstreamErrorIf4xx(w, "apns", status, out)
 	writeJSON(w, status, out, hdrs)
 }
 
@@ -601,17 +643,20 @@ func (s *Server) handleAPNsLiveActivity(w http.ResponseWriter, r *http.Request, 
 		} `json:"alert"`
 	}
 	if err := json.Unmarshal(rawBody, &body); err != nil {
+		markResponseErrorReason(w, "local", "invalid_json")
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json"}, nil)
 		return
 	}
 
 	pushToken := strings.ToLower(strings.TrimSpace(body.PushToken))
 	if !hexTokenRe.MatchString(pushToken) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid push_token"}, nil)
+		markResponseErrorReason(w, "local", "invalid_push_token")
+		writeInvalidToken(w, "invalid push_token", "BadDeviceToken")
 		return
 	}
 	event := strings.ToLower(strings.TrimSpace(body.Event))
 	if event != "start" && event != "update" && event != "end" {
+		markResponseErrorReason(w, "local", "invalid_event")
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "event must be start, update, or end"}, nil)
 		return
 	}
@@ -619,11 +664,13 @@ func (s *Server) handleAPNsLiveActivity(w http.ResponseWriter, r *http.Request, 
 	if event != "start" {
 		laCollapseID = strings.TrimSpace(body.CollapseID)
 		if laCollapseID != "" && !safeCollapseKeyRe.MatchString(laCollapseID) {
+			markResponseErrorReason(w, "local", "invalid_collapse_id")
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid collapse_id"}, nil)
 			return
 		}
 	}
 	if body.ContentState == nil {
+		markResponseErrorReason(w, "local", "missing_content_state")
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "content_state object is required"}, nil)
 		return
 	}
@@ -642,6 +689,7 @@ func (s *Server) handleAPNsLiveActivity(w http.ResponseWriter, r *http.Request, 
 	if event == "start" {
 		attrType := strings.TrimSpace(body.AttributesType)
 		if attrType == "" || body.Attributes == nil {
+			markResponseErrorReason(w, "local", "missing_start_attrs")
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "start event requires attributes_type and attributes"}, nil)
 			return
 		}
@@ -677,6 +725,7 @@ func (s *Server) handleAPNsLiveActivity(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if len(payloadBytes) > maxAPNsPayloadBytes {
+		markResponseErrorReason(w, "local", "payload_too_large")
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "live activity payload exceeds 4KB limit"}, nil)
 		return
 	}
@@ -752,6 +801,7 @@ func (s *Server) handleAPNsLiveActivity(w http.ResponseWriter, r *http.Request, 
 	start := s.nowFunc()
 	status, out, hdrs := s.apns.dispatch(r.Context(), apnsEnv, pushToken, extraHeaders, payloadBytes)
 	s.stats.recordUpstream(pushUpstreamAPNs, s.nowFunc().Sub(start))
+	markUpstreamErrorIf4xx(w, "apns", status, out)
 	writeJSON(w, status, out, hdrs)
 }
 
@@ -770,20 +820,24 @@ func (s *Server) handleFCM(w http.ResponseWriter, r *http.Request, rawBody []byt
 		Data        map[string]string `json:"data"`
 	}
 	if err := json.Unmarshal(rawBody, &body); err != nil {
+		markResponseErrorReason(w, "local", "invalid_json")
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json"}, nil)
 		return
 	}
 
 	deviceToken := strings.TrimSpace(body.DeviceToken)
 	if !fcmTokenRe.MatchString(deviceToken) {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid device_token"}, nil)
+		markResponseErrorReason(w, "local", "invalid_fcm_token")
+		writeInvalidToken(w, "invalid device_token", "INVALID_ARGUMENT")
 		return
 	}
 	if len(body.Data) == 0 {
+		markResponseErrorReason(w, "local", "missing_data")
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "data map is required"}, nil)
 		return
 	}
 	if len(body.Data) > maxFCMDataKeys {
+		markResponseErrorReason(w, "local", "too_many_data_keys")
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "too many data keys"}, nil)
 		return
 	}
@@ -792,6 +846,7 @@ func (s *Server) handleFCM(w http.ResponseWriter, r *http.Request, rawBody []byt
 	for k, v := range body.Data {
 		k = strings.TrimSpace(k)
 		if !safeFCMDataKeyRe.MatchString(k) || isReservedFCMDataKey(k) {
+			markResponseErrorReason(w, "local", "invalid_data_key")
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid or reserved data key: " + k}, nil)
 			return
 		}
@@ -801,6 +856,7 @@ func (s *Server) handleFCM(w http.ResponseWriter, r *http.Request, rawBody []byt
 	for _, urlKey := range []string{"url", "deeplink"} {
 		if candidate := strings.TrimSpace(cleanData[urlKey]); candidate != "" {
 			if !isSafePushTargetURL(candidate) {
+				markResponseErrorReason(w, "local", "disallowed_url")
 				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "disallowed url scheme (only relative '/' or app deep-links permitted)"}, nil)
 				return
 			}
@@ -823,6 +879,7 @@ func (s *Server) handleFCM(w http.ResponseWriter, r *http.Request, rawBody []byt
 			action = strings.TrimSpace(cleanData["category"])
 		}
 		if !safeBGActionRe.MatchString(action) {
+			markResponseErrorReason(w, "local", "invalid_silent_action")
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid or missing silent action"}, nil)
 			return
 		}
@@ -855,6 +912,7 @@ func (s *Server) handleFCM(w http.ResponseWriter, r *http.Request, rawBody []byt
 		}
 	} else {
 		if strings.TrimSpace(cleanData["title"]) == "" && strings.TrimSpace(cleanData["body"]) == "" {
+			markResponseErrorReason(w, "local", "missing_title_body")
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "data.title or data.body is required"}, nil)
 			return
 		}
@@ -915,6 +973,7 @@ func (s *Server) handleFCM(w http.ResponseWriter, r *http.Request, rawBody []byt
 		return
 	}
 	if len(payloadBytes) > maxFCMPayloadBytes {
+		markResponseErrorReason(w, "local", "payload_too_large")
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "fcm payload exceeds 4KB limit"}, nil)
 		return
 	}
@@ -922,7 +981,35 @@ func (s *Server) handleFCM(w http.ResponseWriter, r *http.Request, rawBody []byt
 	start := s.nowFunc()
 	status, out, hdrs := s.fcm.dispatch(r.Context(), payloadBytes)
 	s.stats.recordUpstream(pushUpstreamFCM, s.nowFunc().Sub(start))
+	markUpstreamErrorIf4xx(w, "fcm", status, out)
 	writeJSON(w, status, out, hdrs)
+}
+
+func markUpstreamErrorIf4xx(w http.ResponseWriter, origin string, status int, out map[string]any) {
+	if status < 400 || status >= 500 || status == http.StatusTooManyRequests {
+		return
+	}
+	reason := ""
+	if out != nil {
+		if r, ok := out["reason"].(string); ok && strings.TrimSpace(r) != "" {
+			reason = strings.TrimSpace(r)
+		}
+	}
+	if reason == "" {
+		reason = strconv.Itoa(status)
+	}
+	markResponseErrorReason(w, origin, reason)
+}
+
+func writeInvalidToken(w http.ResponseWriter, errMsg, reason string) {
+	writeJSON(w, http.StatusBadRequest, map[string]any{
+		"ok":           false,
+		"status":       http.StatusBadRequest,
+		"error":        errMsg,
+		"reason":       reason,
+		"source":       "relay",
+		"unregistered": true,
+	}, nil)
 }
 
 func isReservedFCMDataKey(k string) bool {

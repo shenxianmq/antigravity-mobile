@@ -520,6 +520,7 @@ internal fun ColumnScope.SettingsMainSystemSections(
     // MARK: - 5. 外观与界面
     val currentLang = L10n.currentLang
     val showToolDetails by prefs.showToolDetailsFlow.collectAsState()
+    val userBubbleStyle by prefs.userBubbleStyleFlow.collectAsState()
     val showAlwaysContextMeter by prefs.showAlwaysContextMeterFlow.collectAsState()
     val newChatLaunchpadEnabled by prefs.newChatLaunchpadEnabledFlow.collectAsState()
     val weeklyPaceCursor by prefs.weeklyPaceCursorFlow.collectAsState()
@@ -532,7 +533,6 @@ internal fun ColumnScope.SettingsMainSystemSections(
     val taskAssistMode by prefs.taskAssistModeFlow.collectAsState()
     val useGlassAttachmentPopover by prefs.useGlassAttachmentPopoverFlow.collectAsState()
     val useFloatingComposer by prefs.useFloatingComposerFlow.collectAsState()
-    val showInputBarPermissionChip by prefs.showInputBarPermissionChipFlow.collectAsState()
     val enableVoiceModePref by prefs.enableVoiceModeFlow.collectAsState()
     val managedQueueMergeEnabled by prefs.managedQueueMergeEnabledFlow.collectAsState()
     val messageDeliveryStrategy by prefs.messageDeliveryStrategyFlow.collectAsState()
@@ -574,6 +574,7 @@ internal fun ColumnScope.SettingsMainSystemSections(
 
     val chatInterfaceSummary = remember(
         taskAssistMode,
+        userBubbleStyle,
         showToolDetails,
         showAlwaysContextMeter,
         newChatLaunchpadEnabled,
@@ -581,7 +582,8 @@ internal fun ColumnScope.SettingsMainSystemSections(
         pickerQuotaWeekly,
         currentLang
     ) {
-        val otherCustomized = !showToolDetails ||
+        val otherCustomized = userBubbleStyle != "indigo" ||
+            !showToolDetails ||
             !showAlwaysContextMeter ||
             newChatLaunchpadEnabled ||
             !pickerQuotaEnabled ||
@@ -600,7 +602,6 @@ internal fun ColumnScope.SettingsMainSystemSections(
     val inputInteractionSummary = remember(
         useFloatingComposer,
         useGlassAttachmentPopover,
-        showInputBarPermissionChip,
         enableVoiceModePref,
         managedQueueMergeEnabled,
         messageDeliveryStrategy,
@@ -610,7 +611,6 @@ internal fun ColumnScope.SettingsMainSystemSections(
         val isImmediate = messageDeliveryStrategy == "immediate"
         val anyCustomized = useFloatingComposer ||
             useGlassAttachmentPopover ||
-            showInputBarPermissionChip ||
             enableVoiceModePref ||
             (!isImmediate && managedQueueMergeEnabled) ||
             confirmBeforeStop

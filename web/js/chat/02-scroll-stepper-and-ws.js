@@ -423,7 +423,12 @@ function updateChatControls(isRunning, wsUri, hasAction = false) {
       }
     }
 
-    const ctrlSig = `${inVoiceCall ? 1 : 0}|${hasContent ? 1 : 0}|${isRunning ? 1 : 0}|${voiceEnabled ? 1 : 0}|${stopGuarded ? 1 : 0}|${activeLang}`;
+    const hasQueue = typeof LocalQueueManager !== "undefined" && Array.isArray(LocalQueueManager.queue) && LocalQueueManager.queue.length > 0;
+    const isBusyOrQueued = isRunning || hasQueue;
+    const isImmediateStrategy = typeof LocalQueueManager !== "undefined"
+      && typeof LocalQueueManager.isImmediateDeliveryStrategy === "function"
+      && LocalQueueManager.isImmediateDeliveryStrategy();
+    const ctrlSig = `${inVoiceCall ? 1 : 0}|${hasContent ? 1 : 0}|${isRunning ? 1 : 0}|${hasQueue ? 1 : 0}|${isImmediateStrategy ? 1 : 0}|${voiceEnabled ? 1 : 0}|${stopGuarded ? 1 : 0}|${activeLang}`;
     if (!sendBtn.dataset || sendBtn.dataset.ctrlSig !== ctrlSig) {
       if (sendBtn.dataset) sendBtn.dataset.ctrlSig = ctrlSig;
       const iconSend = sendBtn.querySelector(".icon-send");
@@ -446,10 +451,20 @@ function updateChatControls(isRunning, wsUri, hasAction = false) {
         sendBtn.setAttribute("aria-label", sendBtn.title);
         showOnlyIcon(iconHangup);
       } else if (hasContent || (!isRunning && !voiceEnabled)) {
-        sendBtn.className = "btn-action-circle send-mode" + (hasContent ? " active" : "");
-        sendBtn.title = isRunning
-          ? (typeof t === "function" ? t("加入待发送队列") : "加入待发送队列")
-          : (typeof t === "function" ? t("发送") : "发送");
+        const chargingImmediate = sendBtn.classList.contains("charging-immediate");
+        const chargingQueue = sendBtn.classList.contains("charging-queue");
+        sendBtn.className = "btn-action-circle send-mode"
+          + (hasContent ? " active" : "")
+          + (chargingImmediate ? " charging-immediate" : "")
+          + (chargingQueue ? " charging-queue" : "");
+        const trFn = typeof t === "function" ? t : (s) => s;
+        if (isBusyOrQueued) {
+          sendBtn.title = isImmediateStrategy
+            ? trFn("立即发送（长按或 Ctrl/⌘+Enter 加入队列）")
+            : trFn("加入待发送队列（长按或 Ctrl/⌘+Enter 立即发送）");
+        } else {
+          sendBtn.title = trFn("发送");
+        }
         sendBtn.setAttribute("aria-label", sendBtn.title);
         showOnlyIcon(iconSend);
       } else if (isRunning && stopGuarded) {
@@ -1112,6 +1127,7 @@ async function connectStreamWs(cascadeId, opts = {}) {
           ws.close();
           return;
         }
+        wsStreamSyncGen++;
         if (typeof data.rev === "number" && data.rev > 0) {
           saveStreamResumeState(cascadeId, data.rev, ws.__steps, ws.__messages);
         }
@@ -1193,6 +1209,7 @@ async function connectStreamWs(cascadeId, opts = {}) {
         }
 
         RunningTasksManager.syncFromServer(data.runningTasks);
+        if (window.CIRunsManager?.syncFromServer) window.CIRunsManager.syncFromServer(cascadeId, data.ciRuns || []);
         SubagentManager.sync(data);
         if (LocalQueueManager.queue.length > 0) LocalQueueManager.render();
         if (typeof SwarmManager !== "undefined") SwarmManager.sync(data);
@@ -1221,8 +1238,21 @@ async function connectStreamWs(cascadeId, opts = {}) {
     ws.onclose = (ev) => {
       if (activeWs !== ws) return;
       activeWs = null;
-      if (ev && ev.code === 4401) {
-        // Explicit E2EE unauthenticated fail-closed: stop any polling/reconnect timers.
+      const closeReason = String(ev?.reason || "").trim().toLowerCase();
+      const isAuthStop =
+        ev &&
+        (ev.code === 4401 ||
+          ev.code === 4001 ||
+          ev.code === 4003 ||
+          (ev.code === 1008 &&
+            (closeReason === "e2ee_open_decrypt_failed" ||
+              closeReason === "e2ee_decrypt_failed" ||
+              closeReason === "device_revoked" ||
+              closeReason === "devices_cleared" ||
+              closeReason === "invalid_auth" ||
+              closeReason === "missing_auth")));
+      if (isAuthStop) {
+        // Explicit E2EE unauthenticated / key-mismatch fail-closed: stop any polling/reconnect timers.
         if (pollTimer) {
           clearInterval(pollTimer);
           pollTimer = null;
@@ -1234,8 +1264,20 @@ async function connectStreamWs(cascadeId, opts = {}) {
         return;
       }
       if (activeCascadeId === cascadeId) {
-        fallbackToHttpPolling(cascadeId);
-        const delay = Math.min(1000 * Math.pow(1.5, wsReconnectAttempts), 15000);
+        let minDelayMs = 0;
+        const isDecryptRateLimited =
+          ev && ev.code === 4429 && closeReason.startsWith("e2ee_decrypt_rate_limited:");
+        if (isDecryptRateLimited) {
+          const parsedSec = parseInt(closeReason.slice("e2ee_decrypt_rate_limited:".length), 10);
+          minDelayMs = Math.min(Math.max(Number.isFinite(parsedSec) && parsedSec > 0 ? parsedSec : 60, 1), 120) * 1000;
+          if (pollTimer) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+          }
+        } else {
+          fallbackToHttpPolling(cascadeId);
+        }
+        const delay = Math.max(Math.min(1000 * Math.pow(1.5, wsReconnectAttempts), 15000), minDelayMs);
         wsReconnectAttempts++;
         if (wsReconnectTimer) {
           clearTimeout(wsReconnectTimer);
@@ -1272,6 +1314,7 @@ function fallbackToHttpPolling(cascadeId) {
 // HTTP stand-in for the stream: each poll downloads the whole raw trajectory (megabytes for long
 // sessions), so poll every tick only while the agent is running and at most every 10s when idle.
 let loadChatSeq = 0;
+let wsStreamSyncGen = 0;
 let bgPollInFlight = false;
 function startFallbackPoll(cascadeId) {
   if (pollTimer) {
@@ -1356,12 +1399,13 @@ async function loadChat(cascadeId, isBackgroundPoll = false) {
 
     // P1 / B-4: Avoid redundant HTTP messages request when WebSocket stream is active
     if (!activeWs || activeWs.readyState !== WebSocket.OPEN) {
+      const metaWsGen = wsStreamSyncGen;
       const webLangTag = window.AIAssist?.getTargetLangTag?.() || navigator.language || "";
       const langQ = webLangTag ? `&lang=${encodeURIComponent(webLangTag)}` : "";
       fetch(`/gateway/cascade/messages?cascadeId=${encodeURIComponent(cascadeId)}&limit=1${langQ}`)
-        .then(res => res.json())
+        .then(res => (res.ok ? res.json() : null))
         .then(info => {
-          if (activeCascadeId === cascadeId) {
+          if (info && activeCascadeId === cascadeId && reqSeq === loadChatSeq && wsStreamSyncGen === metaWsGen) {
             if (info.isScheduledTask) {
               const wasScheduled = isCascadeScheduledTask(cascadeId);
               scheduledTaskCascadeMap.set(cascadeId, true);
@@ -1399,6 +1443,7 @@ async function loadChat(cascadeId, isBackgroundPoll = false) {
               LocalQueueManager.syncFromServer(null, info.messages);
             }
             RunningTasksManager.syncFromServer(info.runningTasks);
+            if (window.CIRunsManager?.syncFromServer) window.CIRunsManager.syncFromServer(cascadeId, info.ciRuns || []);
             SubagentManager.sync(info);
             if (window.Phase3?.syncStreamData) window.Phase3.syncStreamData(info);
             window.V233?.syncBranchState?.(cascadeId, info);
@@ -1435,7 +1480,7 @@ async function loadChat(cascadeId, isBackgroundPoll = false) {
       pollTimer = null;
     }
   } catch (err) {
-    if (err?.name === "AbortError" || activeCascadeId !== cascadeId) {
+    if (err?.name === "AbortError" || activeCascadeId !== cascadeId || reqSeq !== loadChatSeq) {
       return;
     }
     if (streamEl.querySelector(".message-row")) {

@@ -14,6 +14,11 @@ public nonisolated struct GuestShareRenewResponse: Decodable, Sendable {
         case resetToStrict
     }
 
+    public init(share: GuestShareState, resetToStrict: Bool) {
+        self.share = share
+        self.resetToStrict = resetToStrict
+    }
+
     public init(from decoder: Decoder) throws {
         self.share = try GuestShareState(from: decoder)
         let c = try decoder.container(keyedBy: ExtraKeys.self)
@@ -225,7 +230,9 @@ final class DemoGuestShareStore {
             cascadeId: cascadeId,
             fromStepIndex: fromStepIndex,
             fromTurnNumber: fromTurnNumber,
-            title: fromTurnNumber > 0 ? "共享对话 · 第 \(fromTurnNumber) 轮起" : "共享对话",
+            title: fromTurnNumber > 0
+                ? String(localized: "共享对话 · 第 \(fromTurnNumber) 轮起", locale: AppUILanguage.westernDigitLocale)
+                : String(localized: "共享对话"),
             mode: "collaborate",
             status: "active",
             permissionMode: "strict",
@@ -294,11 +301,7 @@ final class DemoGuestShareStore {
             maxGuestTurns: 30
         )
         sharesByCascade[next.cascadeId] = next
-        let data = try! JSONEncoder().encode(next)
-        var obj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-        obj["reset_to_strict"] = wasElevated
-        let merged = try! JSONSerialization.data(withJSONObject: obj)
-        return try! JSONDecoder().decode(GuestShareRenewResponse.self, from: merged)
+        return GuestShareRenewResponse(share: next, resetToStrict: wasElevated)
     }
 
     func revoke(shareId: String) {

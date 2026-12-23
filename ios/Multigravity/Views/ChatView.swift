@@ -22,6 +22,10 @@ public struct ChatView: View {
     /// Message at the center of the rendered history. nil follows the latest slice.
     @State var focusMessageId: String? = nil
     @State var gestureWindow: ChatMessageWindow?
+    /// Two-phase entry window: push frame 0 renders a compact bootstrap slice around the entry anchor
+    /// so NavigationStack starts sliding immediately, then expands to the full ChatMessageWindow once settled.
+    @State var hasExpandedInitialMessageWindow: Bool
+    @State var initialWindowExpandTask: Task<Void, Never>? = nil
     /// 区分首进 `.task` 与子页面返回触发的 `.onAppear`，避免首进时与 `resumeActiveSession()` 重复拉取和重连流。
     @State var hasStartedInitialTask = false
     @State var showCameraPicker = false
@@ -33,6 +37,7 @@ public struct ChatView: View {
     @State var showSendQueuedNowConfirmAlert = false
     @State var queuedItemToSendNow: QueuedMessageItem? = nil
     @State var pendingSendAllMergedConfirm = false
+    @State var pendingForceImmediateDraftConfirm = false
     let audioRecorder = AudioRecorderManager.shared
     let voiceCall = VoiceCallManager.shared
     @State var dictationManager = AudioDictationManager()
@@ -50,6 +55,9 @@ public struct ChatView: View {
     @State var showMcpSkillsSheet = false
     @State var mcpSkillsInitialTabOverride: McpSkillsSheet.Tab? = nil
     @State var showSwarmSheet = false
+    @State var activeSidecarLaunch: SidecarPanelLaunch? = nil
+    @State var activeDevPreviewLaunch: DevPreviewLaunch? = nil
+    @State var hostBrowserTakeoverURL: IdentifiableURL? = nil
     @State var showContextAuditSheet = false
     @State var showErrorTroubleshootSheet = false
     @State var showWorkflowTemplateSheet = false
@@ -187,6 +195,7 @@ public struct ChatView: View {
             }()
             _entryBookmark = State(initialValue: restoredBookmark)
             _focusMessageId = State(initialValue: restoredBookmark?.anchorMessageId)
+            _hasExpandedInitialMessageWindow = State(initialValue: retained.viewModel.messages.isEmpty)
             _initialKeyboardLatch = State(initialValue: false)
             let freshHUD = ChatScrollHUDState()
             freshHUD.prepareForFreshVisit(
@@ -209,7 +218,6 @@ public struct ChatView: View {
             && conversation.status != .running
             && conversation.isUnread
         _entryBookmark = State(initialValue: resolvedBookmark)
-        _focusMessageId = State(initialValue: resolvedBookmark?.anchorMessageId)
         _entryIsUnread = State(initialValue: resolvedIsUnread)
         self.restoredFromSessionStore = false
         let initialHUD = ChatScrollHUDState()
@@ -218,9 +226,11 @@ public struct ChatView: View {
         _scrollHUD = State(initialValue: initialHUD)
         if conversation.isDraft {
             self.shouldAutoFocus = true
-            _initialKeyboardLatch = State(initialValue: initialLaunchAction == nil && !AppSettings.shared.wechatVoiceBarActive)
+            _focusMessageId = State(initialValue: resolvedBookmark?.anchorMessageId)
+            _initialKeyboardLatch = State(initialValue: initialLaunchAction == nil && !(AppSettings.shared.enableWeChatHoldToTalk && AppSettings.shared.wechatVoiceBarActive))
             if let draftSession = CacheManager.shared.getLocalDraftSession(id: conversation.id) {
                 // 内存图片已由 getLocalDraftSession 同步附带；磁盘草稿图片延后由 restoreDraftsIfNeeded 异步加载，避免推入动画首帧主线程磁盘 I/O
+                _hasExpandedInitialMessageWindow = State(initialValue: true)
                 _viewModel = State(initialValue: ChatViewModel(draftSession: draftSession))
             } else if let project = conversation.draftProject {
                 let session = LocalDraftSession(
@@ -228,6 +238,7 @@ public struct ChatView: View {
                     project: project,
                     draftText: CacheManager.shared.getDraft(for: conversation.id)
                 )
+                _hasExpandedInitialMessageWindow = State(initialValue: true)
                 _viewModel = State(initialValue: ChatViewModel(draftSession: session))
             } else {
                 let isNewOrEmpty = isNewConversation || (conversation.stepCount == 0 && !conversation.isCloud)
@@ -240,6 +251,7 @@ public struct ChatView: View {
                     isUnread: conversation.isUnread,
                     conversationStatus: conversation.status
                 )
+                _hasExpandedInitialMessageWindow = State(initialValue: isNewOrEmpty)
                 _viewModel = State(initialValue: vm)
                 if resolvedBookmark == nil && !resolvedIsUnread && !vm.messages.isEmpty {
                     initialHUD.entryPhase = .settlingBottom
@@ -248,7 +260,7 @@ public struct ChatView: View {
         } else {
             let isNewOrEmpty = isNewConversation || (conversation.stepCount == 0 && !conversation.isCloud)
             self.shouldAutoFocus = isNewOrEmpty
-            _initialKeyboardLatch = State(initialValue: isNewOrEmpty && initialLaunchAction == nil && !AppSettings.shared.wechatVoiceBarActive)
+            _initialKeyboardLatch = State(initialValue: isNewOrEmpty && initialLaunchAction == nil && !(AppSettings.shared.enableWeChatHoldToTalk && AppSettings.shared.wechatVoiceBarActive))
             let seededBranchOrigin: SideQuestionOrigin? = {
                 guard let parentId = conversation.branchParentId, !parentId.isEmpty else { return nil }
                 return SideQuestionOrigin(
@@ -269,6 +281,11 @@ public struct ChatView: View {
                 conversationStatus: conversation.status,
                 initialBranchOrigin: seededBranchOrigin
             )
+            let initialFocusId: String? = resolvedIsUnread
+                ? (vm.latestAgentMessageId ?? resolvedBookmark?.anchorMessageId)
+                : resolvedBookmark?.anchorMessageId
+            _focusMessageId = State(initialValue: initialFocusId)
+            _hasExpandedInitialMessageWindow = State(initialValue: isNewOrEmpty)
             _viewModel = State(initialValue: vm)
             if resolvedBookmark == nil && !resolvedIsUnread && !vm.messages.isEmpty {
                 initialHUD.entryPhase = .settlingBottom
@@ -300,6 +317,7 @@ public struct ChatView: View {
             }()
             _entryBookmark = State(initialValue: restoredBookmark)
             _focusMessageId = State(initialValue: restoredBookmark?.anchorMessageId)
+            _hasExpandedInitialMessageWindow = State(initialValue: retained.viewModel.messages.isEmpty)
             _initialKeyboardLatch = State(initialValue: false)
             let freshHUD = ChatScrollHUDState()
             freshHUD.prepareForFreshVisit(
@@ -315,7 +333,8 @@ public struct ChatView: View {
             self.restoredFromSessionStore = false
             self.shouldAutoFocus = true
             _entryBookmark = State(initialValue: nil)
-            _initialKeyboardLatch = State(initialValue: !AppSettings.shared.wechatVoiceBarActive)
+            _hasExpandedInitialMessageWindow = State(initialValue: true)
+            _initialKeyboardLatch = State(initialValue: !(AppSettings.shared.enableWeChatHoldToTalk && AppSettings.shared.wechatVoiceBarActive))
             let initialHUD = ChatScrollHUDState()
             initialHUD.prepareForFreshVisit(bookmark: nil, preferUnreadReplyStart: false)
             _hasMountedScrollSession = State(initialValue: true)
@@ -332,6 +351,7 @@ public struct ChatView: View {
         self.initialStatus = nil
         _entryBookmark = State(initialValue: nil)
         _entryIsUnread = State(initialValue: false)
+        _hasExpandedInitialMessageWindow = State(initialValue: true)
         self.sessionStore = resolvedStore
         self.sessionKey = ""
         self.restoredFromSessionStore = false
@@ -793,6 +813,7 @@ public struct ChatView: View {
         }
         .navigationTitle(viewModel.currentTitle)
         .navigationBarTitleDisplayMode(.inline)
+        .modifier(CenterToolbarTitleIfAvailable())
         .navigationBarBackButtonHidden(true)
         .toolbar {
             chatToolbarContent
@@ -872,14 +893,33 @@ public struct ChatView: View {
                     }
                 }
                 Divider()
-                if let onStartNew = onStartNewConversationInCurrentWorkspace {
+                if let onStartNew = onStartNewConversationInCurrentWorkspace,
+                   !viewModel.isSubagentSession,
+                   !(viewModel.isDraftConversation && viewModel.messages.isEmpty) {
                     Button {
                         markChatToolsPermissionTipSeen()
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        if !isSplitDetail && onRequestBack == nil {
+                            dismiss()
+                        }
                         onStartNew(viewModel.activeWorkspaceProject)
                     } label: {
                         Label("在此工作区新开会话", systemImage: "plus.bubble")
                     }
+                }
+                if viewModel.isSideQuestionSession {
+                    let promoteDisabled = viewModel.isRunning || viewModel.isAwaitingResponse || viewModel.isPromotingSideQuestion
+                    Button {
+                        markChatToolsPermissionTipSeen()
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        showPromoteSideQuestionDialog = true
+                    } label: {
+                        Label(
+                            viewModel.isPromotingSideQuestion ? String(localized: "转换中…") : String(localized: "转为独立对话"),
+                            systemImage: "arrow.up.forward.square"
+                        )
+                    }
+                    .disabled(promoteDisabled)
                 }
                 Button {
                     markChatToolsPermissionTipSeen()

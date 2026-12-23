@@ -358,6 +358,7 @@ internal class ChatScreenUiHost(
     val showSendQueuedNowConfirmDialogState: MutableState<Boolean>,
     val queuedItemToSendNowState: MutableState<com.antigravity.mobile.data.model.QueuedMessageItem?>,
     val pendingSendAllMergedConfirmState: MutableState<Boolean>,
+    val pendingForceImmediateDraftConfirmState: MutableState<Boolean>,
     val showWorkflowTemplateSheetState: MutableState<Boolean>,
     val workflowSheetStartEditingState: MutableState<Boolean>,
     val workflowTemplatesState: MutableState<List<com.antigravity.mobile.data.model.WorkflowTemplateRecord>>,
@@ -395,6 +396,7 @@ internal class ChatScreenUiHost(
     val showSharedBranchContextState: MutableState<Boolean>,
     val showPromoteSideQuestionDialogState: MutableState<Boolean>,
     val selectedGitHubPRUrlState: MutableState<String?>,
+    val hostBrowserTakeoverUrlState: MutableState<String?>,
     val pendingExternalLinkState: MutableState<com.antigravity.mobile.ui.components.PendingExternalLinkAction?>,
     val pendingExternalLinkFromModalState: MutableState<Boolean>,
     val textCopiedHintVisibleState: MutableState<Boolean>,
@@ -416,6 +418,7 @@ internal class ChatScreenUiHost(
     var showSendQueuedNowConfirmDialog by showSendQueuedNowConfirmDialogState
     var queuedItemToSendNow by queuedItemToSendNowState
     var pendingSendAllMergedConfirm by pendingSendAllMergedConfirmState
+    var pendingForceImmediateDraftConfirm by pendingForceImmediateDraftConfirmState
     var showWorkflowTemplateSheet by showWorkflowTemplateSheetState
     var workflowSheetStartEditing by workflowSheetStartEditingState
     var workflowTemplates by workflowTemplatesState
@@ -453,6 +456,7 @@ internal class ChatScreenUiHost(
     var showSharedBranchContext by showSharedBranchContextState
     var showPromoteSideQuestionDialog by showPromoteSideQuestionDialogState
     var selectedGitHubPRUrl by selectedGitHubPRUrlState
+    var hostBrowserTakeoverUrl by hostBrowserTakeoverUrlState
     var pendingExternalLink by pendingExternalLinkState
     var pendingExternalLinkFromModal by pendingExternalLinkFromModalState
     var textCopiedHintVisible by textCopiedHintVisibleState

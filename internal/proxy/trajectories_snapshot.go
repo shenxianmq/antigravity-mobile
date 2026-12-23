@@ -608,6 +608,9 @@ func (p *Proxy) fetchAllTrajectoriesMaxAgeInternal(ctx context.Context, port int
 			}
 			return marshaled, entriesCopy, idx, nil
 		}
+		if needEntries && s.entries == nil && s.body != nil {
+			s.entries, s.parsed = parseAllTrajectoriesWithEntries(s.body)
+		}
 		b, idx := s.body, s.parsed
 		var entriesCopy map[string]json.RawMessage
 		if needEntries {
@@ -667,16 +670,30 @@ func (p *Proxy) fetchAllTrajectoriesMaxAgeInternal(ctx context.Context, port int
 					resultCached = true
 				} else if s.entries == nil && s.body == nil && s.invalGen == invalGen && entries != nil {
 					// No explicit invalidateAllTrajectories happened during flight; only reactive
-					// summary deltas bumped s.gen while the cache was empty. Merge the latest hub
-					// entries on top so we never regress behind those deltas, then populate s.entries
+					// summary deltas bumped s.gen while the cache was empty. Prune any cascades
+					// deleted/evicted while in flight and overlay fresh hub entries so we neither
+					// regress behind deltas nor resurrect removed sessions, then populate s.entries
 					// to break the empty-cache livelock.
 					s.mu.Unlock()
+					prunedOrMerged := false
+					for id := range entries {
+						if IsCascadeDeletedOrEvicted(id) {
+							delete(entries, id)
+							prunedOrMerged = true
+						}
+					}
 					if hubEntries, hasHub := p.summariesHub.SnapshotEntries(port); hasHub && len(hubEntries) > 0 {
 						for id, raw := range hubEntries {
+							if IsCascadeDeletedOrEvicted(id) {
+								continue
+							}
 							if !isCascadeRecentlyMutated(id) {
 								entries[id] = raw
+								prunedOrMerged = true
 							}
 						}
+					}
+					if prunedOrMerged {
 						parsed = buildTrajectoriesIndexFromMap(entries)
 						body = nil
 					}
@@ -901,11 +918,15 @@ func isRawSummaryFresher(candidate, existing json.RawMessage) bool {
 		return false
 	}
 
-	// Same timestamp & stepCount: prefer an active running state, newly backfilled or renamed
-	// title, changed annotation metadata (project/pinned/archived/starred/permissionPreset), or
-	// strictly fresher read/unread annotations (e.g. Desktop renamed/viewed/marked unread while
+	// Same timestamp & stepCount: prefer an active running state, a non-running status from a
+	// fresh GetAllCascadeTrajectories reconcile over a stuck RUNNING stream summary, newly
+	// backfilled or renamed title, changed annotation metadata (project/pinned/archived/starred/permissionPreset),
+	// or strictly fresher read/unread annotations (e.g. Desktop renamed/viewed/marked unread while
 	// JetboxSubscribeToSummaries missed or delayed the annotation frame).
 	if cand.Status == "CASCADE_RUN_STATUS_RUNNING" && cur.Status != "CASCADE_RUN_STATUS_RUNNING" {
+		return true
+	}
+	if cur.Status == "CASCADE_RUN_STATUS_RUNNING" && cand.Status != "" && cand.Status != "CASCADE_RUN_STATUS_RUNNING" {
 		return true
 	}
 	if cand.hasTitle() && !cur.hasTitle() {
@@ -916,6 +937,14 @@ func isRawSummaryFresher(candidate, existing json.RawMessage) bool {
 	curViewStrictlyNewer := curHasView && (!candHasView || curView.After(candView))
 
 	if candAnn := cand.annTitle(); candAnn != "" && candAnn != cur.annTitle() {
+		return true
+	}
+	// If Desktop .pbtxt already patched cur.annotations.title ahead of Jetbox while
+	// cur.summary still holds the stale initial prompt, promote the GAT entry once
+	// upstream summary catches up to match cur.annotations.title so auto-translation
+	// self-heals even when Jetbox missed the delta.
+	if candSum := cand.summaryTitle(); candSum != "" && candSum != cur.summaryTitle() &&
+		diskTitleMatchesUpstreamSummary(cur.annTitle(), candSum) {
 		return true
 	}
 	if !curViewStrictlyNewer {
@@ -948,16 +977,17 @@ func isRawSummaryFresher(candidate, existing json.RawMessage) bool {
 	return false
 }
 
-// preserveRicherStreamFields copies streaming-only fields (backgroundTaskCount, notFullyIdle)
-// and any strictly newer annotations.lastUserViewTime from existing onto candidate when
-// candidate replaces existing on an equal-step annotation refresh.
+// preserveRicherStreamFields copies streaming-only fields (backgroundTaskCount, notFullyIdle),
+// any strictly newer annotations.lastUserViewTime, and any existing custom annotations.title
+// missing on candidate when candidate replaces existing on an equal-step annotation refresh.
 func preserveRicherStreamFields(candidate, existing json.RawMessage) json.RawMessage {
 	if len(candidate) == 0 || len(existing) == 0 {
 		return candidate
 	}
 	hasStreamFields := bytes.Contains(existing, []byte(`"backgroundTaskCount"`)) || bytes.Contains(existing, []byte(`"notFullyIdle"`))
 	hasExistingView := bytes.Contains(existing, []byte(`"lastUserViewTime"`))
-	if !hasStreamFields && !hasExistingView {
+	hasExistingTitle := bytes.Contains(existing, []byte(`"annotations"`)) && bytes.Contains(existing, []byte(`"title"`))
+	if !hasStreamFields && !hasExistingView && !hasExistingTitle {
 		return candidate
 	}
 	var candMap, curMap map[string]interface{}
@@ -973,16 +1003,36 @@ func preserveRicherStreamFields(candidate, existing json.RawMessage) json.RawMes
 	if candMod != curMod {
 		return candidate
 	}
+	candStatus, _ := candMap["status"].(string)
+	curStatus, _ := curMap["status"].(string)
+	leftRunningStatus := curStatus == "CASCADE_RUN_STATUS_RUNNING" && candStatus != "" && candStatus != "CASCADE_RUN_STATUS_RUNNING"
 	changed := false
-	for _, k := range [...]string{"backgroundTaskCount", "notFullyIdle"} {
-		if _, hasCand := candMap[k]; !hasCand {
-			if v, hasCur := curMap[k]; hasCur {
-				candMap[k] = v
-				changed = true
+	if !leftRunningStatus {
+		for _, k := range [...]string{"backgroundTaskCount", "notFullyIdle"} {
+			if _, hasCand := candMap[k]; !hasCand {
+				if v, hasCur := curMap[k]; hasCur {
+					candMap[k] = v
+					changed = true
+				}
 			}
 		}
 	}
 	if curAnn, ok := curMap["annotations"].(map[string]interface{}); ok && curAnn != nil {
+		if curTitle, _ := curAnn["title"].(string); strings.TrimSpace(curTitle) != "" && strings.TrimSpace(curTitle) != "未命名会话" {
+			candAnn, _ := candMap["annotations"].(map[string]interface{})
+			candTitle := ""
+			if candAnn != nil {
+				candTitle, _ = candAnn["title"].(string)
+			}
+			if strings.TrimSpace(candTitle) == "" || strings.TrimSpace(candTitle) == "未命名会话" {
+				if candAnn == nil {
+					candAnn = make(map[string]interface{})
+				}
+				candAnn["title"] = curTitle
+				candMap["annotations"] = candAnn
+				changed = true
+			}
+		}
 		if curViewStr, _ := curAnn["lastUserViewTime"].(string); strings.TrimSpace(curViewStr) != "" {
 			if curView, err := parseTime(curViewStr); err == nil && !curView.IsZero() {
 				candAnn, _ := candMap["annotations"].(map[string]interface{})
@@ -1492,7 +1542,7 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 			s["needsInput"] = false
 		}
 		isRunning := status == "CASCADE_RUN_STATUS_RUNNING" || runningSubagentParents[id]
-		if !isRunning && HasActiveTeamworkExecution(id, rawStatuses, nil) {
+		if !isRunning && hasActiveTeamworkExecutionInDirs(candidates, id, rawStatuses, nil) {
 			isRunning = true
 		}
 		if waitingSubagentParents[id] {
@@ -1582,11 +1632,7 @@ func (p *Proxy) sweepDeletedZombiesFromSnapshot(port int, token string) (*allTra
 	if p == nil || port == 0 {
 		return nil, false
 	}
-	convDir := findExistingAntigravitySubPathInDirs(p.antigravityHomeCandidates(), "conversations")
-	if convDir == "" {
-		return nil, false
-	}
-	if _, ok := loadCachedDiskConvIDs(convDir); !ok {
+	if len(loadExistingDiskConvDirs(p.antigravityHomeCandidates())) == 0 {
 		return nil, false
 	}
 

@@ -23,10 +23,14 @@ public enum ModelProviderKind: String, Sendable {
 }
 
 public enum ModelEffortRank: Int, Comparable, Sendable {
-    case low = 0
-    case medium = 1
-    case high = 2
-    case extra = 3
+    case noEffort = 0
+    case minimal = 1
+    case low = 2
+    case medium = 3
+    case high = 4
+    case extra = 5
+    case max = 6
+    case ultra = 7
 
     public static func < (lhs: ModelEffortRank, rhs: ModelEffortRank) -> Bool {
         lhs.rawValue < rhs.rawValue
@@ -34,10 +38,14 @@ public enum ModelEffortRank: Int, Comparable, Sendable {
 
     public var englishLabel: String {
         switch self {
+        case .noEffort: return "None"
+        case .minimal: return "Minimal"
         case .low: return "Low"
         case .medium: return "Medium"
         case .high: return "High"
         case .extra: return "XHigh"
+        case .max: return "Max"
+        case .ultra: return "Ultra"
         }
     }
 
@@ -45,14 +53,33 @@ public enum ModelEffortRank: Int, Comparable, Sendable {
         let lang = AppUILanguage.current
         guard lang.usesIdeographicComma else { return englishLabel }
         switch self {
+        case .noEffort:
+            switch lang {
+            case .zhHant: return "無"
+            case .ja: return "なし"
+            default: return "无"
+            }
+        case .minimal:
+            switch lang {
+            case .zhHant: return "極低"
+            case .ja: return "最小"
+            default: return "极低"
+            }
         case .low: return "低"
         case .medium: return "中"
         case .high: return "高"
         case .extra:
             switch lang {
-            case .zhHant: return "極高"
-            case .ja: return "最高"
+            case .zhHant, .ja: return "極高"
             default: return "极高"
+            }
+        case .max:
+            return lang == .ja ? "最大" : "最高"
+        case .ultra:
+            switch lang {
+            case .zhHant: return "極致"
+            case .ja: return "極限"
+            default: return "极致"
             }
         }
     }
@@ -61,10 +88,14 @@ public enum ModelEffortRank: Int, Comparable, Sendable {
         let lang = AppUILanguage.current
         guard lang.usesIdeographicComma else {
             switch self {
+            case .noEffort: return "None"
+            case .minimal: return "Min"
             case .low: return "Low"
             case .medium: return "Med"
             case .high: return "High"
             case .extra: return "XHigh"
+            case .max: return "Max"
+            case .ultra: return "Ultra"
             }
         }
         return displayLabel
@@ -72,10 +103,14 @@ public enum ModelEffortRank: Int, Comparable, Sendable {
 
     public static func parsePure(_ raw: String) -> ModelEffortRank? {
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "ultra": return .ultra
+        case "max": return .max
         case "xhigh", "extra", "extra high", "extra-high": return .extra
         case "high": return .high
         case "medium", "med": return .medium
         case "low": return .low
+        case "minimal", "min": return .minimal
+        case "none": return .noEffort
         default: return nil
         }
     }
@@ -83,12 +118,16 @@ public enum ModelEffortRank: Int, Comparable, Sendable {
     public static func parse(_ raw: String) -> ModelEffortRank? {
         if let pure = parsePure(raw) { return pure }
         let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower.hasSuffix("-ultra") { return .ultra }
+        if lower.hasSuffix("-max") { return .max }
         if lower.hasSuffix("-xhigh") || lower.hasSuffix("-extra-high") || lower.hasSuffix("-extra") {
             return .extra
         }
         if lower.hasSuffix("-high") { return .high }
         if lower.hasSuffix("-medium") { return .medium }
         if lower.hasSuffix("-low") { return .low }
+        if lower.hasSuffix("-minimal") { return .minimal }
+        if lower.hasSuffix("-none") { return .noEffort }
         return nil
     }
 
@@ -103,12 +142,17 @@ public enum ModelEffortRank: Int, Comparable, Sendable {
         let candidates: [(suffix: String, rank: ModelEffortRank)] = [
             ("extra high", .extra),
             ("extra-high", .extra),
+            ("minimal", .minimal),
+            ("medium", .medium),
             ("xhigh", .extra),
             ("extra", .extra),
-            ("medium", .medium),
-            ("med", .medium),
+            ("ultra", .ultra),
             ("high", .high),
+            ("none", .noEffort),
             ("low", .low),
+            ("max", .max),
+            ("med", .medium),
+            ("min", .minimal),
         ]
         let separators: Set<Character> = [" ", "\t", ",", "-", "·", "/", "|", ":", "–", "—"]
         for (suffix, rank) in candidates {
@@ -179,13 +223,13 @@ public struct ModelFamily: Identifiable, Hashable, Sendable {
         self.variants = variants
     }
 
-    /// True when this family has multiple thinking-effort tiers (Low / Medium / High / Extra).
+    /// True when this family has at least 2 recognized thinking-effort tiers (None .. Ultra).
     public var hasEffortVariants: Bool {
-        variants.count > 1 && variants.allSatisfy { $0.effortRank != nil }
+        variants.count > 1 && variants.filter { $0.effortRank != nil }.count >= 2
     }
 
     /// Variants ordered from top to bottom in the floating effort list:
-    /// Matches desktop order: Low (top) -> Medium -> High -> Extra (bottom).
+    /// Matches desktop order: None -> Minimal -> Low -> Medium -> High -> XHigh -> Max -> Ultra (unknown suffixes stably last).
     public var variantsTopToBottom: [ModelVariant] {
         let shouldSortByEffort = hasEffortVariants || (variants.count > 1 && variants.contains(where: { $0.effortRank != nil }))
         guard shouldSortByEffort else { return variants }
@@ -198,7 +242,7 @@ public struct ModelFamily: Identifiable, Hashable, Sendable {
     }
 
     /// Default variant when selecting the family:
-    /// Orchestrator prefers High first (then Medium, Extra, else first);
+    /// Orchestrator prefers High first (then Medium, Extra, Max, Ultra, else first);
     /// other families prefer Medium first, then High, else first.
     public var defaultVariant: ModelVariant? {
         let ordered = variantsTopToBottom
@@ -206,6 +250,8 @@ public struct ModelFamily: Identifiable, Hashable, Sendable {
             if let high = ordered.first(where: { $0.effortRank == .high }) { return high }
             if let med = ordered.first(where: { $0.effortRank == .medium }) { return med }
             if let extra = ordered.first(where: { $0.effortRank == .extra }) { return extra }
+            if let max = ordered.first(where: { $0.effortRank == .max }) { return max }
+            if let ultra = ordered.first(where: { $0.effortRank == .ultra }) { return ultra }
             return ordered.first
         }
         if let med = ordered.first(where: { $0.effortRank == .medium }) { return med }
@@ -393,6 +439,8 @@ public enum ModelDefaultsLogic {
             return "gemini-4-carbon-high"
         case "gemini-pro-orchestrator-argon", "orchestrator-argon":
             return "gemini-4-argon-high"
+        case "gemini-pro-orchestrator-helium", "orchestrator-helium":
+            return "gemini-helium-high"
         default:
             break
         }
@@ -400,11 +448,15 @@ public enum ModelDefaultsLogic {
         guard lower.hasPrefix(prefix) else { return nil }
         let rest = String(lower.dropFirst(prefix.count))
         let effortSuffixes: [(suffix: String, normalized: String)] = [
+            ("-ultra", "ultra"),
+            ("-max", "max"),
             ("-extra-high", "xhigh"),
             ("-xhigh", "xhigh"),
             ("-high", "high"),
             ("-medium", "medium"),
             ("-low", "low"),
+            ("-minimal", "minimal"),
+            ("-none", "none"),
         ]
         var basePart = ""
         var normEffort = ""
@@ -417,6 +469,8 @@ public enum ModelDefaultsLogic {
         switch basePart {
         case "neon", "carbon", "argon", "hydrogen":
             return "gemini-4-\(basePart)-\(normEffort)"
+        case "helium":
+            return "gemini-helium-\(normEffort)"
         case "opus-5-5", "sonnet-5-5":
             return "claude-\(basePart)-\(normEffort)"
         default:
@@ -443,6 +497,11 @@ public enum ModelDefaultsLogic {
         "gemini-4-neon-medium": "Gemini 4 Neon (Medium)",
         "gemini-4-neon-low": "Gemini 4 Neon (Low)",
         "gemini-4-neon": "Gemini 4 Neon",
+        "gemini-helium-xhigh": "Gemini Helium (XHigh)",
+        "gemini-helium-high": "Gemini Helium (High)",
+        "gemini-helium-medium": "Gemini Helium (Medium)",
+        "gemini-helium-low": "Gemini Helium (Low)",
+        "gemini-helium": "Gemini Helium",
         "gemini-4-carbon-high": "Gemini 4 Carbon (High)",
         "gemini-4-carbon-medium": "Gemini 4 Carbon (Medium)",
         "gemini-4-carbon-low": "Gemini 4 Carbon (Low)",
@@ -471,8 +530,10 @@ public enum ModelDefaultsLogic {
         "orchestrator-neon": "Orchestrator (Neon)",
         "gemini-pro-orchestrator": "Orchestrator (Carbon)",
         "gemini-pro-orchestrator-argon": "Orchestrator (Argon)",
+        "gemini-pro-orchestrator-helium": "Orchestrator (Helium)",
         "orchestrator-carbon": "Orchestrator (Carbon)",
         "orchestrator-argon": "Orchestrator (Argon)",
+        "orchestrator-helium": "Orchestrator (Helium)",
         "gemini-flash-worker-agy": "Gemini 4 Hydrogen (Orchestrator)",
         "gpt-oss-120b-medium": "GPT-OSS 120B (Medium)",
     ]
@@ -484,6 +545,11 @@ public enum ModelDefaultsLogic {
         "gemini-4-neon-medium": "Neon · Med",
         "gemini-4-neon-low": "Neon · Low",
         "gemini-4-neon": "Neon",
+        "gemini-helium-xhigh": "Helium · XHigh",
+        "gemini-helium-high": "Helium · High",
+        "gemini-helium-medium": "Helium · Med",
+        "gemini-helium-low": "Helium · Low",
+        "gemini-helium": "Helium",
         "gemini-4-carbon-high": "Carbon · High",
         "gemini-4-carbon-medium": "Carbon · Med",
         "gemini-4-carbon-low": "Carbon · Low",
@@ -512,8 +578,10 @@ public enum ModelDefaultsLogic {
         "orchestrator-neon": "Orch Neon",
         "gemini-pro-orchestrator": "Orch Carbon",
         "gemini-pro-orchestrator-argon": "Orch Argon",
+        "gemini-pro-orchestrator-helium": "Orch Helium",
         "orchestrator-carbon": "Orch Carbon",
         "orchestrator-argon": "Orch Argon",
+        "orchestrator-helium": "Orch Helium",
         "gpt-oss-120b-medium": "GPT-OSS · Med",
     ]
 
@@ -535,7 +603,7 @@ public enum ModelDefaultsLogic {
             qualifier = "XHigh"
             core.removeLast(2)
         } else {
-            let trailingQualifiers: Set<String> = ["high", "medium", "low", "xhigh", "extra", "thinking"]
+            let trailingQualifiers: Set<String> = ["ultra", "max", "xhigh", "extra", "high", "medium", "low", "minimal", "none", "thinking"]
             if let last = core.last, trailingQualifiers.contains(last.lowercased()), core.count > 1 {
                 if last.lowercased() == "xhigh" || last.lowercased() == "extra" {
                     qualifier = "XHigh"
@@ -774,28 +842,15 @@ public enum ModelDefaultsLogic {
         guard let sepRange = compact.range(of: " · ", options: .backwards) else { return compact }
         let base = String(compact[..<sepRange.lowerBound])
         let suffix = String(compact[sepRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-        let mapped: String?
-        switch suffix.lowercased() {
-        case "high":
-            mapped = "高"
-        case "med", "medium":
-            mapped = "中"
-        case "low":
-            mapped = "低"
-        case "xhigh", "extra", "extra high", "extra-high":
-            switch lang {
-            case .zhHans: mapped = "极高"
-            case .zhHant: mapped = "極高"
-            case .ja: mapped = "最高"
-            case .en, .tr, .vi, .ko, .ptBR, .ru, .es, .de, .fr, .id, .th, .it, .pl, .ar, .uk, .he, .ms: mapped = nil
-            }
-        case "think", "thinking":
-            mapped = "思考"
-        default:
-            mapped = nil
+        if let rank = ModelEffortRank.parsePure(suffix) {
+            return "\(base) · \(rank.shortLabel)"
         }
-        guard let localizedSuffix = mapped else { return compact }
-        return "\(base) · \(localizedSuffix)"
+        switch suffix.lowercased() {
+        case "think", "thinking":
+            return "\(base) · 思考"
+        default:
+            return compact
+        }
     }
 
     public static func formatFullNameToCompact(_ full: String) -> String {
@@ -827,13 +882,19 @@ public enum ModelDefaultsLogic {
                 base = "Orch"
             }
             
-            let vLower = variant.lowercased()
-            if vLower == "medium" {
-                variant = "Med"
-            } else if vLower == "thinking" {
+            if let rank = ModelEffortRank.parsePure(variant) {
+                switch rank {
+                case .noEffort: variant = "None"
+                case .minimal: variant = "Min"
+                case .low: variant = "Low"
+                case .medium: variant = "Med"
+                case .high: variant = "High"
+                case .extra: variant = "XHigh"
+                case .max: variant = "Max"
+                case .ultra: variant = "Ultra"
+                }
+            } else if variant.lowercased() == "thinking" {
                 variant = "Think"
-            } else if vLower == "xhigh" || vLower == "extra" || vLower == "extra high" || vLower == "extra-high" {
-                variant = "XHigh"
             }
             return "\(base) · \(variant)"
         }
@@ -853,6 +914,7 @@ public enum ModelDefaultsLogic {
 
     private static let fallbackFamilyOrder: [String] = [
         "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh",
+        "gemini-helium-low", "gemini-helium-medium", "gemini-helium-high", "gemini-helium-xhigh",
         "gemini-4-carbon-low", "gemini-4-carbon-medium", "gemini-4-carbon-high",
         "gemini-4-argon-low", "gemini-4-argon-medium", "gemini-4-argon-high",
         "gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh",
@@ -1057,23 +1119,28 @@ public enum ModelDefaultsLogic {
 
     private static func btwLightweightRank(idLower: String, nameLower: String) -> Int {
         let s = idLower + " " + nameLower
-        let isLow = idLower.hasSuffix("-low") || nameLower.contains("(low)")
+        let isLow = idLower.hasSuffix("-low") || idLower.hasSuffix("-minimal") || idLower.hasSuffix("-none")
+            || nameLower.contains("(low)") || nameLower.contains("(minimal)") || nameLower.contains("(none)")
         let isMedium = idLower.hasSuffix("-medium") || nameLower.contains("(medium)")
-        let isHigh = idLower.hasSuffix("-high") || idLower.hasSuffix("-xhigh") || nameLower.contains("(high)") || nameLower.contains("(extra")
+        let isHigh = idLower.hasSuffix("-high") || idLower.hasSuffix("-xhigh")
+            || idLower.hasSuffix("-max") || idLower.hasSuffix("-ultra")
+            || nameLower.contains("(high)") || nameLower.contains("(extra")
+            || nameLower.contains("(max)") || nameLower.contains("(ultra)")
         let isFlash = s.contains("flash")
         let isCarbon = s.contains("carbon")
+        let isHelium = s.contains("helium")
         let isNeon = s.contains("neon")
         let isSonnet = s.contains("sonnet")
         let isOpus = s.contains("opus")
         let isHydrogen = s.contains("hydrogen")
 
-        if s.contains("flash-lite") || s.contains("haiku") || (isFlash && isLow) || (isCarbon && isLow) {
+        if s.contains("flash-lite") || s.contains("haiku") || (isFlash && isLow) || (isCarbon && isLow) || (isHelium && isLow) {
             return 0
         }
         if (isFlash && !isHigh) || (isNeon && isLow) || (isSonnet && isLow) {
             return 1
         }
-        if (isCarbon && isMedium) || isFlash || (isLow && !isOpus && !isHydrogen) {
+        if (isCarbon && isMedium) || (isHelium && isMedium) || isFlash || (isLow && !isOpus && !isHydrogen) {
             return 2
         }
         if (isNeon && isMedium) || (isSonnet && isMedium) || (isOpus && isLow) || (isHydrogen && isLow) {
@@ -1088,7 +1155,7 @@ public enum ModelDefaultsLogic {
             return String(full[..<openParen]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         }
         var id = option.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        for suffix in ["-xhigh", "-extra-high", "-high", "-medium", "-low"] where id.hasSuffix(suffix) {
+        for suffix in ["-ultra", "-max", "-xhigh", "-extra-high", "-high", "-medium", "-low", "-minimal", "-none"] where id.hasSuffix(suffix) {
             id = String(id.dropLast(suffix.count))
             break
         }
@@ -1177,11 +1244,15 @@ public enum ModelDefaultsLogic {
     private static func splitModelBaseAndEffort(_ id: String) -> (base: String, effort: String) {
         let lower = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let suffixes: [(suffix: String, norm: String)] = [
+            ("-ultra", "ultra"),
+            ("-max", "max"),
             ("-extra-high", "xhigh"),
             ("-xhigh", "xhigh"),
             ("-high", "high"),
             ("-medium", "medium"),
             ("-low", "low"),
+            ("-minimal", "minimal"),
+            ("-none", "none"),
         ]
         for item in suffixes where lower.hasSuffix(item.suffix) && lower.count > item.suffix.count {
             return (String(lower.dropLast(item.suffix.count)), item.norm)
@@ -1191,11 +1262,15 @@ public enum ModelDefaultsLogic {
 
     private static func effortFallbackOrder(for effort: String) -> [String] {
         switch effort.lowercased() {
-        case "xhigh": return ["high", "medium", "low"]
-        case "high": return ["medium", "xhigh", "low"]
-        case "medium": return ["high", "low", "xhigh"]
-        case "low": return ["medium", "high", "xhigh"]
-        default: return ["high", "medium", "xhigh", "low"]
+        case "ultra": return ["max", "xhigh", "high", "medium", "low", "minimal", "none"]
+        case "max": return ["xhigh", "high", "ultra", "medium", "low", "minimal", "none"]
+        case "xhigh": return ["high", "max", "medium", "ultra", "low", "minimal", "none"]
+        case "high": return ["medium", "xhigh", "max", "low", "ultra", "minimal", "none"]
+        case "medium": return ["high", "low", "xhigh", "minimal", "max", "ultra", "none"]
+        case "low": return ["medium", "minimal", "high", "none", "xhigh", "max", "ultra"]
+        case "minimal": return ["low", "none", "medium", "high", "xhigh", "max", "ultra"]
+        case "none": return ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+        default: return ["high", "medium", "xhigh", "max", "ultra", "low", "minimal", "none"]
         }
     }
 

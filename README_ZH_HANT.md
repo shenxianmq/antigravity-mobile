@@ -1,7 +1,9 @@
 # Multigravity 📱✨
 
 <p align="center">
-  <a href="README.md">简体中文</a> &nbsp;|&nbsp; <b>繁體中文</b> &nbsp;|&nbsp; <a href="README_EN.md">English</a> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a> &nbsp;|&nbsp; <a href="README_TR.md">Türkçe</a> &nbsp;|&nbsp; <a href="README_VI.md">Tiếng Việt</a> &nbsp;|&nbsp; <a href="README_KO.md">한국어</a> &nbsp;|&nbsp; <a href="README_PT_BR.md">Português (BR)</a> &nbsp;|&nbsp; <a href="README_RU.md">Русский</a> &nbsp;|&nbsp; <a href="README_ES.md">Español</a> &nbsp;|&nbsp; <a href="README_DE.md">Deutsch</a> &nbsp;|&nbsp; <a href="README_FR.md">Français</a> &nbsp;|&nbsp; <a href="README_ID.md">Bahasa Indonesia</a> &nbsp;|&nbsp; <a href="README_TH.md">ไทย</a> &nbsp;|&nbsp; <a href="README_IT.md">Italiano</a> &nbsp;|&nbsp; <a href="README_PL.md">Polski</a> &nbsp;|&nbsp; <a href="README_AR.md">العربية</a> &nbsp;|&nbsp; <a href="README_UK.md">Українська</a> &nbsp;|&nbsp; <a href="README_HE.md">עברית</a> &nbsp;|&nbsp; <a href="README_MS.md">Bahasa Melayu</a>
+  <a href="README.md">English</a> &nbsp;|&nbsp; <a href="README_ZH.md">简体中文</a> &nbsp;|&nbsp; <b>繁體中文</b> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a>
+  <br />
+  <sub><a href="README_TR.md">Türkçe</a> &nbsp;|&nbsp; <a href="README_VI.md">Tiếng Việt</a> &nbsp;|&nbsp; <a href="README_KO.md">한국어</a> &nbsp;|&nbsp; <a href="README_PT_BR.md">Português (BR)</a> &nbsp;|&nbsp; <a href="README_RU.md">Русский</a> &nbsp;|&nbsp; <a href="README_ES.md">Español</a> &nbsp;|&nbsp; <a href="README_DE.md">Deutsch</a> &nbsp;|&nbsp; <a href="README_FR.md">Français</a> &nbsp;|&nbsp; <a href="README_ID.md">Bahasa Indonesia</a> &nbsp;|&nbsp; <a href="README_TH.md">ไทย</a> &nbsp;|&nbsp; <a href="README_IT.md">Italiano</a> &nbsp;|&nbsp; <a href="README_PL.md">Polski</a> &nbsp;|&nbsp; <a href="README_AR.md">العربية</a> &nbsp;|&nbsp; <a href="README_UK.md">Українська</a> &nbsp;|&nbsp; <a href="README_HE.md">עברית</a> &nbsp;|&nbsp; <a href="README_MS.md">Bahasa Melayu</a></sub>
 </p>
 
 
@@ -31,13 +33,13 @@
 </p>
 
 <p align="center">
-  🌐 <b>官網</b>：<a href="https://multigravity.app/zh-hant.html">multigravity.app/zh-hant.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>：<a href="https://apps.apple.com/app/id6835508934">iOS 正式版下載</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>：<a href="https://testflight.apple.com/join/YM7f4aSK">公開測試通道</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">最新版 v1.3.7</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">測試版通道 (Beta)</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">微信用戶群</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">贊助支持</a>
+  🌐 <b>官網</b>：<a href="https://multigravity.app/zh-hant.html">multigravity.app/zh-hant.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>：<a href="https://apps.apple.com/app/id6835508934">iOS 正式版下載</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>：<a href="https://testflight.apple.com/join/YM7f4aSK">公開測試通道</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">最新版 v1.3.8</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">測試版通道 (Beta)</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">微信用戶群</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">贊助支持</a>
 </p>
 
 > 🎉 **Multigravity（反重力智慧代理行動伴侶）iOS 版現已正式上架 Apple App Store！**  
 > 無須本機編譯或自簽，直接前往 **[App Store 下載 Multigravity](https://apps.apple.com/app/id6835508934)**（涵蓋台灣、香港、美國等 174 個國家／地區，完整支援台港道地**繁體中文**與零設定**離線展示模式**）；也可加入 **[TestFlight 公開測試](https://testflight.apple.com/join/YM7f4aSK)** 搶先體驗最新建置。
 
-https://github.com/user-attachments/assets/28d40f3f-ed4f-49f7-80eb-8a9ae94bee9a
+https://github.com/user-attachments/assets/c8f0d10e-c3e8-42bb-9a65-2eafb1dd0677
 
 ---
 
@@ -86,7 +88,7 @@ irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mob
 
 ### 2. 安裝或開啟行動端／網頁端
 - **iOS**：🎉 現已正式上架 Apple App Store，直接前往 **[App Store 下載 Multigravity](https://apps.apple.com/app/id6835508934)** 一鍵安裝（原生支援 **繁體中文 / 简体中文 / English / 日本語 / Türkçe / Tiếng Việt / 한국어 / Português (BR) / Русский / Español / Deutsch / Français / Bahasa Indonesia / ไทย / Italiano / Polski / العربية / Українська / עברית / Bahasa Melayu** 20 語介面），也可加入 **[TestFlight 公開測試](https://testflight.apple.com/join/YM7f4aSK)**，或至 [Beta 測試版通道](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta) 下載最新 `Multigravity-*-unsigned.ipa` 自簽側載（正式版不再附帶未簽章 IPA；自行編譯可參考 [iOS 本機建置與實機除錯指南](docs/ios_build_guide_zh_hant.md)）。
-- **Android**：前往 [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) 直接下載安裝 `Multigravity-v1.3.7.apk`（採用獨立私有簽章並內建 SHA-256 校驗應用內檢查更新，支援「設定 → 關於 → 版本」一鍵覆蓋升級與 [Obtainium](https://github.com/ImranR98/Obtainium) 訂閱；僅 `v1.2.6` 及更早版本須先解除安裝舊版一次）。
+- **Android**：前往 [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) 直接下載安裝 `Multigravity-v1.3.8.apk`（採用獨立私有簽章並內建 SHA-256 校驗應用內檢查更新，支援「設定 → 關於 → 版本」一鍵覆蓋升級與 [Obtainium](https://github.com/ImranR98/Obtainium) 訂閱；僅 `v1.2.6` 及更早版本須先解除安裝舊版一次）。
 - **PC 網頁工作台／手機 PWA**：無須安裝 App，瀏覽器直接開啟終端機顯示的永久專屬子網域（`https://<8位ID>.multigravity.app`）即可於 PC 使用完整**桌面工作台（非 PWA）**或於手機加入主畫面（`/?view=pwa`），全程端對端加密且切節點免重新配對。
 - **🧪 常駐測試版通道（搶先體驗／自簽）**：前往永久入口 **[GitHub Beta Channel](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)** 下載最新預覽版閘道、同私鑰簽章的 Android 測試版 APK 與 **iOS 未簽章 IPA**；桌面閘道亦可執行 `mgy update --beta` 追蹤測試版（正式版用戶完全不受影響，執行 `mgy update` 即可隨時切回正式版）。
 
@@ -201,7 +203,7 @@ mgy
 mgy                  # 前景啟動閘道並列印配對 QR Code
 mgy service install  # 註冊開機自動背景常駐服務 (macOS launchd / Linux systemd / Windows 工作排程)
 mgy service status   # 查看背景服務狀態與日誌 (支援 start / stop / restart / logs -f / uninstall)
-mgy update           # 檢查並一鍵自更新 mgy 閘道 (可指定版本，如 mgy update v1.3.7)
+mgy update           # 檢查並一鍵自更新 mgy 閘道 (可指定版本，如 mgy update v1.3.8)
 mgy pair             # 產生新的 5 分鐘配對 QR Code (支援 -copy / -uri / -hub 6 碼 Hub 接入碼)
 mgy hub              # 啟動多機聚合 Hub（自動掃描區網 mgy，支援 -headless）
 mgy hub pair <名稱>  # 透過 6 碼確認碼接入區網普通 mgy（亦可用 mgy hub scan 掃描）
@@ -246,20 +248,20 @@ make test           # 執行 Go 單元與整合測試
 
 ## ⚖️ 行動端操控 Google Antigravity 主流方案比較
 
-| 能力維度 | 官方 Remote Control（Web PWA） | 遠端桌面（RDP / RustDesk / VNC） | 第三方跨模型套殼用戶端 | **Multigravity（原生本機伴侶 · MIT）** |
+| 能力維度 | 官方 Antigravity Mobile 與 Web | 遠端桌面（RDP / RustDesk / VNC） | 第三方跨模型套殼用戶端 | **Multigravity（原生本機伴侶 · MIT）** |
 | :--- | :--- | :--- | :--- | :--- |
-| **原生 iOS / iPadOS / Android App** | 僅手機瀏覽器 / 網頁 PWA | 通用桌面畫面串流 | 獨立第三方前端（各異） | **原生 SwiftUI（App Store 正式上架）+ Jetpack Compose（Android）** |
-| **完整保留官方原生 Antigravity 本體** | 是 | 是（直接操作桌面 GUI） | 替換或外掛殼層（Skills / 用量易受限） | **是——本機 `mgy` Go 閘道直連官方原版 Antigravity IDE/CLI** |
-| **鎖定螢幕審批與動態島即時追蹤** | 網頁通知（iOS 背景受限） | 無（需手動切入畫面縮放） | 視平台而定，通常無動態島 | **原生 APNs 鎖定螢幕一鍵允許／拒絕、遠端動態島與即時活動** |
-| **5h / 每週額度、快取命中與 Token 稽核** | 基本狀態檢視 | 僅能看電腦螢幕 | 常缺失 Antigravity 真實額度同步 | **全 5 池 5h/7d 均速儀表板、iOS 全尺寸小工具、20 週熱力圖與掉快取告警** |
-| **企業 / GCP / macOS 宿主持久相容** | 受官方雲端灰度與企業策略限制 | 需維持高頻寬圖形桌面 | 依賴第三方服務或 ACP 協定支援 | **全支援——本機閘道自託管，支援區網、Tailscale、IPv6 與 E2EE 中繼** |
-| **端對端加密與隱私邊界** | 雲端工作階段中轉 | 依賴遠控服務商中轉 | 依賴第三方後端 | **零知識端對端加密（`mgy-e2ee-v1`）、零埋點、全量 MIT 開源可稽核** |
-| **費用與免配對體驗** | 免費（隨 Google AI 訂閱） | 免費 / 付費 | 免費 / 訂閱制 | **100% 免費開源、無功能付費牆（僅含純自願打賞），iOS 內建零設定離線 Demo 模式** |
+| **系統版本、裝置與地區支援** | 強制 iOS 26+ / Android 14+（不支援 Android 平板）；不含歐盟 EEA、英國、瑞士與 Gemini Enterprise | 通用桌面畫面串流 | 獨立第三方前端（各異） | **iOS 17+ / iPad / iPhone Duo（App Store）、Android 8.0+（手機/平板/直裝簽章 APK）與 Web；全球含歐英瑞及企業/NAS 皆可用** |
+| **介面語言與智慧輔助** | 純英文介面 | 僅鏡像電腦桌面 | 視廠商而定 | **全端與推播原生 20 種語言（含繁簡中文）+ 內建 AI 延遲翻譯與下一步提示詞建議** |
+| **鎖定畫面審批與系統級整合** | 脫敏一般推播；無動態島、無即時動態、無主畫面小工具 | 無（需切入畫面縮放） | 視平台實作，通常無動態島 | **原生 APNs 鎖定畫面一鍵允許/拒絕、遠端動態島即時步驟、即時動態、CarPlay 與獨立 watchOS 伴侶（`v1.3.9 Beta`）** |
+| **5h / 7 天額度、快取與多帳號** | 無 5h/每週額度儀表板與小工具、無熱力圖、不支援多帳號切換 | 僅能看電腦螢幕 | 常缺少 Antigravity 真實配額同步 | **全 5 池 5h/7d 均速儀表板、iOS/Android 桌面小工具、20 週熱力圖、上下文拆解與本人多帳號快切** |
+| **重度行動工作台能力** | 明確不支援 PTY 終端機、Git Commit/Push、Fork/回滾、雙向即時語音、`/btw` 支線與影音/壓縮檔上傳 | 完整桌面 GUI（手機縮放操作繁瑣） | 替換或外掛殼層（Skills / 用量易受限） | **原生 PTY 終端機、Git Commit & Push、程式碼回滾/Fork、全雙工語音、`/btw` 抽屜、排程自動化、200MB 影音/ZIP 與 `/swarm` 蜂巢** |
+| **架構、雲端/本機與隱私** | 閉源 Google 雲端中繼與 WebRTC；獨家優勢為免開電腦的雲端 Remote Agents（Workspace 遠端預設關閉） | 需維持高頻寬圖形桌面與遠控中繼 | 依賴第三方服務或外部後端 | **本機優先 ConnectRPC（macOS/Linux/NAS/Windows）+ 不暴露 OAuth Token 的零知識 E2EE（`mgy-e2ee-v1`）；手機免代理直連、電腦切號手機免跟切，支援區網/Tailscale/IPv6/自建 `mgy-relay` Docker（`v1.3.9 Beta`）與 Hub** |
+| **開源授權、費用與離線試用** | 免費（需 Google 帳號）；閉源 | 免費 / 付費 | 免費 / 訂閱制 | **100% 免費 MIT 開源、零遙測、無付費牆，內建 5 秒零設定離線 Demo 模式** |
 
 ## ❓ 常見問題（FAQ）
 
-- **Google Antigravity 有原生 iOS / Android 手機 App 嗎？**  
-  Google 官方目前提供網頁版 Remote Control（PWA），尚未推出獨立原生 App。**Multigravity**（開源倉庫 `GHSaiMo/antigravity-mobile`、官網 [multigravity.app](https://multigravity.app/)）是社群獨立維護的 **MIT 開源原生 iOS / Android 行動伴侶**，專為希望獲得原生流暢度、鎖定螢幕 APNs 快捷審批、動態島即時步驟、桌面／鎖定螢幕額度小工具與完整 `/swarm` 看板的開發者打造。
+- **Google 已推出官方 Antigravity 手機 App，為什麼選擇 Multigravity（或如何搭配使用）？**  
+  Google 已於 2026 年 12 月推出官方原生 **Antigravity Mobile**（`iOS 26+` / `Android 14+`），若你的主要需求是電腦關機後在 Google 雲端沙盒執行 **Remote Agents**，官方 App 是極佳入口。**Multigravity**（開源專案 `GHSaiMo/antigravity-mobile`、官網 [multigravity.app/zh-hant.html](https://multigravity.app/zh-hant.html)）與其完全互補、零衝突，定位為 **100% 免費 MIT 開源、本機優先的全功能行動工作台**，特別適合以下場景：**歐盟 EEA / 英國 / 瑞士、Gemini Enterprise 或未開啟遠端權限的 Workspace 帳號**；**iOS 17–25、Android 8–13、Android 平板或免 Google Play 直裝簽章 APK**；需要**繁體中文等 20 語原生介面與 AI 自動翻譯**；需要**動態島一鍵審批、鎖定畫面即時動態、iOS/Android 5h/7 天額度小工具、20 週熱力圖與多帳號快切**；需要手機端 **PTY 終端機、Git Commit & Push、程式碼回滾、全雙工語音、`/btw` 支線與 200MB 影音/ZIP 上傳**；以及偏好 **MIT 開源可稽核與區網/Tailscale/IPv6/自建中繼零知識 E2EE** 的開發者。*（註：商店中同名的「Antigravity」為無人機軟體，與兩者均無關。）*
 - **Multigravity 與桌面多開腳本（如 `multigravity-pro`）或第三方套殼工具有何區別？**  
   Multigravity 是專注**手機與跨端遠端操控**的原生行動伴侶（命令列工具為 `mgy`），與桌面多開腳本無關，也**不是**第三方 AI 套殼或 API 代理。所有模型呼叫、Skills、MCP 工具與 `/swarm` 編排仍 100% 在你電腦上的官方原版 Antigravity 內本機執行。
 - **程式碼或 Google 帳號憑證會上傳到開發者伺服器嗎？**  
@@ -289,11 +291,19 @@ make test           # 執行 Go 單元與整合測試
 <a id="wechat-group"></a>
 ### 💬 微信用戶群
 
-微信掃碼添加好友，**添加好友時備註 `mgy` 拉群**，加入 **mgy 微信用戶群**：
+優先以微信掃碼添加好友，**添加好友時備註 `mgy` 拉群**，加入 **mgy 微信用戶群**；如該微信無法添加，請展開下方備用微信 QR Code：
 
 <p align="center">
-  <img src="images/wechat_group.jpg" alt="mgy 微信好友 QR Code（添加好友時備註 mgy 拉群）" width="260" />
+  <img src="images/wechat_group.jpg" alt="Multigravity 微信用戶群 QR Code（添加好友時備註 mgy 拉群）" width="260" />
 </p>
+
+<details>
+  <summary>添加不上？點此展開備用微信 QR Code</summary>
+  <p align="center">
+    <img src="images/wechat_group_backup.jpg" alt="Multigravity 微信用戶群備用 QR Code（添加好友時備註 mgy 拉群）" width="260" /><br/>
+    <sub>若上方微信無法添加，可掃碼添加備用微信，備註 <b>mgy</b> 拉群</sub>
+  </p>
+</details>
 
 <a id="sponsor"></a>
 ### ☕ 贊助與支持

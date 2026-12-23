@@ -9,33 +9,179 @@ import (
 )
 
 const (
-	engineBing   = "bing_translate"
-	engineGoogle = "google_translate"
-	engineDeepL  = "deepl"
-	engineDeepLX = "deeplx"
-	engineLibre  = "libretranslate"
+	engineBing     = "bing_translate"
+	engineGoogle   = "google_translate"
+	engineDeepL    = "deepl"
+	engineDeepLX   = "deeplx"
+	engineLibre    = "libretranslate"
+	engineYoudao   = "youdao"
+	engineOpenAIMT = "openai_mt"
+
+	credentialFormatAppKeySecret = "app_key_secret"
+
+	translationProtocolAuto          = ""
+	translationProtocolMinimalPrompt = "minimal_prompt"
+	translationProtocolDirectMT      = "direct_mt"
+	translationProtocolChatJSON      = "chat_json"
+
+	providerCategoryMachineFree = "machine_free"
+	providerCategoryMachineAPI  = "machine_api"
+	providerCategoryDedicatedMT = "dedicated_mt"
+	providerCategoryLLM         = "llm"
 )
 
 var machineNames = map[string]string{
-	engineBing:   "Bing Translate",
-	engineGoogle: "Google Translate",
-	engineDeepL:  "DeepL",
-	engineDeepLX: "DeepLX",
-	engineLibre:  "LibreTranslate",
+	engineBing:     "Bing Translate",
+	engineGoogle:   "Google Translate",
+	engineDeepL:    "DeepL",
+	engineDeepLX:   "DeepLX",
+	engineLibre:    "LibreTranslate",
+	engineYoudao:   "Youdao Translate",
+	engineOpenAIMT: "OpenAI-Compatible MT",
 }
 
 var errMachineLLM = errors.New("machine translation cannot run language model requests")
 
-func isMachineMode(mode string) bool { return machineNames[mode] != "" }
-func isFreeMachine(mode string) bool { return mode == engineBing || mode == engineGoogle }
+func isMachineMode(mode string) bool    { return machineNames[mode] != "" }
+func isFreeMachine(mode string) bool    { return mode == engineBing || mode == engineGoogle }
+func isYoudaoMode(mode string) bool     { return mode == engineYoudao }
+func isOpenAIMTMode(mode string) bool   { return mode == engineOpenAIMT }
+func machineUsesModel(mode string) bool { return mode == engineOpenAIMT }
+
+// parseYoudaoCredentials parses the packed "<appKey>:<appSecret>" credential stored in the
+// per-origin secret slot. Both parts must be non-empty and free of whitespace or control chars.
+func parseYoudaoCredentials(raw string) (appKey, appSecret string, ok bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "", false
+	}
+	left, right, found := strings.Cut(trimmed, ":")
+	if !found {
+		left, right, found = strings.Cut(trimmed, "：")
+	}
+	if !found {
+		return "", "", false
+	}
+	appKey = strings.TrimSpace(left)
+	appSecret = strings.TrimSpace(right)
+	if appKey == "" || appSecret == "" {
+		return "", "", false
+	}
+	if strings.ContainsAny(appKey, " \t\r\n:：") || strings.ContainsAny(appSecret, " \t\r\n") {
+		return "", "", false
+	}
+	return appKey, appSecret, true
+}
+
+// maskYoudaoCredential returns a masked preview of AppKey only, never exposing any character of AppSecret.
+func maskYoudaoCredential(raw string) string {
+	appKey, _, ok := parseYoudaoCredentials(raw)
+	if !ok {
+		return maskSecretAPIKey(raw)
+	}
+	runes := []rune(appKey)
+	n := len(runes)
+	if n <= 4 {
+		return "••••••••"
+	}
+	if n <= 8 {
+		return string(runes[:2]) + "••••" + string(runes[n-2:])
+	}
+	return string(runes[:4]) + "••••" + string(runes[n-4:])
+}
+
+func youdaoLocalizedName(lang string) string {
+	return i18n.CatFor(lang, "proxy.machine_translate_lang.youdao_translate")
+}
 func hasTranslateProfile(mode string) bool {
 	return isCustomAIAssistMode(mode) || (isMachineMode(mode) && !isFreeMachine(mode))
 }
 
+func normalizeTranslationProtocol(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "auto":
+		return translationProtocolAuto, true
+	case translationProtocolMinimalPrompt:
+		return translationProtocolMinimalPrompt, true
+	case translationProtocolDirectMT:
+		return translationProtocolDirectMT, true
+	case translationProtocolChatJSON:
+		return translationProtocolChatJSON, true
+	default:
+		return "", false
+	}
+}
+
+func isBuiltInDirectMTModelID(modelID string) bool {
+	m := strings.ToLower(strings.TrimSpace(modelID))
+	if idx := strings.LastIndexByte(m, '/'); idx >= 0 && idx+1 < len(m) {
+		m = m[idx+1:]
+	}
+	return m == "hy-mt2-dev" || m == "hy-mt2-general"
+}
+
+func isZhOrEnTargetLang(targetLang string) bool {
+	base := strings.ToLower(strings.TrimSpace(targetLang))
+	if idx := strings.IndexByte(base, '-'); idx > 0 {
+		base = base[:idx]
+	}
+	return base == "zh" || base == "en"
+}
+
+func openAIMTLocalizedName(lang string) string {
+	return i18n.CatFor(lang, "proxy.machine_translate_lang.openai_compatible_mt")
+}
+
+func machineProviderCategory(mode string) string {
+	switch mode {
+	case engineBing, engineGoogle:
+		return providerCategoryMachineFree
+	case engineOpenAIMT:
+		return providerCategoryDedicatedMT
+	case engineDeepL, engineDeepLX, engineLibre, engineYoudao:
+		return providerCategoryMachineAPI
+	default:
+		return providerCategoryLLM
+	}
+}
+
 func machineProvider(mode, lang string) AIAssistProviderSpec {
+	if mode == engineOpenAIMT {
+		return AIAssistProviderSpec{
+			ID:                 mode,
+			Name:               openAIMTLocalizedName(lang),
+			Category:           providerCategoryDedicatedMT,
+			KeyPlaceholder:     "sk-...",
+			RecommendedModels:  []string{"hy-mt2-dev", "HY-MT1.5-7B", "qwen-mt-turbo", "translategemma:4b"},
+			SupportsModelFetch: true,
+			RequiresAPIKey:     false,
+			TranslationOnly:    new(true),
+			UsesModel:          new(true),
+			UsesBaseURL:        new(true),
+			AcceptsAPIKey:      new(true),
+			Notice:             i18n.CatFor(lang, "proxy.machine_translate_lang.note_dedicated_mt_routes_to_openai_c"),
+		}
+	}
+	if mode == engineYoudao {
+		return AIAssistProviderSpec{
+			ID:               mode,
+			Name:             youdaoLocalizedName(lang),
+			Category:         providerCategoryMachineAPI,
+			DefaultBaseURL:   machineBaseURL(mode, "", ""),
+			KeyPlaceholder:   "AppKey:AppSecret",
+			CredentialFormat: credentialFormatAppKeySecret,
+			RequiresAPIKey:   true,
+			TranslationOnly:  new(true),
+			UsesModel:        new(false),
+			UsesBaseURL:      new(true),
+			AcceptsAPIKey:    new(true),
+			Notice:           i18n.CatFor(lang, "proxy.machine_translate_lang.uses_youdao_cloud_text_translation_a"),
+		}
+	}
 	spec := AIAssistProviderSpec{
 		ID:              mode,
 		Name:            machineNames[mode],
+		Category:        machineProviderCategory(mode),
 		TranslationOnly: new(true),
 		UsesModel:       new(false),
 		UsesBaseURL:     new(!isFreeMachine(mode)),
@@ -44,28 +190,7 @@ func machineProvider(mode, lang string) AIAssistProviderSpec {
 		DefaultBaseURL:  machineBaseURL(mode, "", ""),
 	}
 	if isFreeMachine(mode) {
-		spec.Notice = i18n.T20For(lang,
-			"说明：免费机翻通道无需 API Key，文本会发送至第三方公共翻译接口并受限流约束；代码块、行内代码、URL 与文件路径已在本地占位保护。",
-			"說明：免費機翻通道無需 API Key，文字會傳送至第三方公開翻譯介面並受限流限制；程式碼區塊、行內程式碼、URL 與檔案路徑已在本機佔位保護。",
-			"Note: Free machine translation requires no API key. Translatable prose is sent to a third-party public translation endpoint subject to rate limits; code blocks, inline code, URLs, and file paths are kept local via placeholders.",
-			"注意：無料機械翻訳は API Key 不要ですが、翻訳対象テキストは外部の公開翻訳エンドポイントへ送信されレート制限の対象となります（コードブロック・URL・ファイルパスはローカルで保護されます）。",
-			"Not: Ücretsiz makine çevirisi API anahtarı gerektirmez. Çevrilecek metinler hız sınırına tabi üçüncü taraf genel çeviri uç noktasına gönderilir; kod blokları, URL'ler ve dosya yolları yerelde yer tutucularla korunur.",
-			"Lưu ý: Dịch máy miễn phí không cần API Key. Văn bản dịch sẽ được gửi tới dịch vụ công khai bên thứ ba và chịu giới hạn tần suất; khối mã, URL và đường dẫn tệp được giữ cục bộ bằng trình giữ chỗ.",
-			"안내: 무료 기계 번역은 API 키가 필요 없으나, 번역 대상 텍스트가 외부 공개 번역 엔드포인트로 전송되며 호출 제한이 적용됩니다. 코드 블록, URL, 파일 경로는 로컬에서 자리표시자로 보호됩니다.",
-			"Nota: A tradução automática gratuita dispensa chave de API. O texto traduzível é enviado a um endpoint público de terceiros sujeito a limites de taxa; blocos de código, URLs e caminhos de arquivos permanecem locais.",
-			"Примечание: бесплатный машинный перевод не требует API-ключа. Переводимый текст отправляется на публичный сторонний сервис с ограничениями частоты; блоки кода, URL и пути к файлам защищены локально.",
-			"Nota: La traducción automática gratuita no requiere clave de API. El texto traducible se envía a un servicio público de terceros sujeto a límites de frecuencia; los bloques de código, URL y rutas se protegen localmente.",
-			"Hinweis: Kostenlose maschinelle Übersetzung benötigt keinen API-Schlüssel. Zu übersetzender Text wird an einen öffentlichen Drittanbieter-Endpunkt mit Ratenlimits gesendet; Codeblöcke, URLs und Dateipfade bleiben lokal geschützt.",
-			"Remarque : la traduction automatique gratuite ne nécessite aucune clé API. Le texte à traduire est envoyé à un service public tiers soumis à des limites de débit ; les blocs de code, URL et chemins de fichiers restent locaux.",
-			"Catatan: Terjemahan mesin gratis tidak memerlukan API Key. Teks terjemahan dikirim ke endpoint publik pihak ketiga dengan batas laju; blok kode, URL, dan jalur berkas dilindungi secara lokal.",
-			"หมายเหตุ: การแปลอัตโนมัติแบบฟรีไม่ต้องใช้ API Key ข้อความจะถูกส่งไปยังบริการแปลสาธารณะของบุคคลที่สามซึ่งมีข้อจำกัดอัตราคำขอ โดยโค้ด URL และเส้นทางไฟล์จะถูกเก็บไว้ในเครื่อง",
-			"Nota: la traduzione automatica gratuita non richiede API Key. Il testo traducibile viene inviato a un servizio pubblico di terze parti soggetto a limiti di frequenza; blocchi di codice, URL e percorsi restano locali.",
-			"Uwaga: darmowe tłumaczenie maszynowe nie wymaga klucza API. Tłumaczony tekst trafia do publicznej usługi zewnętrznej z limitami zapytań; bloki kodu, adresy URL i ścieżki plików pozostają lokalnie.",
-			"ملاحظة: الترجمة الآلية المجانية لا تحتاج إلى مفتاح API. يُرسل النص القابل للترجمة إلى خدمة خارجية عامة خاضعة لحدود المعدل، بينما تُحفظ مقاطع الشيفرة والروابط والمسارات محلياً.",
-			"Примітка: безкоштовний машинний переклад не потребує API-ключа. Текст для перекладу надсилається на публічний сторонній сервіс із лімітами запитів; блоки коду, URL та шляхи файлів залишаються локально.",
-			"הערה: תרגום מכונה חינמי אינו דורש מפתח API. הטקסט לתרגום נשלח לשירות ציבורי חיצוני הכפוף למגבלות קצב; קטעי קוד, כתובות URL ונתיבי קבצים נשמרים מקומית.",
-			"Nota: Terjemahan mesin percuma tidak memerlukan kunci API. Teks terjemahan dihantar ke titik akhir awam pihak ketiga tertakluk kepada had kadar; blok kod, URL dan laluan fail dilindungi secara setempat.",
-		)
+		spec.Notice = i18n.CatFor(lang, "proxy.machine_translate_lang.note_free_machine_translation_requir")
 	}
 	return spec
 }
@@ -95,14 +220,16 @@ func machineBaseURL(mode, base, key string) string {
 		return "https://api.deepl.com"
 	case engineLibre:
 		return "https://libretranslate.com"
+	case engineYoudao:
+		return "https://openapi.youdao.com"
 	}
 	return ""
 }
 
 type translationSnapshot struct {
-	mode, base, key, model, lang, langName string
-	titleEnabled                           bool
-	version                                uint64
+	mode, base, key, model, protocol, lang, langName string
+	titleEnabled                                     bool
+	version                                          uint64
 }
 
 func (p *Proxy) translationSnapshot() translationSnapshot {
@@ -126,8 +253,9 @@ func (p *Proxy) translationSnapshot() translationSnapshot {
 		model = store.prefs.TranslateCustomModel
 		key = store.activeTranslateKeyLocked()
 	}
+	protocol, _ := normalizeTranslationProtocol(store.prefs.TranslationProtocol)
 	return translationSnapshot{
-		mode: mode, base: base, key: key, model: model,
+		mode: mode, base: base, key: key, model: model, protocol: protocol,
 		lang: store.prefs.TitleTranslateLang, langName: store.prefs.TitleTranslateLangName,
 		titleEnabled: store.prefs.TitleTranslateEnabled, version: store.translateVersion.Load(),
 	}
@@ -138,11 +266,77 @@ func (snap translationSnapshot) current(p *Proxy) bool {
 }
 func (snap translationSnapshot) IsMachine() bool { return isMachineMode(snap.mode) }
 
+// effectiveOpenAIMTProtocol returns the wire protocol ("direct_mt" or "minimal_prompt")
+// when this snapshot should execute via the dedicated OpenAI-compatible MT pipeline,
+// or "" when it should remain on the standard chat/JSON LLM pipeline.
+func (snap translationSnapshot) effectiveOpenAIMTProtocol(targetLang string) string {
+	switch snap.mode {
+	case engineOpenAIMT:
+		switch snap.protocol {
+		case translationProtocolDirectMT:
+			return translationProtocolDirectMT
+		case translationProtocolMinimalPrompt:
+			return translationProtocolMinimalPrompt
+		default:
+			if isBuiltInDirectMTModelID(snap.model) && isZhOrEnTargetLang(targetLang) {
+				return translationProtocolDirectMT
+			}
+			return translationProtocolMinimalPrompt
+		}
+	case AIAssistEngineOpenAI:
+		switch snap.protocol {
+		case translationProtocolChatJSON:
+			return ""
+		case translationProtocolDirectMT:
+			return translationProtocolDirectMT
+		case translationProtocolMinimalPrompt:
+			return translationProtocolMinimalPrompt
+		default:
+			if isBuiltInDirectMTModelID(snap.model) && isZhOrEnTargetLang(targetLang) {
+				return translationProtocolDirectMT
+			}
+			return ""
+		}
+	default:
+		return ""
+	}
+}
+
+// UsesMachineRoute reports whether this translation snapshot should execute through the
+// unified machine-translation pipeline (native MT providers, dedicated openai_mt channel,
+// or backwards-compatible direct_mt/minimal_prompt protocol overrides on OpenAI endpoints).
+func (snap translationSnapshot) UsesMachineRoute(targetLang string) bool {
+	return snap.IsMachine() || snap.effectiveOpenAIMTProtocol(targetLang) != ""
+}
+
+// machineRouteSnapshot returns a snapshot ready for p.translateMachine, preserving the
+// resolved base URL, model, key, and OpenAI MT wire protocol for legacy OpenAI compat overrides.
+func (snap translationSnapshot) machineRouteSnapshot(targetLang string) translationSnapshot {
+	if snap.IsMachine() {
+		return snap
+	}
+	if proto := snap.effectiveOpenAIMTProtocol(targetLang); proto != "" {
+		routed := snap
+		routed.mode = engineOpenAIMT
+		routed.protocol = proto
+		if strings.TrimSpace(routed.base) == "" {
+			routed.base = defaultBaseURLForAIAssistMode(AIAssistEngineOpenAI)
+		}
+		if strings.TrimSpace(routed.model) == "" {
+			routed.model = "gpt-6-luna"
+		}
+		return routed
+	}
+	return snap
+}
+
 func machineLanguage(mode, lang string) (string, error) {
 	if isMachineMode(mode) {
 		switch lang {
 		case "zh-Hans", "zh-Hant", "en", "ja", "tr", "vi", "ko", "pt-BR", "ru", "es", "de", "fr", "id", "th", "it", "pl", "ar", "uk", "he", "ms":
 			switch mode {
+			case engineOpenAIMT:
+				return lang, nil
 			case engineBing:
 				if lang == "pt-BR" {
 					return "pt", nil
@@ -156,7 +350,7 @@ func machineLanguage(mode, lang string) (string, error) {
 				}
 			case engineDeepL, engineDeepLX:
 				if mode == engineDeepLX && lang == "th" {
-					return "", errors.New("DeepLX does not support th")
+					return "", mtUnsupportedLangError{provider: "DeepLX", lang: "th"}
 				}
 				if lang == "en" {
 					return "EN-US", nil
@@ -171,9 +365,46 @@ func machineLanguage(mode, lang string) (string, error) {
 				case "pt-BR":
 					return "pb", nil
 				}
+			case engineYoudao:
+				switch lang {
+				case "zh-Hans":
+					return "zh-CHS", nil
+				case "zh-Hant":
+					return "zh-CHT", nil
+				case "pt-BR":
+					return "pt", nil
+				}
 			}
 			return lang, nil
 		}
 	}
 	return "", fmt.Errorf("unsupported translation target %q for %s", lang, mode)
+}
+
+func openAIMTRequiresBaseURLError(lang string) string {
+	return i18n.CatFor(lang, "proxy.machine_translate_lang.openai_compatible_mt_requires_a_base")
+}
+
+func openAIMTRequiresModelIDError(lang string) string {
+	return i18n.CatFor(lang, "proxy.machine_translate_lang.openai_compatible_mt_requires_a_mode")
+}
+
+func deepLXRequiresBaseURLError(lang string) string {
+	return i18n.CatFor(lang, "proxy.machine_translate_lang.deeplx_requires_a_base_url")
+}
+
+func deepLRequiresAPIKeyError(lang string) string {
+	return i18n.CatFor(lang, "proxy.machine_translate_lang.deepl_requires_an_api_key")
+}
+
+func youdaoRequiresCredentialsError(lang string) string {
+	return i18n.CatFor(lang, "proxy.machine_translate_lang.youdao_translate_requires_both_app_i")
+}
+
+func machineTranslateOnlyError(lang string) string {
+	return i18n.CatFor(lang, "proxy.machine_translate_lang.machine_translation_engines_are_only")
+}
+
+func noTranslationReturnedError(lang string) string {
+	return i18n.CatFor(lang, "proxy.machine_translate_lang.no_translation_returned")
 }

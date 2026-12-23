@@ -213,10 +213,13 @@ internal fun AIAssistEngineSubpageContent(
     }
     val savedBaseUrl = if (isTranslationTarget) status.prefs.translateCustomBaseUrl else status.prefs.customBaseUrl
     val savedModel = if (isTranslationTarget) status.prefs.translateCustomModel else status.prefs.customModel
+    val savedProtocol = if (isTranslationTarget) status.prefs.translationProtocol.trim().lowercase(java.util.Locale.ROOT) else ""
 
     var draftMode by remember(isTranslationTarget) { mutableStateOf(savedMode) }
     var draftBaseUrl by remember(isTranslationTarget) { mutableStateOf(savedBaseUrl) }
     var draftModel by remember(isTranslationTarget) { mutableStateOf(savedModel) }
+    var draftProtocol by remember(isTranslationTarget) { mutableStateOf(savedProtocol) }
+    var draftAppId by remember(isTranslationTarget) { mutableStateOf("") }
     var draftApiKey by remember(isTranslationTarget) { mutableStateOf("") }
     var dirty by remember(isTranslationTarget) { mutableStateOf(false) }
     var showKeyPlaintext by remember { mutableStateOf(false) }
@@ -241,11 +244,12 @@ internal fun AIAssistEngineSubpageContent(
         }
     }
 
-    LaunchedEffect(savedMode, savedBaseUrl, savedModel, isTranslationTarget) {
+    LaunchedEffect(savedMode, savedBaseUrl, savedModel, savedProtocol, isTranslationTarget) {
         if (!dirty) {
             draftMode = savedMode
             draftBaseUrl = savedBaseUrl
             draftModel = savedModel
+            draftProtocol = savedProtocol
         }
     }
 
@@ -259,6 +263,7 @@ internal fun AIAssistEngineSubpageContent(
     val usesModel = currentProvider.effectiveUsesModel
     val acceptsApiKey = currentProvider.effectiveAcceptsApiKey
     val requiresApiKey = currentProvider.effectiveRequiresApiKey
+    val usesKeyPairCredentials = currentProvider.usesKeyPairCredentials
     val hasFormFields = usesBaseUrl || usesModel || acceptsApiKey
 
     val currentSlotKey = remember(draftMode, draftBaseUrl, providers, status.savedKeySlots) {
@@ -284,6 +289,7 @@ internal fun AIAssistEngineSubpageContent(
         haptic.light()
         dirty = true
         draftMode = newMode
+        draftAppId = ""
         draftApiKey = ""
         showKeyPlaintext = false
         invalidateRemoteModelsAndFeedback()
@@ -292,6 +298,7 @@ internal fun AIAssistEngineSubpageContent(
         if (newMode == "builtin" || newMode == "inherit") {
             draftBaseUrl = ""
             draftModel = ""
+            draftProtocol = ""
         } else {
             val spec = providers.firstOrNull { it.id == newMode }
             val saved = com.antigravity.mobile.data.service.AIAssistCache.savedProfile(status, newMode, isTranslationTarget)
@@ -303,6 +310,11 @@ internal fun AIAssistEngineSubpageContent(
             }
             draftModel = if (spec?.effectiveUsesModel == true) {
                 saved?.model?.trim()?.ifEmpty { null } ?: spec.defaultModel
+            } else {
+                ""
+            }
+            draftProtocol = if (newMode == "openai_mt") {
+                saved?.protocol?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
             } else {
                 ""
             }
@@ -331,9 +343,16 @@ internal fun AIAssistEngineSubpageContent(
                 put("translateEngineMode", if (draftMode == "inherit") "" else draftMode)
                 if (usesBaseUrl) put("translateCustomBaseUrl", effectiveUrl)
                 if (usesModel) put("translateCustomModel", draftModel.trim())
+                if (draftMode == "openai_mt") {
+                    put("translationProtocol", draftProtocol.trim().lowercase(java.util.Locale.ROOT).ifEmpty { "auto" })
+                }
                 if (acceptsApiKey) {
                     if (overrideApiKey != null) {
                         put("translateCustomApiKey", overrideApiKey)
+                    } else if (usesKeyPairCredentials) {
+                        val ak = draftAppId.trim()
+                        val sk = draftApiKey.trim()
+                        if (ak.isNotEmpty() && sk.isNotEmpty()) put("translateCustomApiKey", "$ak:$sk")
                     } else {
                         val k = draftApiKey.trim()
                         if (k.isNotEmpty()) put("translateCustomApiKey", k)
@@ -369,7 +388,15 @@ internal fun AIAssistEngineSubpageContent(
         if (!isPaired || isBusy) return
         if (isTranslationTarget && currentProvider.isTranslationOnly && !isClearingKey) {
             val missingUrl = usesBaseUrl && currentProvider.defaultBaseUrl.isBlank() && draftBaseUrl.trim().isEmpty()
-            val hasKeyInput = draftApiKey.trim().isNotEmpty()
+            val missingModel = usesModel && currentProvider.defaultModel.isBlank() && draftModel.trim().isEmpty()
+            val ak = draftAppId.trim()
+            val sk = draftApiKey.trim()
+            val pairPartialOrInvalid = usesKeyPairCredentials && (
+                (ak.isNotEmpty() != sk.isNotEmpty()) ||
+                    ak.any { it.isWhitespace() || it == ':' || it == '：' } ||
+                    sk.any { it.isWhitespace() }
+            )
+            val hasKeyInput = if (usesKeyPairCredentials) (ak.isNotEmpty() && sk.isNotEmpty() && !pairPartialOrInvalid) else sk.isNotEmpty()
             val missingKey = requiresApiKey && !hasKeyInput &&
                 com.antigravity.mobile.data.service.AIAssistCache.savedMaskedKey(
                     status,
@@ -378,12 +405,42 @@ internal fun AIAssistEngineSubpageContent(
                     isTranslationTarget,
                     useActiveFallback = false
                 ) == null
-            if (missingUrl || missingKey) {
+            if (pairPartialOrInvalid || missingUrl || missingModel || missingKey) {
                 feedbackOk = false
                 feedbackLatencyMs = 0L
-                val providerLabel = currentProvider.name.ifBlank { currentProvider.id }
-                val fieldLabel = if (missingUrl) "Base URL" else "API Key"
-                feedbackMsg = "$providerLabel · $fieldLabel · ${"必填".loc}"
+                val providerLabel = com.antigravity.mobile.data.service.AIAssistCache.localizedProviderName(currentProvider)
+                feedbackMsg = if (pairPartialOrInvalid || (usesKeyPairCredentials && missingKey && !missingUrl && !missingModel)) {
+                    val pairErr = t20(
+                        "需要同时填写应用 ID 和应用密钥",
+                        "需要同時填寫應用 ID 與應用密鑰",
+                        "Both App ID and App Secret are required",
+                        "アプリ ID とシークレットの両方が必要です",
+                        "Hem Uygulama Kimliği hem de Gizli Anahtar gereklidir",
+                        "Cần điền cả ID ứng dụng và Khóa bí mật",
+                        "앱 ID와 앱 시크릿이 모두 필요합니다",
+                        "ID do App e Segredo são obrigatórios",
+                        "Требуются ID приложения и секретный ключ",
+                        "Se requieren ID de aplicación y clave secreta",
+                        "App-ID und App-Secret sind erforderlich",
+                        "ID d'application et clé secrète requis",
+                        "ID Aplikasi dan Kunci Rahasia wajib diisi",
+                        "ต้องระบุทั้ง App ID และ App Secret",
+                        "ID app e segreto app sono obbligatori",
+                        "Wymagane są ID aplikacji i klucz tajny",
+                        "يلزم إدخال معرّف التطبيق والمفتاح السري معًا",
+                        "Потрібні ID застосунку та секретний ключ",
+                        "נדרשים מזהה אפליקציה ומפתח סודי יחד",
+                        "ID Aplikasi dan Rahsia Aplikasi diperlukan"
+                    )
+                    "$providerLabel · $pairErr"
+                } else {
+                    val fieldLabel = when {
+                        missingUrl -> "Base URL"
+                        missingModel -> "Model ID"
+                        else -> "API Key"
+                    }
+                    "$providerLabel · $fieldLabel · ${"必填".loc}"
+                }
                 return
             }
         }
@@ -424,6 +481,7 @@ internal fun AIAssistEngineSubpageContent(
             if (res != null && res.isSuccess) {
                 val updated = res.getOrThrow()
                 com.antigravity.mobile.data.service.AIAssistCache.update(updated)
+                draftAppId = ""
                 draftApiKey = ""
                 dirty = false
                 draftMode = if (isTranslationTarget) {
@@ -433,6 +491,7 @@ internal fun AIAssistEngineSubpageContent(
                 }
                 draftBaseUrl = if (isTranslationTarget) updated.prefs.translateCustomBaseUrl else updated.prefs.customBaseUrl
                 draftModel = if (isTranslationTarget) updated.prefs.translateCustomModel else updated.prefs.customModel
+                draftProtocol = if (isTranslationTarget) updated.prefs.translationProtocol.trim().lowercase(java.util.Locale.ROOT) else ""
                 if (isTest && updated.testOk != null) {
                     feedbackOk = updated.testOk
                     feedbackLatencyMs = updated.testLatencyMs
@@ -541,9 +600,18 @@ internal fun AIAssistEngineSubpageContent(
                     .background(colors.surface)
                     .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
             ) {
-                providers.forEachIndexed { idx, spec ->
+                val categoryTitles = mapOf(
+                    "machine_free" to t20("免费机翻", "免費機翻", "Free Machine Translation", "無料機械翻訳", "Ücretsiz Makine Çevirisi", "Dịch máy miễn phí", "무료 기계 번역", "Tradução Automática Gratuita", "Бесплатный машинный перевод", "Traducción automática gratuita", "Kostenlose maschinelle Übersetzung", "Traduction automatique gratuite", "Terjemahan Mesin Gratis", "แปลภาษาด้วยเครื่องฟรี", "Traduzione automatica gratuita", "Darmowe tłumaczenie maszynowe", "ترجمة آلية مجانية", "Безкоштовний машинний переклад", "תרגום מכונה חינמי", "Terjemahan Mesin Percuma"),
+                    "machine_api" to t20("机器翻译 API", "機器翻譯 API", "Machine Translation API", "機械翻訳 API", "Makine Çevirisi API", "API dịch máy", "기계 번역 API", "API de Tradução Automática", "API машинного перевода", "API de traducción automática", "API für maschinelle Übersetzung", "API de traduction automatique", "API Terjemahan Mesin", "API แปลภาษาด้วยเครื่อง", "API di traduzione automatica", "API tłumaczenia maszynowego", "API للترجمة الآلية", "API машинного перекладу", "API לתרגום מכונה", "API Terjemahan Mesin"),
+                    "dedicated_mt" to t20("专用翻译模型", "專用翻譯模型", "Dedicated Translation Models", "専用翻訳モデル", "Özel Çeviri Modelleri", "Mô hình dịch chuyên dụng", "전용 번역 모델", "Modelos Dedicados de Tradução", "Специализированные модели перевода", "Modelos dedicados de traducción", "Dedizierte Übersetzungsmodelle", "Modèles de traduction dédiés", "Model Terjemahan Khusus", "โมเดลแปลภาษาเฉพาะทาง", "Modelli di traduzione dedicati", "Dedykowane modele tłumaczenia", "نماذج ترجمة مخصصة", "Спеціалізовані моделі перекладу", "מודלי תרגום ייעודיים", "Model Terjemahan Khusus"),
+                    "llm" to t20("通用大模型", "通用大模型", "General LLMs", "汎用 LLM", "Genel Büyük Dil Modelleri", "Mô hình ngôn ngữ lớn", "범용 LLM", "LLMs Gerais", "Универсальные LLM", "LLM generales", "Allgemeine LLMs", "LLM généraux", "LLM Umum", "LLM ทั่วไป", "LLM generici", "Ogólne modele LLM", "نماذج لغوية عامة", "Універсальні LLM", "מודלי שפה כלליים", "LLM Umum")
+                )
+                val dedicatedMtTag = t20("专用翻译", "專用翻譯", "Dedicated MT", "専用翻訳", "Özel Çeviri", "Dịch chuyên dụng", "전용 번역", "MT dedicado", "Спец. перевод", "MT dedicado", "Dediziertes MT", "MT dédié", "MT khusus", "แปลเฉพาะทาง", "MT dedicato", "Dedykowane MT", "ترجمة مخصصة", "Спец. переклад", "MT ייעודי", "MT khusus")
+
+                @Composable
+                fun ProviderRow(spec: com.antigravity.mobile.data.service.AIAssistProviderSpec, showTopDivider: Boolean) {
                     val selected = draftMode == spec.id
-                    if (idx > 0) {
+                    if (showTopDivider) {
                         HorizontalDivider(
                             color = colors.separator.copy(alpha = 0.35f),
                             thickness = 0.5.dp,
@@ -560,7 +628,11 @@ internal fun AIAssistEngineSubpageContent(
                     ) {
                         val baseProviderName = com.antigravity.mobile.data.service.AIAssistCache.localizedProviderName(spec)
                         val providerLabel = if (spec.isTranslationOnly) {
-                            val tag = if (spec.effectiveAcceptsApiKey) "机器翻译".loc else "免费免密钥".loc
+                            val tag = when {
+                                spec.effectiveCategory == "dedicated_mt" -> dedicatedMtTag
+                                spec.effectiveAcceptsApiKey -> "机器翻译".loc
+                                else -> "免费免密钥".loc
+                            }
                             "$baseProviderName · $tag"
                         } else {
                             baseProviderName
@@ -582,6 +654,53 @@ internal fun AIAssistEngineSubpageContent(
                                 modifier = Modifier.size(18.dp)
                             )
                         }
+                    }
+                }
+
+                if (isTranslationTarget) {
+                    val inheritSpec = providers.firstOrNull { it.id == "inherit" }
+                    var hasRenderedRow = false
+                    if (inheritSpec != null) {
+                        ProviderRow(inheritSpec, showTopDivider = false)
+                        hasRenderedRow = true
+                    }
+                    val categoryOrder = listOf("machine_free", "machine_api", "dedicated_mt", "llm")
+                    val grouped = providers.filter { it.id != "inherit" }.groupBy { it.effectiveCategory }
+                    val orderedKeys = categoryOrder.filter { grouped.containsKey(it) } +
+                        grouped.keys.filter { it !in categoryOrder }
+                    orderedKeys.forEach { catKey ->
+                        val itemsInGroup = grouped[catKey].orEmpty()
+                        if (itemsInGroup.isNotEmpty()) {
+                            if (hasRenderedRow) {
+                                HorizontalDivider(
+                                    color = colors.separator.copy(alpha = 0.45f),
+                                    thickness = 0.5.dp
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(colors.background.copy(alpha = 0.55f))
+                                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = categoryTitles[catKey] ?: catKey,
+                                    color = colors.textMuted,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            itemsInGroup.forEachIndexed { idx, spec ->
+                                ProviderRow(spec, showTopDivider = idx > 0)
+                            }
+                            hasRenderedRow = true
+                        }
+                    }
+                } else {
+                    providers.forEachIndexed { idx, spec ->
+                        ProviderRow(spec, showTopDivider = idx > 0)
                     }
                 }
                 HorizontalDivider(
@@ -612,10 +731,12 @@ internal fun AIAssistEngineSubpageContent(
                         },
                         color = colors.textPrimary,
                         fontSize = 13.sp,
+                        lineHeight = 16.sp,
                         fontWeight = FontWeight.Medium,
-                        maxLines = 1,
+                        textAlign = TextAlign.End,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 180.dp)
+                        modifier = Modifier.widthIn(max = 220.dp)
                     )
                 }
             }
@@ -729,9 +850,9 @@ internal fun AIAssistEngineSubpageContent(
                             "ไปตั้งค่าเอนจินหลักผู้ช่วย AI →",
                             "Configura motore principale AI →",
                             "Skonfiguruj główny silnik AI →",
-                            "تهيئة المحرك الرئيسي لمساعد AI →",
+                            "تهيئة المحرك الرئيسي لمساعد AI ←",
                             "Налаштувати основний рушій ШІ →",
-                            "הגדרת המנוע הראשי של עוזר AI →",
+                            "הגדרת המנוע הראשי של עוזר AI ←",
                             "Konfigurasi Enjin Utama Pembantu AI →"
                         ),
                         fontSize = 14.5.sp,
@@ -781,7 +902,9 @@ internal fun AIAssistEngineSubpageContent(
             else -> ""
         }
         if (providerNoticeText.isNotEmpty()) {
-            val noticeTint = if (draftMode == "builtin" || currentProvider.notice.isNotBlank()) {
+            val noticeTint = if (draftMode == "youdao") {
+                colors.accentIndigo
+            } else if (draftMode == "builtin" || currentProvider.notice.isNotBlank()) {
                 colors.accentOrange
             } else {
                 colors.accentIndigo
@@ -907,6 +1030,10 @@ internal fun AIAssistEngineSubpageContent(
                                         if (restoredModel != null) {
                                             draftModel = restoredModel
                                         }
+                                        if (draftMode == "openai_mt" && !slotSaved?.protocol.isNullOrBlank()) {
+                                            draftProtocol = slotSaved!!.protocol.trim().lowercase(java.util.Locale.ROOT)
+                                        }
+                                        draftAppId = ""
                                         draftApiKey = ""
                                         invalidateRemoteModelsAndFeedback()
                                     }
@@ -959,7 +1086,141 @@ internal fun AIAssistEngineSubpageContent(
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    // API Key field + per-origin status badge
+                    // App ID (AppKey) field for dual-credential providers such as Youdao
+                    if (acceptsApiKey && usesKeyPairCredentials) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "${t20("应用 ID (AppKey)", "應用 ID (AppKey)", "App ID (AppKey)", "アプリ ID (AppKey)", "Uygulama Kimliği (AppKey)", "ID ứng dụng (AppKey)", "앱 ID (AppKey)", "ID do App (AppKey)", "ID приложения (AppKey)", "ID de aplicación (AppKey)", "App-ID (AppKey)", "ID d'application (AppKey)", "ID Aplikasi (AppKey)", "รหัสแอป (AppKey)", "ID app (AppKey)", "ID aplikacji (AppKey)", "معرّف التطبيق (AppKey)", "ID застосунку (AppKey)", "מזהה אפליקציה (AppKey)", "ID Aplikasi (AppKey)")} · ${"必填".loc}",
+                                    color = colors.textPrimary,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                )
+                                Row(
+                                    modifier = Modifier.widthIn(max = 170.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (slotSavedMasked != null) {
+                                        Text(
+                                            text = t20("已保存 $slotSavedMasked", "已儲存 $slotSavedMasked", "Saved $slotSavedMasked", "保存済み $slotSavedMasked", "Kayıtlı $slotSavedMasked", "Đã lưu $slotSavedMasked", "저장됨 $slotSavedMasked", "Salva $slotSavedMasked", "Сохранён $slotSavedMasked", "Guardada $slotSavedMasked", "Gespeichert $slotSavedMasked", "Enregistrée $slotSavedMasked", "Tersimpan $slotSavedMasked", "บันทึกแล้ว $slotSavedMasked", "Salvata $slotSavedMasked", "Zapisano $slotSavedMasked", "محفوظ $slotSavedMasked", "Збережено $slotSavedMasked", "נשמר $slotSavedMasked", "Disimpan $slotSavedMasked"),
+                                            color = colors.accentGreen,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Text(
+                                            text = t20("清除", "清除", "Clear", "消去", "Temizle", "Xóa", "지우기", "Limpar", "Очистить", "Borrar", "Löschen", "Effacer", "Hapus", "ล้าง", "Cancella", "Wyczyść", "مسح", "Очистити", "ניקוי", "Kosongkan"),
+                                            color = colors.accentRed,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable(enabled = isPaired && !isBusy) {
+                                                    haptic.light()
+                                                    draftAppId = ""
+                                                    draftApiKey = ""
+                                                    submitEnginePatch(
+                                                        buildEnginePatch(isTest = false, overrideApiKey = ""),
+                                                        isTest = false,
+                                                        isClearingKey = true
+                                                    )
+                                                }
+                                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                        )
+                                    } else {
+                                        Text(
+                                            text = t20("本域未保存", "此網域未儲存", "Not saved for host", "このホストは未保存", "Bu sunucu için kayıtlı değil", "Chưa lưu cho máy chủ này", "이 호스트에 미저장", "Não salva para este host", "Не сохранён для хоста", "No guardada para este host", "Für Host nicht gespeichert", "Non enregistrée pour cet hôte", "Belum tersimpan di host ini", "ยังไม่บันทึกสำหรับโฮสต์นี้", "Non salvata per l'host", "Nie zapisano dla hosta", "غير محفوظ لهذا المضيف", "Не збережено для хоста", "לא נשמר למארח זה", "Tidak disimpan untuk hos ini"),
+                                            color = colors.textMuted,
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(colors.background)
+                                    .border(0.5.dp, colors.border, RoundedCornerShape(9.dp))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    if (draftAppId.isEmpty()) {
+                                        val appIdHint = if (slotSavedMasked != null) {
+                                            t20(
+                                                "已保存在本机网关，留空仅在同域名复用",
+                                                "已儲存在本機閘道，留空僅於同網域沿用",
+                                                "Saved locally; leave blank for same host",
+                                                "保存済み（同一ホストは空欄で再利用）",
+                                                "Yerel kayıtlı; aynı sunucu için boş bırakın",
+                                                "Đã lưu cục bộ; để trống để dùng lại cùng máy chủ",
+                                                "로컬에 저장됨(동일 호스트는 비워 두면 재사용)",
+                                                "Salva localmente; deixe vazio para o mesmo host",
+                                                "Сохранён локально; оставьте пустым для этого хоста",
+                                                "Guardada localmente; déjalo vacío para el mismo host",
+                                                "Lokal gespeichert; für denselben Host leer lassen",
+                                                "Enregistrée localement ; laisser vide pour le même hôte",
+                                                "Tersimpan lokal; biarkan kosong untuk host yang sama",
+                                                "บันทึกไว้ในเครื่องแล้ว เว้นว่างไว้เพื่อใช้กับโฮสต์เดิม",
+                                                "Salvata in locale; lascia vuoto per lo stesso host",
+                                                "Zapisano lokalnie; pozostaw puste dla tego samego hosta",
+                                                "محفوظ محلياً؛ اتركه فارغاً لنفس المضيف",
+                                                "Збережено локально; залиште порожнім для цього хоста",
+                                                "נשמר מקומית; השאר ריק עבור אותו מארח",
+                                                "Disimpan secara tempatan; biarkan kosong untuk hos yang sama"
+                                            )
+                                        } else {
+                                            t20("例如 0a1b2c3d4e5f6789", "例如 0a1b2c3d4e5f6789", "e.g. 0a1b2c3d4e5f6789", "例: 0a1b2c3d4e5f6789", "örn. 0a1b2c3d4e5f6789", "VD: 0a1b2c3d4e5f6789", "예: 0a1b2c3d4e5f6789", "ex.: 0a1b2c3d4e5f6789", "напр., 0a1b2c3d4e5f6789", "p. ej., 0a1b2c3d4e5f6789", "z. B. 0a1b2c3d4e5f6789", "ex. 0a1b2c3d4e5f6789", "mis. 0a1b2c3d4e5f6789", "เช่น 0a1b2c3d4e5f6789", "es. 0a1b2c3d4e5f6789", "np. 0a1b2c3d4e5f6789", "مثال: 0a1b2c3d4e5f6789", "напр., 0a1b2c3d4e5f6789", "למשל 0a1b2c3d4e5f6789", "cth. 0a1b2c3d4e5f6789")
+                                        }
+                                        Text(
+                                            text = appIdHint,
+                                            color = colors.textMuted,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                        BasicTextField(
+                                            value = draftAppId,
+                                            onValueChange = {
+                                                dirty = true
+                                                draftAppId = it
+                                                feedbackOk = null
+                                                feedbackMsg = null
+                                            },
+                                            singleLine = true,
+                                            textStyle = TextStyle(
+                                                color = colors.textPrimary,
+                                                fontSize = 13.5.sp,
+                                                fontFamily = FontFamily.Monospace
+                                            ),
+                                            cursorBrush = SolidColor(colors.accentIndigo),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // API Key / AppSecret field + per-origin status badge
                     if (acceptsApiKey) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
@@ -968,20 +1229,21 @@ internal fun AIAssistEngineSubpageContent(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = if (currentProvider.isTranslationOnly) {
-                                    "API Key · ${if (requiresApiKey) "必填".loc else "选填".loc}"
-                                } else {
-                                    "API Key"
+                                text = when {
+                                    usesKeyPairCredentials -> "${t20("应用密钥 (AppSecret)", "應用密鑰 (AppSecret)", "App Secret (AppSecret)", "アプリシークレット (AppSecret)", "Uygulama Gizli Anahtarı (AppSecret)", "Khóa bí mật (AppSecret)", "앱 시크릿 (AppSecret)", "Segredo do App (AppSecret)", "Секретный ключ (AppSecret)", "Clave secreta (AppSecret)", "App-Secret (AppSecret)", "Clé secrète (AppSecret)", "Kunci Rahasia (AppSecret)", "คีย์ลับแอป (AppSecret)", "Segreto app (AppSecret)", "Klucz tajny (AppSecret)", "المفتاح السري (AppSecret)", "Секретний ключ (AppSecret)", "מפתח סודי (AppSecret)", "Rahsia Aplikasi (AppSecret)")} · ${"必填".loc}"
+                                    currentProvider.isTranslationOnly -> "API Key · ${if (requiresApiKey) "必填".loc else "选填".loc}"
+                                    else -> "API Key"
                                 },
                                 color = colors.textPrimary,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(end = 8.dp)
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
                             )
+                            if (!usesKeyPairCredentials) {
                             Row(
-                                modifier = Modifier.weight(1f, fill = false),
+                                modifier = Modifier.widthIn(max = 170.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
@@ -1028,6 +1290,7 @@ internal fun AIAssistEngineSubpageContent(
                                     )
                                 }
                             }
+                            }
                         }
 
                         Row(
@@ -1064,6 +1327,28 @@ internal fun AIAssistEngineSubpageContent(
                                             "נשמר מקומית; השאר ריק עבור אותו מארח",
                                             "Disimpan secara tempatan; biarkan kosong untuk hos yang sama"
                                         )
+                                        usesKeyPairCredentials -> t20(
+                                            "输入应用密钥 (AppSecret)",
+                                            "輸入應用密鑰 (AppSecret)",
+                                            "Enter App Secret (AppSecret)",
+                                            "アプリシークレットを入力 (AppSecret)",
+                                            "Uygulama gizli anahtarını girin",
+                                            "Nhập khóa bí mật (AppSecret)",
+                                            "앱 시크릿 입력 (AppSecret)",
+                                            "Digite o segredo do app",
+                                            "Введите секретный ключ",
+                                            "Ingresa la clave secreta",
+                                            "App-Secret eingeben",
+                                            "Saisir la clé secrète",
+                                            "Masukkan kunci rahasia",
+                                            "กรอก App Secret",
+                                            "Inserisci il segreto app",
+                                            "Wpisz klucz tajny",
+                                            "أدخل المفتاح السري",
+                                            "Введіть секретний ключ",
+                                            "הזינו מפתח סודי",
+                                            "Masukkan rahsia aplikasi"
+                                        )
                                         !requiresApiKey -> currentProvider.keyPlaceholder.ifBlank {
                                             t20(
                                                 "可选（本地服务通常无需 Key）",
@@ -1088,7 +1373,7 @@ internal fun AIAssistEngineSubpageContent(
                                                 "Pilihan untuk titik akhir tempatan"
                                             )
                                         }
-                                        else -> currentProvider.keyPlaceholder.ifBlank { "sk-..." }
+                                        else -> "\u2066${currentProvider.keyPlaceholder.ifBlank { "sk-..." }}\u2069"
                                     }
                                     Text(
                                         text = keyHint,
@@ -1142,7 +1427,7 @@ internal fun AIAssistEngineSubpageContent(
                     if (usesBaseUrl) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = if (draftMode == "deeplx") "Base URL · ${"必填".loc}" else "Base URL",
+                            text = if (currentProvider.isTranslationOnly && currentProvider.defaultBaseUrl.isBlank()) "Base URL · ${"必填".loc}" else "Base URL",
                             color = colors.textPrimary,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Medium
@@ -1199,7 +1484,11 @@ internal fun AIAssistEngineSubpageContent(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = t20("轻量模型 ID", "輕量模型 ID", "Lightweight Model ID", "軽量モデル ID", "Hafif Model ID", "ID mô hình nhẹ", "경량 모델 ID", "ID do Modelo Leve", "ID лёгкой модели", "ID de modelo ligero", "Leichtgewichts-Modell-ID", "ID du modèle léger", "ID Model Ringan", "ID โมเดลขนาดเล็ก", "ID modello leggero", "ID lekkiego modelu", "معرّف النموذج الخفيف", "ID легкої моделі", "מזהה מודל קל", "ID Model Ringan"),
+                                text = if (isTranslationTarget && draftMode == "openai_mt") {
+                                    "Model ID · ${"必填".loc}"
+                                } else {
+                                    t20("轻量模型 ID", "輕量模型 ID", "Lightweight Model ID", "軽量モデル ID", "Hafif Model ID", "ID mô hình nhẹ", "경량 모델 ID", "ID do Modelo Leve", "ID лёгкой модели", "ID de modelo ligero", "Leichtgewichts-Modell-ID", "ID du modèle léger", "ID Model Ringan", "ID โมเดลขนาดเล็ก", "ID modello leggero", "ID lekkiego modelu", "معرّف النموذج الخفيف", "ID легкої моделі", "מזהה מודל קל", "ID Model Ringan")
+                                },
                                 color = colors.textPrimary,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Medium,
@@ -1356,6 +1645,105 @@ internal fun AIAssistEngineSubpageContent(
                             }
                         }
                     }
+                    }
+
+                    // Progressive Translation Protocol field (shown ONLY for openai_mt)
+                    if (isTranslationTarget && draftMode == "openai_mt") {
+                        val effectiveProto = when (draftProtocol.trim().lowercase(java.util.Locale.ROOT)) {
+                            "minimal_prompt" -> "minimal_prompt"
+                            "direct_mt" -> "direct_mt"
+                            else -> ""
+                        }
+                        val protoOptions = listOf(
+                            "" to t20("自动（按模型智能匹配）", "自動（依模型智慧匹配）", "Auto (match by model)", "自動（モデルに応じて判定）", "Otomatik (modele göre)", "Tự động (theo mô hình)", "자동 (모델별 자동 선택)", "Automático (por modelo)", "Авто (по модели)", "Automático (según modelo)", "Automatisch (je nach Modell)", "Automatique (selon le modèle)", "Otomatis (sesuai model)", "อัตโนมัติ (ตามโมเดล)", "Automatico (per modello)", "Automatycznie (wg modelu)", "تلقائي (حسب النموذج)", "Авто (за моделлю)", "אוטומטי (לפי מודל)", "Automatik (ikut model)"),
+                            "minimal_prompt" to t20("极简指令（支持多语种）", "極簡指令（支援多語種）", "Minimal Prompt (multilingual)", "最小限プロンプト（多言語対応）", "Minimal İstem (çok dilli)", "Lệnh tối giản (đa ngôn ngữ)", "최소 프롬프트 (다국어 지원)", "Prompt Mínimo (multilíngue)", "Минимальный промпт (мультиязычный)", "Prompt mínimo (multilingüe)", "Minimal-Prompt (mehrsprachig)", "Prompt minimal (multilingue)", "Prompt Minimal (multibahasa)", "พรอมต์แบบย่อ (รองรับหลายภาษา)", "Prompt minimo (multilingue)", "Minimalny prompt (wielojęzyczny)", "توجيه مختصر (متعدد اللغات)", "Мінімальний промпт (багатомовний)", "הנחיה מינימלית (רב-לשוני)", "Prom Minimum (pelbagai bahasa)"),
+                            "direct_mt" to t20("纯裸原文（固定语向代理）", "純裸原文（固定語向代理）", "Direct Bare Text (fixed-direction gateway)", "原文のみ直送り（固定言語ゲートウェイ）", "Doğrudan Ham Metin (sabit yönlü ağ geçidi)", "Văn bản gốc trực tiếp (cổng cố định hướng dịch)", "원문 직접 전송 (고정 언어 게이트웨이)", "Texto Puro Direto (gateway de direção fixa)", "Чистый текст (шлюз с фиксированным направлением)", "Texto puro directo (pasarela de dirección fija)", "Reiner Klartext (Gateway mit fester Sprachrichtung)", "Texte brut direct (passerelle à direction fixe)", "Teks Mentah Langsung (gateway arah tetap)", "ส่งข้อความต้นฉบับตรงๆ (เกตเวย์กำหนดภาษาตายตัว)", "Testo grezzo diretto (gateway a direzione fissa)", "Czysty tekst (bramka stałego kierunku)", "نص خام مباشر (بوابة اتجاه ثابت)", "Чистий текст (шлюз із фіксованим напрямком)", "טקסט גולמי ישיר (שער כיוון קבוע)", "Teks Mentah Terus (get laluan arah tetap)")
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = t20("翻译协议", "翻譯協定", "Translation Protocol", "翻訳プロトコル", "Çeviri Protokolü", "Giao thức dịch", "번역 프로토콜", "Protocolo de Tradução", "Протокол перевода", "Protocolo de traducción", "Übersetzungsprotokoll", "Protocole de traduction", "Protokol Terjemahan", "โปรโตคอลการแปล", "Protocollo di traduzione", "Protokół tłumaczenia", "بروتوكول الترجمة", "Протокол перекладу", "פרוטוקול תרגום", "Protokol Terjemahan"),
+                                color = colors.textPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(colors.background)
+                                    .border(0.5.dp, colors.border, RoundedCornerShape(9.dp))
+                            ) {
+                                protoOptions.forEachIndexed { idx, (value, label) ->
+                                    val isSelectedProto = effectiveProto == value
+                                    if (idx > 0) {
+                                        HorizontalDivider(
+                                            color = colors.separator.copy(alpha = 0.35f),
+                                            thickness = 0.5.dp,
+                                            modifier = Modifier.padding(start = 12.dp)
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable(enabled = !isBusy) {
+                                                haptic.light()
+                                                dirty = true
+                                                draftProtocol = value
+                                                feedbackMsg = null
+                                                feedbackOk = null
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            color = if (isSelectedProto) colors.accentIndigo else colors.textPrimary,
+                                            fontSize = 13.sp,
+                                            fontWeight = if (isSelectedProto) FontWeight.SemiBold else FontWeight.Normal,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                        )
+                                        if (isSelectedProto) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = null,
+                                                tint = colors.accentIndigo,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Text(
+                                text = t20(
+                                    "「自动」对 hy-mt2-* 中英互译使用纯裸原文，其他模型与语种使用极简指令；均在本地保护代码块与占位符。",
+                                    "「自動」對 hy-mt2-* 中英互譯使用純裸原文，其他模型與語種使用極簡指令；均會先在本機保護程式碼區塊與佔位符。",
+                                    "Auto uses bare text for hy-mt2-* zh/en pairs and a single-line prompt for other models/languages; code and placeholders are always protected locally.",
+                                    "「自動」は hy-mt2-* の中英翻訳に原文直送り、その他のモデル・言語に最小限プロンプトを使用します（コード・プレースホルダーは常にローカル保護）。",
+                                    "Otomatik, hy-mt2-* zh/en çiftlerinde ham metin, diğer model ve dillerde tek satırlık istem kullanır; kodlar ve yer tutucular daima yerelde korunur.",
+                                    "Tự động dùng văn bản gốc cho hy-mt2-* Anh/Trung và lệnh ngắn cho các mô hình/ngôn ngữ khác; mã và trình giữ chỗ luôn được bảo vệ cục bộ.",
+                                    "자동은 hy-mt2-* 중·영 번역에 원문 전송을, 다른 모델·언어에는 최소 프롬프트를 사용하며 코드와 자리표시자는 항상 로컬에서 보호됩니다.",
+                                    "Automático usa texto puro para hy-mt2-* zh/en e prompt mínimo nos demais modelos e idiomas; código e marcadores são sempre protegidos localmente.",
+                                    "«Авто» отправляет чистый текст для hy-mt2-* (zh/en) и короткий промпт для остальных моделей и языков; код и плейсхолдеры всегда защищены локально.",
+                                    "Automático usa texto puro para hy-mt2-* zh/en y prompt mínimo para otros modelos e idiomas; el código y los marcadores siempre se protegen localmente.",
+                                    "Automatisch nutzt Klartext für hy-mt2-* (zh/en) und einen Minimal-Prompt für andere Modelle/Sprachen; Code und Platzhalter werden stets lokal geschützt.",
+                                    "Automatique utilise le texte brut pour hy-mt2-* (zh/en) et un prompt minimal pour les autres modèles et langues ; code et espaces réservés sont toujours protégés localement.",
+                                    "Otomatis memakai teks mentah untuk hy-mt2-* zh/en dan prompt minimal untuk model/bahasa lain; kode dan placeholder selalu dilindungi secara lokal.",
+                                    "อัตโนมัติจะส่งข้อความตรงสำหรับ hy-mt2-* จีน/อังกฤษ และใช้พรอมต์สั้นสำหรับโมเดล/ภาษาอื่น โดยปกป้องโค้ดและตัวแทนข้อความในเครื่องเสมอ",
+                                    "Automatico usa testo grezzo per hy-mt2-* zh/en e prompt minimo per altri modelli e lingue; codice e segnaposto sono sempre protetti localmente.",
+                                    "Tryb auto wysyła czysty tekst dla hy-mt2-* (zh/en) i minimalny prompt dla innych modeli i języków; kod i znaczniki są zawsze chronione lokalnie.",
+                                    "الوضع التلقائي يرسل نصًا خامًا لـ hy-mt2-* (الصينية/الإنجليزية) وتوجيهًا مختصرًا للبقية، مع حماية الشيفرة والعناصر النائبة محليًا دائمًا.",
+                                    "«Авто» надсилає чистий текст для hy-mt2-* (zh/en) і короткий промпт для решти моделей та мов; код і заповнювачі завжди захищені локально.",
+                                    "מצב אוטומטי שולח טקסט גולמי ל-hy-mt2-* (סינית/אנגלית) והנחיה מינימלית לשאר המודלים והשפות; קוד וממלאי מקום תמיד מוגנים מקומית.",
+                                    "Automatik menggunakan teks mentah untuk hy-mt2-* zh/en dan prom minimum untuk model/bahasa lain; kod dan pemegang tempat sentiasa dilindungi setempat."
+                                ),
+                                color = colors.textMuted,
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp
+                            )
+                        }
                     }
                 }
             }
@@ -1732,38 +2120,71 @@ internal fun VoiceDictationEngineSubpageContent(
     val savedBaseUrl = status.prefs.dictationBaseUrl
     val savedModel = status.prefs.dictationModel
     val savedLanguage = status.prefs.dictationLanguage
+    val savedPrompt = status.prefs.dictationPrompt
+    val savedRefineEnabled = status.prefs.dictationRefineEnabled
+    val savedRefineMode = if (status.prefs.isCustomDictationRefineMode) "custom" else ""
+    val savedRefineBaseUrl = status.prefs.dictationRefineBaseUrl.ifBlank { "https://api.deepseek.com/v1" }
+    val savedRefineModel = status.prefs.dictationRefineModel.ifBlank { "deepseek-chat" }
 
     var draftMode by remember { mutableStateOf(savedMode) }
     var draftBaseUrl by remember { mutableStateOf(savedBaseUrl) }
     var draftModel by remember { mutableStateOf(savedModel) }
     var draftLanguage by remember { mutableStateOf(savedLanguage) }
+    var draftPrompt by remember { mutableStateOf(savedPrompt) }
     var draftApiKey by remember { mutableStateOf("") }
+    var draftRefineEnabled by remember { mutableStateOf(savedRefineEnabled) }
+    var draftRefineMode by remember { mutableStateOf(savedRefineMode) }
+    var draftRefineBaseUrl by remember { mutableStateOf(savedRefineBaseUrl) }
+    var draftRefineModel by remember { mutableStateOf(savedRefineModel) }
+    var draftRefineApiKey by remember { mutableStateOf("") }
     var dirty by remember { mutableStateOf(false) }
     var showKeyPlaintext by remember { mutableStateOf(false) }
+    var showRefineKeyPlaintext by remember { mutableStateOf(false) }
 
     var isBusy by remember { mutableStateOf(false) }
     var feedbackOk by remember { mutableStateOf<Boolean?>(null) }
     var feedbackMsg by remember { mutableStateOf<String?>(null) }
     var feedbackLatencyMs by remember { mutableLongStateOf(0L) }
 
-    LaunchedEffect(savedMode, savedBaseUrl, savedModel, savedLanguage) {
+    LaunchedEffect(
+        savedMode, savedBaseUrl, savedModel, savedLanguage, savedPrompt,
+        savedRefineEnabled, savedRefineMode, savedRefineBaseUrl, savedRefineModel
+    ) {
         if (!dirty) {
             draftMode = savedMode
             draftBaseUrl = savedBaseUrl
             draftModel = savedModel
             draftLanguage = savedLanguage
+            draftPrompt = savedPrompt
+            draftRefineEnabled = savedRefineEnabled
+            draftRefineMode = savedRefineMode
+            draftRefineBaseUrl = savedRefineBaseUrl
+            draftRefineModel = savedRefineModel
         }
     }
 
     val isCustomDraft = draftMode == "openai_stt"
+    val isCustomRefineDraft = draftRefineMode == "custom"
     val slotSavedMasked = remember(draftBaseUrl, status.savedKeySlots, status.dictationHasCustomApiKey, status.dictationMaskedApiKey, status.prefs.dictationBaseUrl) {
         com.antigravity.mobile.data.service.AIAssistCache.savedDictationMaskedKey(status, draftBaseUrl)
     }
     val keyOptional = remember(draftBaseUrl) {
         com.antigravity.mobile.data.service.AIAssistCache.isKeyOptionalSTTEndpoint(draftBaseUrl)
     }
+    val refineSlotSavedMasked = remember(draftRefineBaseUrl, status.savedKeySlots, status.dictationRefineHasCustomApiKey, status.dictationRefineMaskedApiKey, status.prefs.dictationRefineBaseUrl) {
+        com.antigravity.mobile.data.service.AIAssistCache.savedDictationRefineMaskedKey(status, draftRefineBaseUrl)
+    }
+    val refineKeyOptional = remember(draftRefineBaseUrl) {
+        com.antigravity.mobile.data.service.AIAssistCache.isKeyOptionalSTTEndpoint(draftRefineBaseUrl)
+    }
 
-    fun buildPatch(isTest: Boolean, overrideApiKey: String? = null) = buildJsonObject {
+    fun buildPatch(
+        isTest: Boolean,
+        testTarget: String = "dictation",
+        overrideApiKey: String? = null,
+        overrideRefineApiKey: String? = null,
+        overrideRefineEnabled: Boolean? = null
+    ) = buildJsonObject {
         put("dictationEngineMode", if (isCustomDraft) "openai_stt" else "builtin")
         if (isCustomDraft) {
             put("dictationBaseUrl", draftBaseUrl.trim())
@@ -1774,9 +2195,21 @@ internal fun VoiceDictationEngineSubpageContent(
                 put("dictationApiKey", keyToSend)
             }
         }
+        put("dictationPrompt", draftPrompt.trim())
+        val effectiveRefineEnabled = overrideRefineEnabled ?: draftRefineEnabled
+        put("dictationRefineEnabled", effectiveRefineEnabled)
+        put("dictationRefineEngineMode", if (isCustomRefineDraft) "custom" else "")
+        if (isCustomRefineDraft) {
+            put("dictationRefineBaseUrl", draftRefineBaseUrl.trim())
+            put("dictationRefineModel", draftRefineModel.trim())
+            val refineKeyToSend = overrideRefineApiKey ?: draftRefineApiKey.trim().takeIf { it.isNotEmpty() }
+            if (refineKeyToSend != null) {
+                put("dictationRefineApiKey", refineKeyToSend)
+            }
+        }
         if (isTest) {
             put("testConnection", true)
-            put("testTarget", "dictation")
+            put("testTarget", testTarget)
         }
     }
 
@@ -1799,11 +2232,17 @@ internal fun VoiceDictationEngineSubpageContent(
                 val updated = res.getOrThrow()
                 com.antigravity.mobile.data.service.AIAssistCache.update(updated)
                 draftApiKey = ""
+                draftRefineApiKey = ""
                 dirty = false
                 draftMode = if (updated.prefs.isCustomDictationMode) "openai_stt" else "builtin"
                 draftBaseUrl = updated.prefs.dictationBaseUrl
                 draftModel = updated.prefs.dictationModel
                 draftLanguage = updated.prefs.dictationLanguage
+                draftPrompt = updated.prefs.dictationPrompt
+                draftRefineEnabled = updated.prefs.dictationRefineEnabled
+                draftRefineMode = if (updated.prefs.isCustomDictationRefineMode) "custom" else ""
+                draftRefineBaseUrl = updated.prefs.dictationRefineBaseUrl.ifBlank { "https://api.deepseek.com/v1" }
+                draftRefineModel = updated.prefs.dictationRefineModel.ifBlank { "deepseek-chat" }
                 if (isTest && updated.testOk != null) {
                     feedbackOk = updated.testOk
                     feedbackLatencyMs = updated.testLatencyMs
@@ -2216,6 +2655,51 @@ internal fun VoiceDictationEngineSubpageContent(
                             }
                         }
 
+                        // Hotwords / Prompt (optional)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "热词与术语提示（Prompt，可选）".loc,
+                                color = colors.textPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(colors.background)
+                                    .border(0.5.dp, colors.border, RoundedCornerShape(9.dp))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                if (draftPrompt.isEmpty()) {
+                                    Text(
+                                        text = "例如：Multigravity, Antigravity, SwiftUI, SenseVoice, DeepSeek".loc,
+                                        color = colors.textMuted,
+                                        fontSize = 13.sp
+                                    )
+                                }
+                                BasicTextField(
+                                    value = draftPrompt,
+                                    onValueChange = {
+                                        dirty = true
+                                        draftPrompt = it
+                                        feedbackMsg = null
+                                        feedbackOk = null
+                                    },
+                                    minLines = 2,
+                                    maxLines = 4,
+                                    textStyle = TextStyle(
+                                        color = colors.textPrimary,
+                                        fontSize = 13.5.sp,
+                                        lineHeight = 19.sp
+                                    ),
+                                    cursorBrush = SolidColor(colors.accentIndigo),
+                                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+
                         // API Key (optional for local/LAN)
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(
@@ -2309,7 +2793,7 @@ internal fun VoiceDictationEngineSubpageContent(
                                                 "Disimpan secara tempatan; biarkan kosong untuk hos yang sama"
                                             )
                                             keyOptional -> "选填".loc
-                                            else -> "sk-..."
+                                            else -> "\u2066sk-...\u2069"
                                         }
                                         Text(
                                             text = keyHint,
@@ -2361,11 +2845,510 @@ internal fun VoiceDictationEngineSubpageContent(
                 }
             }
 
+            // Section 4: Optional LLM Speech Polish (available for BOTH Antigravity native & Custom STT)
+            SettingsSection(
+                title = "LLM 口语精修（可选）".loc,
+                footer = "原生听写与自定义 STT 均可使用。开启后，松手定稿时对整段语音统一精修一次（去口癖、补标点、按热词纠偏）；关闭时零额外延迟，超时或报错会自动无损回退原转写。".loc
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surface)
+                        .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "启用极速口语精修".loc,
+                            color = colors.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f).padding(end = 12.dp)
+                        )
+                        Switch(
+                            checked = draftRefineEnabled,
+                            enabled = isPaired && !isBusy,
+                            onCheckedChange = { enabled ->
+                                haptic.light()
+                                dirty = true
+                                draftRefineEnabled = enabled
+                                feedbackMsg = null
+                                feedbackOk = null
+                                if (!enabled) {
+                                    submitDictationPatch(
+                                        buildPatch(isTest = false, overrideRefineEnabled = false),
+                                        isTest = false
+                                    )
+                                }
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = colors.accentIndigo
+                            )
+                        )
+                    }
+
+                    if (draftRefineEnabled) {
+                        HorizontalDivider(thickness = 0.5.dp, color = colors.border.copy(alpha = 0.6f))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            if (!isCustomDraft) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "热词与术语提示（Prompt，可选）".loc,
+                                        color = colors.textPrimary,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(colors.background)
+                                            .border(0.5.dp, colors.border, RoundedCornerShape(9.dp))
+                                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    ) {
+                                        if (draftPrompt.isEmpty()) {
+                                            Text(
+                                                text = "例如：Multigravity, Antigravity, SwiftUI, SenseVoice, DeepSeek".loc,
+                                                color = colors.textMuted,
+                                                fontSize = 13.sp
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = draftPrompt,
+                                            onValueChange = {
+                                                dirty = true
+                                                draftPrompt = it
+                                                feedbackMsg = null
+                                                feedbackOk = null
+                                            },
+                                            minLines = 2,
+                                            maxLines = 4,
+                                            textStyle = TextStyle(
+                                                color = colors.textPrimary,
+                                                fontSize = 13.5.sp,
+                                                lineHeight = 19.sp
+                                            ),
+                                            cursorBrush = SolidColor(colors.accentIndigo),
+                                            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Refine model channel selector
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "精修模型通道".loc,
+                                    color = colors.textPrimary,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    val channelChoices = listOf(
+                                        "" to "复用 AI Assist".loc,
+                                        "custom" to "独立模型".loc
+                                    )
+                                    channelChoices.forEach { (modeId, label) ->
+                                        val selected = draftRefineMode == modeId
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .background(if (selected) colors.accentIndigo.copy(alpha = 0.14f) else colors.background)
+                                                .border(
+                                                    width = if (selected) 1.dp else 0.5.dp,
+                                                    color = if (selected) colors.accentIndigo else colors.border,
+                                                    shape = RoundedCornerShape(9.dp)
+                                                )
+                                                .clickable(enabled = !isBusy) {
+                                                    haptic.light()
+                                                    dirty = true
+                                                    draftRefineMode = modeId
+                                                    if (modeId == "custom" && draftRefineBaseUrl.isBlank()) {
+                                                        draftRefineBaseUrl = "https://api.deepseek.com/v1"
+                                                        draftRefineModel = "deepseek-chat"
+                                                    }
+                                                    feedbackMsg = null
+                                                    feedbackOk = null
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                color = if (selected) colors.accentIndigo else colors.textSecondary,
+                                                fontSize = 13.sp,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (!isCustomRefineDraft) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "当前复用引擎".loc,
+                                        color = colors.textSecondary,
+                                        fontSize = 12.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp)
+                                    )
+                                    Text(
+                                        text = status.dictationRefineDisplayName.ifBlank {
+                                            com.antigravity.mobile.data.service.AIAssistCache.engineSummaryLabel(status)
+                                        },
+                                        color = colors.accentIndigo,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            } else {
+                                val refinePresets = status.dictationRefinePresets.ifEmpty {
+                                    listOf(
+                                        com.antigravity.mobile.data.service.AIAssistEndpointPreset("deepseek-refine", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
+                                        com.antigravity.mobile.data.service.AIAssistEndpointPreset("siliconflow-refine", "SiliconFlow", "https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-7B-Instruct"),
+                                        com.antigravity.mobile.data.service.AIAssistEndpointPreset("groq-refine", "Groq", "https://api.groq.com/openai/v1", "llama-3.1-8b-instant")
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    refinePresets.forEach { preset ->
+                                        val isSelected = draftRefineBaseUrl.trim().equals(preset.baseUrl.trim(), ignoreCase = true)
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(if (isSelected) colors.accentIndigo else colors.accentIndigo.copy(alpha = 0.12f))
+                                                .clickable(enabled = !isBusy) {
+                                                    haptic.light()
+                                                    dirty = true
+                                                    draftRefineBaseUrl = preset.baseUrl
+                                                    draftRefineModel = preset.defaultModel
+                                                    draftRefineApiKey = ""
+                                                    feedbackMsg = null
+                                                    feedbackOk = null
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Text(
+                                                text = preset.label,
+                                                color = if (isSelected) Color.White else colors.accentIndigo,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "精修 Base URL".loc,
+                                        color = colors.textPrimary,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .background(colors.background)
+                                                .border(0.5.dp, colors.border, RoundedCornerShape(9.dp))
+                                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                        ) {
+                                            if (draftRefineBaseUrl.isEmpty()) {
+                                                Text(
+                                                    text = "https://api.deepseek.com/v1",
+                                                    color = colors.textMuted,
+                                                    fontSize = 13.sp,
+                                                    fontFamily = FontFamily.Monospace
+                                                )
+                                            }
+                                            BasicTextField(
+                                                value = draftRefineBaseUrl,
+                                                onValueChange = {
+                                                    dirty = true
+                                                    draftRefineBaseUrl = it
+                                                    feedbackMsg = null
+                                                    feedbackOk = null
+                                                },
+                                                singleLine = true,
+                                                textStyle = TextStyle(
+                                                    color = colors.textPrimary,
+                                                    fontSize = 13.5.sp,
+                                                    fontFamily = FontFamily.Monospace
+                                                ),
+                                                cursorBrush = SolidColor(colors.accentIndigo),
+                                                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "精修模型 ID".loc,
+                                        color = colors.textPrimary,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .background(colors.background)
+                                                .border(0.5.dp, colors.border, RoundedCornerShape(9.dp))
+                                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                        ) {
+                                            if (draftRefineModel.isEmpty()) {
+                                                Text(
+                                                    text = "deepseek-chat",
+                                                    color = colors.textMuted,
+                                                    fontSize = 13.sp,
+                                                    fontFamily = FontFamily.Monospace
+                                                )
+                                            }
+                                            BasicTextField(
+                                                value = draftRefineModel,
+                                                onValueChange = {
+                                                    dirty = true
+                                                    draftRefineModel = it
+                                                    feedbackMsg = null
+                                                    feedbackOk = null
+                                                },
+                                                singleLine = true,
+                                                textStyle = TextStyle(
+                                                    color = colors.textPrimary,
+                                                    fontSize = 13.5.sp,
+                                                    fontFamily = FontFamily.Monospace
+                                                ),
+                                                cursorBrush = SolidColor(colors.accentIndigo),
+                                                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "精修 API Key".loc,
+                                            color = colors.textPrimary,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp)
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            if (refineSlotSavedMasked != null) {
+                                                Text(
+                                                    text = t20("已保存 $refineSlotSavedMasked", "已儲存 $refineSlotSavedMasked", "Saved $refineSlotSavedMasked", "保存済み $refineSlotSavedMasked", "Kayıtlı $refineSlotSavedMasked", "Đã lưu $refineSlotSavedMasked", "저장됨 $refineSlotSavedMasked", "Salva $refineSlotSavedMasked", "Сохранён $refineSlotSavedMasked", "Guardada $refineSlotSavedMasked", "Gespeichert $refineSlotSavedMasked", "Enregistrée $refineSlotSavedMasked", "Tersimpan $refineSlotSavedMasked", "บันทึกแล้ว $refineSlotSavedMasked", "Salvata $refineSlotSavedMasked", "Zapisano $refineSlotSavedMasked", "محفوظ $refineSlotSavedMasked", "Збережено $refineSlotSavedMasked", "נשמר $refineSlotSavedMasked", "Disimpan $refineSlotSavedMasked"),
+                                                    color = colors.accentGreen,
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "清除".loc,
+                                                    color = colors.accentRed,
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .clickable(enabled = isPaired && !isBusy) {
+                                                            haptic.light()
+                                                            submitDictationPatch(buildPatch(isTest = false, overrideRefineApiKey = ""), isTest = false)
+                                                        }
+                                                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = if (refineKeyOptional) "选填".loc else t20("本域未保存", "此網域未儲存", "Not saved for host", "このホストは未保存", "Bu sunucu için kayıtlı değil", "Chưa lưu cho máy chủ này", "이 호스트에 미저장", "Não salva para este host", "Не сохранён для хоста", "No guardada para este host", "Für Host nicht gespeichert", "Non enregistrée pour cet hôte", "Belum tersimpan di host ini", "ยังไม่บันทึกสำหรับโฮสต์นี้", "Non salvata per l'host", "Nie zapisano dla hosta", "غير محفوظ لهذا المضيف", "Не збережено для хоста", "לא נשמר למארח זה", "Tidak disimpan untuk hos ini"),
+                                                    color = colors.textMuted,
+                                                    fontSize = 11.5.sp
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(colors.background)
+                                            .border(0.5.dp, colors.border, RoundedCornerShape(9.dp))
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            if (draftRefineApiKey.isEmpty()) {
+                                                Text(
+                                                    text = if (refineKeyOptional) "选填".loc else "\u2066sk-...\u2069",
+                                                    color = colors.textMuted,
+                                                    fontSize = 13.sp
+                                                )
+                                            }
+                                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                                BasicTextField(
+                                                    value = draftRefineApiKey,
+                                                    onValueChange = {
+                                                        dirty = true
+                                                        draftRefineApiKey = it
+                                                        feedbackMsg = null
+                                                        feedbackOk = null
+                                                    },
+                                                    singleLine = true,
+                                                    textStyle = TextStyle(
+                                                        color = colors.textPrimary,
+                                                        fontSize = 13.5.sp,
+                                                        fontFamily = FontFamily.Monospace
+                                                    ),
+                                                    cursorBrush = SolidColor(colors.accentIndigo),
+                                                    visualTransformation = if (showRefineKeyPlaintext) VisualTransformation.None else PasswordVisualTransformation(),
+                                                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = if (showRefineKeyPlaintext) t20("隐藏", "隱藏", "Hide", "隠す", "Gizle", "Ẩn", "숨기기", "Ocultar", "Скрыть", "Ocultar", "Verbergen", "Masquer", "Sembunyikan", "ซ่อน", "Nascondi", "Ukryj", "إخفاء", "Сховати", "הסתרה", "Sembunyi") else t20("显示", "顯示", "Show", "表示", "Göster", "Hiện", "표시", "Mostrar", "Показать", "Mostrar", "Zeigen", "Afficher", "Tampilkan", "แสดง", "Mostra", "Pokaż", "إظهار", "Показати", "הצגה", "Papar"),
+                                            color = colors.accentBlue,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable { showRefineKeyPlaintext = !showRefineKeyPlaintext }
+                                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    haptic.light()
+                                    submitDictationPatch(buildPatch(isTest = true, testTarget = "dictation_refine"), isTest = true)
+                                },
+                                enabled = isPaired && !isBusy,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 42.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = colors.accentIndigo,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "保存并测试口语精修".loc,
+                                    color = colors.accentIndigo,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Section 5: Trailing punctuation policy (parity with iOS & Web)
+            val trailingPunctEnabled = status.prefs.dictationTrailingPunctuation
+            SettingsSection(
+                title = "末尾标点".loc,
+                footer = "默认关闭：自动去掉识别结果末尾的标点；若继续说话接续上一句，检测到前文末尾无标点时会自动补齐。".loc
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surface)
+                        .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "保留末尾标点".loc,
+                        color = colors.textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f).padding(end = 12.dp)
+                    )
+                    Switch(
+                        checked = trailingPunctEnabled,
+                        enabled = isPaired && !isBusy,
+                        onCheckedChange = { enabled ->
+                            haptic.light()
+                            scope.launch {
+                                val res = ApiClient.defaultInstance?.patchAIAssistPrefs(
+                                    buildJsonObject { put("dictationTrailingPunctuation", enabled) }
+                                )
+                                if (res != null && res.isSuccess) {
+                                    com.antigravity.mobile.data.service.AIAssistCache.update(res.getOrThrow())
+                                }
+                            }
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = colors.accentIndigo
+                        )
+                    )
+                }
+            }
+
             Spacer(modifier = Modifier.height(16.dp))
         }
 
-        // Pinned bottom CTA footer for Custom STT mode
-        if (isCustomDraft) {
+        // Pinned bottom CTA footer when Custom STT OR LLM speech refinement is active (or feedback present)
+        if (isCustomDraft || draftRefineEnabled || !feedbackMsg.isNullOrBlank()) {
             HorizontalDivider(thickness = 0.5.dp, color = colors.border.copy(alpha = 0.7f))
             Column(
                 modifier = Modifier
@@ -2414,64 +3397,69 @@ internal fun VoiceDictationEngineSubpageContent(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            haptic.light()
-                            submitDictationPatch(buildPatch(isTest = false), isTest = false)
-                        },
-                        enabled = isPaired && !isBusy,
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 46.dp)
+                if (isCustomDraft || draftRefineEnabled) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = t20("仅保存", "僅儲存", "Save", "保存のみ", "Kaydet", "Lưu", "저장", "Salvar", "Сохранить", "Guardar", "Speichern", "Enregistrer", "Simpan", "บันทึก", "Salva", "Zapisz", "حفظ", "Зберегти", "שמירה", "Simpan"),
-                            color = colors.textPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Button(
-                        onClick = {
-                            haptic.light()
-                            submitDictationPatch(buildPatch(isTest = true), isTest = true)
-                        },
-                        enabled = isPaired && !isBusy,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.accentIndigo,
-                            contentColor = Color.White
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        modifier = Modifier
-                            .weight(1.35f)
-                            .heightIn(min = 46.dp)
-                    ) {
-                        if (isBusy) {
-                            CircularProgressIndicator(
-                                color = Color.White,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(16.dp)
+                        OutlinedButton(
+                            onClick = {
+                                haptic.light()
+                                submitDictationPatch(buildPatch(isTest = false), isTest = false)
+                            },
+                            enabled = isPaired && !isBusy,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(0.95f)
+                                .heightIn(min = 46.dp)
+                        ) {
+                            Text(
+                                text = t20("仅保存", "僅儲存", "Save", "保存のみ", "Kaydet", "Lưu", "저장", "Salvar", "Сохранить", "Guardar", "Speichern", "Enregistrer", "Simpan", "บันทึก", "Salva", "Zapisz", "حفظ", "Зберегти", "שמירה", "Simpan"),
+                                color = colors.textPrimary,
+                                fontSize = 13.5.sp,
+                                lineHeight = 16.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
                         }
-                        Text(
-                            text = "保存并测试 STT".loc,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Button(
+                            onClick = {
+                                haptic.light()
+                                val target = if (isCustomDraft) "dictation" else "dictation_refine"
+                                submitDictationPatch(buildPatch(isTest = true, testTarget = target), isTest = true)
+                            },
+                            enabled = isPaired && !isBusy,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accentIndigo,
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .weight(1.45f)
+                                .heightIn(min = 46.dp)
+                        ) {
+                            if (isBusy) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+                            Text(
+                                text = if (isCustomDraft) "保存并测试 STT".loc else "保存并测试口语精修".loc,
+                                fontSize = 13.5.sp,
+                                lineHeight = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
                 }
             }

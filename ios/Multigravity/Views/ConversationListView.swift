@@ -35,6 +35,9 @@ public struct ConversationListView: View {
     @State var accountQuotaInitialTab = 0
     @State var showBackgroundTasksSheet = false
     @State var showArchivedModalSheet = false
+    @State var showSyncWarningTroubleshootSheet = false
+    @State var syncWarningTroubleshootError: String? = nil
+    @State var pendingOpenSettingsAfterSyncTroubleshoot = false
     @State var navigationPath: [ConversationItem] = []
     @State var shareInbox = ShareInbox.shared
     @State var pendingShareItem: ConversationItem? = nil
@@ -60,11 +63,6 @@ public struct ConversationListView: View {
     @State var lastEasterEggTapTime: Date = .distantPast
     @State var showEasterEgg = false
     @State var firstCardPeekState = FirstCardPeekState()
-    @State var firstCardWorkspaceIconRect: CGRect = .zero
-    @State var homeOverlayGlobalOrigin: CGPoint = .zero
-    @State var hasMeasuredHomeOverlayOrigin: Bool = false
-    @State var showWorkspaceFilterTip: Bool = false
-    @State var homeTipTask: Task<Void, Never>? = nil
 
     @State var gatewayPickerState = GatewaySlidePickerState()
     @State var quickNewChatPickerState = QuickNewChatSlidePickerState()
@@ -83,6 +81,7 @@ public struct ConversationListView: View {
     @State var showGatewayRemoveAlert = false
     @State var pendingAddGatewayAfterSettings = false
     @State var copyToastMessage: String? = nil
+    @State var copyToastIsWarning: Bool = false
     @State var copyToastTask: Task<Void, Never>? = nil
     @State var isExportingDiagnosticLogs: Bool = false
     @State var workspaceDrawer = WorkspaceDrawerController()
@@ -94,20 +93,20 @@ public struct ConversationListView: View {
     @State var lastReturnedConversationID: String? = nil
     @State var suppressNextReturnedHighlight: Bool = false
     @State var workspaceToRemove: ConversationListViewModel.WorkspaceSection? = nil
-    @State var rootGeometryCoalescer = RootGeometryCoalescer()
+    @State var rootGeometryCoalescer = NextFrameCoalescer()
     @State var lifecycleCoalescer = NextFrameCoalescer(minInterval: 0.05)
     @State var searchChangeCoalescer = NextFrameCoalescer()
     @State var navPathCoalescer = NextFrameCoalescer()
     @State var chatDisappearCoalescer = NextFrameCoalescer()
-    @State var tooltipAnchorCoalescer = NextFrameCoalescer()
     
     public init() {
         _ = SwipeActionAdjuster.activateOnce
     }
 
-    func showCopyToast(_ message: String, durationNs: UInt64 = 1_800_000_000) {
+    func showCopyToast(_ message: String, isWarning: Bool = false, durationNs: UInt64 = 1_800_000_000) {
         copyToastTask?.cancel()
         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+            copyToastIsWarning = isWarning
             copyToastMessage = message
         }
         copyToastTask = Task {
@@ -116,6 +115,7 @@ public struct ConversationListView: View {
             await MainActor.run {
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
                     copyToastMessage = nil
+                    copyToastIsWarning = false
                 }
             }
         }
@@ -131,7 +131,6 @@ public struct ConversationListView: View {
 
     func handleCopyFieldDiagnosticLogs() {
         guard !isExportingDiagnosticLogs else { return }
-        dismissHomeDiscoveryTooltips()
         isExportingDiagnosticLogs = true
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         showCopyToast(String(localized: "正在生成诊断报告..."), durationNs: 8_000_000_000)
@@ -270,6 +269,7 @@ public struct ConversationListView: View {
                     onDemoTapped: {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                         settings.enterDemoMode()
+                        viewModel.loadWorkspaceFolderPreferences()
                         // onAppear already ran for the onboarding page; load the demo data now.
                         viewModel.startAutoRefresh()
                         Task {
@@ -366,76 +366,30 @@ public struct ConversationListView: View {
             if let toastText = copyToastMessage, gatewaySwitcher.switchBannerText == nil {
                 VStack {
                     HStack(spacing: 6) {
-                        Image(systemName: "checkmark.circle.fill")
+                        Image(systemName: copyToastIsWarning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(.green)
+                            .foregroundColor(copyToastIsWarning ? .orange : .green)
                         Text(toastText)
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(.primary)
-                            .lineLimit(1)
+                            .lineLimit(copyToastIsWarning ? 2 : 1)
+                            .multilineTextAlignment(.leading)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                     .overlay(
-                        Capsule()
-                            .stroke(Color.primary.opacity(0.12), lineWidth: 0.8)
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .stroke(copyToastIsWarning ? Color.orange.opacity(0.28) : Color.primary.opacity(0.12), lineWidth: 0.8)
                     )
                     .shadow(color: Color.black.opacity(0.12), radius: 10, x: 0, y: 4)
+                    .padding(.horizontal, 16)
                     .padding(.top, 10)
                     Spacer()
                 }
                 .allowsHitTesting(false)
                 .transition(.move(edge: .top).combined(with: .opacity))
                 .zIndex(601)
-            }
-
-            Color.clear
-                .allowsHitTesting(false)
-                .ignoresSafeArea(.keyboard)
-                .onGeometryChange(for: CGPoint.self) { proxy in
-                    let o = proxy.frame(in: .global).origin
-                    return CGPoint(x: o.x.rounded(), y: o.y.rounded())
-                } action: { newOrigin in
-                    if !hasMeasuredHomeOverlayOrigin || abs(homeOverlayGlobalOrigin.y - newOrigin.y) > 0.5 || abs(homeOverlayGlobalOrigin.x - newOrigin.x) > 0.5 {
-                        rootGeometryCoalescer.enqueueOrigin(newOrigin) { pendingGeo, pendingOrigin in
-                            if let pendingGeo, layoutGeometry != pendingGeo {
-                                layoutGeometry = pendingGeo
-                            }
-                            if let pendingOrigin,
-                               !hasMeasuredHomeOverlayOrigin || abs(homeOverlayGlobalOrigin.y - pendingOrigin.y) > 0.5 || abs(homeOverlayGlobalOrigin.x - pendingOrigin.x) > 0.5 {
-                                homeOverlayGlobalOrigin = pendingOrigin
-                                hasMeasuredHomeOverlayOrigin = true
-                            }
-                        }
-                    }
-                }
-
-            if showWorkspaceFilterTip && navigationPath.isEmpty && hasMeasuredHomeOverlayOrigin && firstCardWorkspaceIconRect.width > 0 {
-                let containerW = layoutGeometry.width > 0 ? layoutGeometry.width : 390
-                let maxBubbleW = min(280, max(180, containerW - 24))
-                let localIconMinX = firstCardWorkspaceIconRect.minX - homeOverlayGlobalOrigin.x
-                let localIconMidX = firstCardWorkspaceIconRect.midX - homeOverlayGlobalOrigin.x
-                let localIconMinY = firstCardWorkspaceIconRect.minY - homeOverlayGlobalOrigin.y
-                let anchorX = max(12, min(localIconMinX - 6, max(12, containerW - maxBubbleW - 12)))
-                let arrowInset = max(10, min(localIconMidX - anchorX - 3.5, maxBubbleW - 24))
-                let bubbleY = max(12, localIconMinY - 36)
-                DiscoveryTooltipBubbleView(
-                    icon: "folder.fill",
-                    text: String(localized: "轻点图标按项目筛选"),
-                    arrowEdge: .bottom,
-                    arrowHorizontalAlignment: .leading,
-                    arrowHorizontalInset: arrowInset,
-                    maxWidth: maxBubbleW,
-                    onDismiss: dismissHomeDiscoveryTooltips
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .offset(x: anchorX, y: bubbleY)
-                .transition(.asymmetric(
-                    insertion: .scale(scale: 0.88, anchor: .bottomLeading).combined(with: .opacity),
-                    removal: .opacity
-                ))
-                .zIndex(550)
             }
 
             if showEasterEgg {
@@ -462,15 +416,18 @@ public struct ConversationListView: View {
                     AdaptiveLayoutGeometry.measure(from: proxy)
                 } action: { newGeometry in
                     guard layoutGeometry != newGeometry else { return }
-                    rootGeometryCoalescer.enqueueGeometry(newGeometry) { pendingGeo, pendingOrigin in
-                        if let pendingGeo, layoutGeometry != pendingGeo {
-                            layoutGeometry = pendingGeo
-                            quickNewChatPickerState.containerSize = CGSize(width: pendingGeo.width, height: pendingGeo.height)
-                        }
-                        if let pendingOrigin,
-                           !hasMeasuredHomeOverlayOrigin || abs(homeOverlayGlobalOrigin.y - pendingOrigin.y) > 0.5 || abs(homeOverlayGlobalOrigin.x - pendingOrigin.x) > 0.5 {
-                            homeOverlayGlobalOrigin = pendingOrigin
-                            hasMeasuredHomeOverlayOrigin = true
+                    rootGeometryCoalescer.schedule {
+                        if layoutGeometry != newGeometry {
+                            layoutGeometry = newGeometry
+                            quickNewChatPickerState.containerSize = CGSize(
+                                width: newGeometry.width,
+                                height: newGeometry.height + newGeometry.topSafeArea + newGeometry.bottomSafeArea
+                            )
+                            quickNewChatPickerState.topSafeArea = newGeometry.topSafeArea
+                            quickNewChatPickerState.bottomSafeArea = newGeometry.bottomSafeArea
+                            if quickNewChatPickerState.isPresented {
+                                quickNewChatPickerState.dismiss()
+                            }
                         }
                     }
                 }
@@ -599,14 +556,12 @@ public struct ConversationListView: View {
                 // never updates twice within a single SwiftUI frame during rapid typing or clear.
                 searchChangeCoalescer.schedule {
                     if !newQuery.isEmpty {
-                        dismissHomeDiscoveryTooltips()
                     }
                     viewModel.scheduleContentSearch()
                 }
             }
             .onChange(of: viewModel.selectedWorkspaceFilter) { _, newFilter in
                 if newFilter != nil {
-                    dismissHomeDiscoveryTooltips()
                 }
                 if !viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     viewModel.scheduleContentSearch()
@@ -622,7 +577,6 @@ public struct ConversationListView: View {
                     ToolbarSettingsControl(
                         accessibilityLabel: String(localized: "设置"),
                         onTap: {
-                            dismissHomeDiscoveryTooltips()
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             showSettings = true
                         },
@@ -746,34 +700,48 @@ public struct ConversationListView: View {
                 )
             )
             .overlay {
-                if settings.isPaired
-                    && settings.showFloatingQuickNewChatButton
-                    && (usesSplitLayout || navigationPath.isEmpty)
-                    && !isCompactSearchPresented
-                    && !isSplitSearchFocused
-                    && !workspaceDrawer.isPresented
-                    && !gatewayPickerState.isPresented {
-                    FloatingQuickNewChatButton(
-                        pickerState: quickNewChatPickerState,
-                        usesSplitLayout: usesSplitLayout,
-                        verticalRatio: $settings.floatingQuickNewChatVerticalRatio,
-                        onLeadingEdge: $settings.floatingQuickNewChatOnLeadingEdge,
-                        accessibilityTargetName: settings.quickNewChatTargetSummary(from: availableQuickNewChatProjects()),
-                        buildOptions: {
-                            if layoutGeometry.width > 0 && layoutGeometry.height > 0 {
-                                quickNewChatPickerState.containerSize = CGSize(
-                                    width: layoutGeometry.width,
-                                    height: layoutGeometry.height
-                                )
-                            }
-                            return buildQuickNewChatPickerOptions()
-                        },
-                        onTap: handleFloatingQuickNewChatTapped,
-                        onSelectOption: handleQuickNewChatPickerSelect
-                    )
-                    .transition(.scale(scale: 0.85).combined(with: .opacity))
-                }
+                floatingQuickNewChatOverlay
             }
+    }
+
+    private var showsFloatingQuickNewChatButton: Bool {
+        settings.isPaired
+            && !isPairingInProgress
+            && settings.showFloatingQuickNewChatButton
+            && (usesSplitLayout || navigationPath.isEmpty)
+            && (!viewModel.isLoading || !viewModel.conversations.isEmpty)
+            && !isCompactSearchPresented
+            && !isSplitSearchFocused
+            && !workspaceDrawer.isPresented
+            && !gatewayPickerState.isPresented
+            && conversationDragState.activeSubject == nil
+    }
+
+    @ViewBuilder
+    private var floatingQuickNewChatOverlay: some View {
+        if showsFloatingQuickNewChatButton {
+            FloatingQuickNewChatButton(
+                pickerState: quickNewChatPickerState,
+                usesSplitLayout: usesSplitLayout,
+                verticalRatio: $settings.floatingQuickNewChatVerticalRatio,
+                onLeadingEdge: $settings.floatingQuickNewChatOnLeadingEdge,
+                accessibilityTargetName: settings.quickNewChatTargetSummary(from: ProjectCacheManager.shared.loadProjects()),
+                buildOptions: {
+                    if layoutGeometry.width > 0 && layoutGeometry.height > 0 {
+                        quickNewChatPickerState.containerSize = CGSize(
+                            width: layoutGeometry.width,
+                            height: layoutGeometry.height + layoutGeometry.topSafeArea + layoutGeometry.bottomSafeArea
+                        )
+                        quickNewChatPickerState.topSafeArea = layoutGeometry.topSafeArea
+                        quickNewChatPickerState.bottomSafeArea = layoutGeometry.bottomSafeArea
+                    }
+                    return buildQuickNewChatPickerOptions()
+                },
+                onTap: handleFloatingQuickNewChatTapped,
+                onSelectOption: handleQuickNewChatPickerSelect
+            )
+            .transition(.scale(scale: 0.85).combined(with: .opacity))
+        }
     }
     
     /// Wide screens (iPad / unfolded iPhone Duo landscape): the conversation list column is the
@@ -868,6 +836,7 @@ public struct ConversationListView: View {
                 if let url = AppSettings.shared.gatewayURL {
                     APIClient.shared.notifySessionFocus(cascadeId: item.id, baseURL: url)
                 }
+                guard !item.isSideQuestion else { return }
                 Task {
                     if let url = AppSettings.shared.gatewayURL {
                         await APIClient.shared.markConversationAsRead(

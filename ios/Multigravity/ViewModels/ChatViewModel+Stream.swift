@@ -216,12 +216,10 @@ extension ChatViewModel {
         // Live WS frame arrived: clear any stale cache / sync banner immediately and briefly show green "已同步".
         let wasSyncPillVisible = self.isSyncingLive || self.isShowingCachedMessages || self.syncFailureWhileCached || self.isRetryingSync
         self.markLiveSyncCompleted(wasVisible: wasSyncPillVisible)
-        let incomingAttentionRev = payload.attentionRev ?? 0
-        if incomingAttentionRev > self.ackedAttentionRev {
-            self.ackedAttentionRev = incomingAttentionRev
-        }
-        let staleAttentionFrame = self.attentionDismissInFlight > 0
-            || (self.ackedAttentionRev > 0 && incomingAttentionRev < self.ackedAttentionRev)
+        let staleAttentionFrame = self.shouldIgnoreStaleAttentionFrame(
+            incomingRev: payload.attentionRev ?? 0,
+            incomingSteps: payload.totalSteps ?? self.stepCount
+        )
         let incomingErrorDismissed = payload.errorDismissed ?? false
         if incomingErrorDismissed || !staleAttentionFrame {
             if self.errorDismissed != incomingErrorDismissed {
@@ -234,12 +232,21 @@ extension ChatViewModel {
                 self.interactionDismissed = incomingInteractionDismissed
             }
         }
-        let existingClientMaxStep = self.messages.compactMap { self.extractStepIndex(from: $0) }.max() ?? -1
         if !self.messages.isEmpty {
+            var existingClientMaxStep = -1
+            for msg in self.messages {
+                if let idx = self.extractStepIndex(from: msg), idx > existingClientMaxStep {
+                    existingClientMaxStep = idx
+                }
+            }
             if let rawMessages = payload.messages {
-                let incomingMaxStep = rawMessages.compactMap {
-                    $0.stepIndex ?? ($0.id.hasPrefix("step-") ? Int($0.id.dropFirst(5)) : nil)
-                }.max() ?? -1
+                var incomingMaxStep = -1
+                for item in rawMessages {
+                    let step = item.stepIndex ?? (item.id.hasPrefix("step-") ? Int(item.id.dropFirst(5)) : nil)
+                    if let step, step > incomingMaxStep {
+                        incomingMaxStep = step
+                    }
+                }
                 if self.shouldIgnoreStaleStepRegression(
                     incomingMaxStep: incomingMaxStep,
                     clientMaxStep: existingClientMaxStep
@@ -337,6 +344,10 @@ extension ChatViewModel {
         let incomingSides = payload.sideQuestions ?? []
         if self.sideQuestions != incomingSides {
             self.sideQuestions = incomingSides
+        }
+        let incomingCIRuns = payload.ciRuns ?? []
+        if self.ciRuns != incomingCIRuns {
+            self.ciRuns = incomingCIRuns
         }
         
         if let title = payload.title?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -667,8 +678,11 @@ extension ChatViewModel {
         
         if let cp = payload.canProceed {
             if !self.isRunning && !self.isAwaitingResponse {
-                self.proceedDismissed = (payload.proceedDismissed ?? false) || activityManager.isProceedDismissed(cascadeId: cascadeId, stepCount: self.stepCount)
-                self.updateProceedState(canProceed: cp, artifactUri: payload.proceedArtifactUri)
+                let incomingProceedDismissed = (payload.proceedDismissed ?? false) || activityManager.isProceedDismissed(cascadeId: cascadeId, stepCount: self.stepCount)
+                if incomingProceedDismissed || !staleAttentionFrame {
+                    self.proceedDismissed = incomingProceedDismissed
+                }
+                self.updateProceedState(canProceed: cp && !self.proceedDismissed, artifactUri: payload.proceedArtifactUri)
             } else {
                 self.proceedDismissed = false
                 self.updateProceedState(canProceed: false, artifactUri: nil)
@@ -688,7 +702,7 @@ extension ChatViewModel {
                     if statusString != "CASCADE_RUN_STATUS_RUNNING" {
                         if self.isRunning { self.isRunning = false }
                         if let cp = payload.canProceed {
-                            self.updateProceedState(canProceed: cp, artifactUri: payload.proceedArtifactUri)
+                            self.updateProceedState(canProceed: cp && !self.proceedDismissed, artifactUri: payload.proceedArtifactUri)
                         }
                     }
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -785,7 +799,12 @@ extension ChatViewModel {
             isError: isStreamError
         )
         
-        let toCache = self.messages.filter { $0.id != self.pendingOptimisticMessageId && !$0.id.hasPrefix("optimistic-") }
+        let isAllKnownServerTailFastPath = didUseTailFastPath
+            && self.pendingOptimisticMessageId == nil
+            && self.knownServerMessageIds.count == self.messages.count
+        let toCache: [ChatMessage] = isAllKnownServerTailFastPath
+            ? self.messages
+            : self.messages.filter { $0.id != self.pendingOptimisticMessageId && !$0.id.hasPrefix("optimistic-") }
         cacheManager.saveSession(CachedChatSession(
             cascadeId: cascadeId,
             status: statusString,
@@ -818,7 +837,7 @@ extension ChatViewModel {
             sideQuestions: self.sideQuestions.isEmpty ? nil : self.sideQuestions,
             historyEpoch: self.historyEpoch
         ))
-        if self.pendingOptimisticMessageId == nil && !(didUseTailFastPath && self.knownServerMessageIds.count == toCache.count) {
+        if self.pendingOptimisticMessageId == nil && !isAllKnownServerTailFastPath && !(didUseTailFastPath && self.knownServerMessageIds.count == toCache.count) {
             self.knownServerMessageIds = Set(toCache.map(\.id))
         }
         
@@ -968,10 +987,13 @@ extension ChatViewModel {
                     guard ConnectionManager.shared.isVpnActive, !ConnectionManager.shared.isDirectWifi else {
                         return false
                     }
-                    guard let lanKey = NetworkStatus.normalizedEndpointKey(settings.lanServerURL) else {
+                    let hasDirectCandidate = (NetworkStatus.normalizedEndpointKey(settings.lanServerURL) != nil)
+                        || (settings.customServerURL.map { NetworkTransport.isLocalOrPrivateHost($0) } ?? false)
+                    guard hasDirectCandidate else {
                         return false
                     }
-                    return NetworkStatus.normalizedEndpointKey(settings.activeServerURL) != lanKey
+                    let activeIsPrivateDirect = settings.activeServerURL.map { NetworkTransport.isLocalOrPrivateHost($0) } ?? false
+                    return !activeIsPrivateDirect
                 }()
                 if probeStale || needsVpnLanCheck || (!cascadeId.isEmpty && streamClient.status != .connected) {
                     Task {

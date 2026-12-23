@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-public enum TableColumnAlignment: Sendable, Equatable {
+public nonisolated enum TableColumnAlignment: Sendable, Equatable {
     case leading
     case center
     case trailing
@@ -23,7 +23,7 @@ public enum TableColumnAlignment: Sendable, Equatable {
     }
 }
 
-public enum MarkdownAlertType: String, Sendable, CaseIterable {
+public nonisolated enum MarkdownAlertType: String, Sendable, CaseIterable {
     case note
     case tip
     case important
@@ -61,7 +61,7 @@ public enum MarkdownAlertType: String, Sendable, CaseIterable {
     }
 }
 
-public enum MarkdownBlock: Identifiable, Equatable {
+public nonisolated enum MarkdownBlock: Identifiable, Equatable, Sendable {
     case frontmatter(id: String, rawContent: String, lineCount: Int)
     case heading(id: String, level: Int, text: String)
     case divider(id: String)
@@ -72,6 +72,7 @@ public enum MarkdownBlock: Identifiable, Equatable {
     case orderedList(id: String, startIndex: Int, items: [String])
     case alert(id: String, type: MarkdownAlertType, content: String)
     case blockquote(id: String, content: String)
+    case details(id: String, summary: String, content: String, isOpen: Bool, isClosed: Bool = true)
     case paragraph(id: String, text: String)
     case image(id: String, alt: String, url: String)
     case agentEmbed(id: String, src: String)
@@ -91,6 +92,7 @@ public enum MarkdownBlock: Identifiable, Equatable {
         case .orderedList(let id, _, _): return id
         case .alert(let id, _, _): return id
         case .blockquote(let id, _): return id
+        case .details(let id, _, _, _, _): return id
         case .paragraph(let id, _): return id
         case .image(let id, _, _): return id
         case .agentEmbed(let id, _): return id
@@ -101,7 +103,7 @@ public enum MarkdownBlock: Identifiable, Equatable {
     }
 }
 
-public struct MarkdownCarouselSlide: Identifiable, Sendable, Equatable {
+public nonisolated struct MarkdownCarouselSlide: Identifiable, Sendable, Equatable {
     public let id: String
     public let title: String?
     public let content: String
@@ -113,7 +115,7 @@ public struct MarkdownCarouselSlide: Identifiable, Sendable, Equatable {
     }
 }
 
-final class MarkdownBlockCache: @unchecked Sendable {
+nonisolated final class MarkdownBlockCache: @unchecked Sendable {
     static let shared = MarkdownBlockCache()
 
     private struct CacheEntry {
@@ -144,15 +146,24 @@ final class MarkdownBlockCache: @unchecked Sendable {
     private var generationCounter: UInt64 = 0
     private var storage: [String: CacheEntry] = [:]
     private var prefixEntries: [PrefixEntry] = []
+    /// 1-slot exact-match cache for active streaming frames so redundant SwiftUI body
+    /// re-evaluations with unchanged text return in O(1) without re-scanning/re-parsing the tail.
+    private var lastStreamingEntry: (rawText: String, blocks: [MarkdownBlock])? = nil
     private var memoryWarningObserver: NSObjectProtocol?
 
     private init() {
-        memoryWarningObserver = NotificationCenter.default.addObserver(
-            forName: UIApplication.didReceiveMemoryWarningNotification,
-            object: nil,
-            queue: nil
-        ) { [weak self] _ in
-            self?.clearAll()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let obs = NotificationCenter.default.addObserver(
+                forName: UIApplication.didReceiveMemoryWarningNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                self?.clearAll()
+            }
+            self.lock.lock()
+            self.memoryWarningObserver = obs
+            self.lock.unlock()
         }
     }
 
@@ -160,6 +171,7 @@ final class MarkdownBlockCache: @unchecked Sendable {
         lock.lock()
         storage.removeAll(keepingCapacity: false)
         prefixEntries.removeAll(keepingCapacity: false)
+        lastStreamingEntry = nil
         totalCachedChars = 0
         lock.unlock()
     }
@@ -170,6 +182,12 @@ final class MarkdownBlockCache: @unchecked Sendable {
     /// the completed-message exact cache.
     func streamingBlocks(for rawText: String) -> [MarkdownBlock] {
         if rawText.isEmpty { return [] }
+        lock.lock()
+        if let slot = lastStreamingEntry, slot.rawText == rawText {
+            lock.unlock()
+            return slot.blocks
+        }
+        lock.unlock()
         let text = rawText.contains("\r")
             ? rawText.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
             : rawText
@@ -242,11 +260,34 @@ final class MarkdownBlockCache: @unchecked Sendable {
             rawTail,
             isInsideOpenFenceOrMath: scan.endsInsideOpenFenceOrMath
         )
-        let tailBlocks = MarkdownParser.parse(stabilizedTail, startBlockIdx: prefixBlocks.count)
-        return prefixBlocks + tailBlocks
+        let tailBlocks = MarkdownParser.parse(stabilizedTail, startBlockIdx: prefixBlocks.count, isStreaming: true)
+        let result = prefixBlocks + tailBlocks
+        lock.lock()
+        lastStreamingEntry = (rawText: rawText, blocks: result)
+        lock.unlock()
+        return result
     }
 
-    func blocks(for rawText: String, cacheExactResult: Bool = true) -> [MarkdownBlock] {
+    func prewarmCompletedMessages(_ texts: [String], maxTotalChars budget: Int = 120_000) {
+        guard !texts.isEmpty, budget > 0 else { return }
+        var consumed = 0
+        for raw in texts {
+            let trimmedCount = raw.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count
+            guard trimmedCount >= 80, trimmedCount <= 48_000 else { continue }
+            guard consumed + trimmedCount <= budget else { break }
+            let normalized = raw.contains("\r")
+                ? raw.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+                : raw
+            lock.lock()
+            let alreadyCached = storage[normalized] != nil
+            lock.unlock()
+            if alreadyCached { continue }
+            _ = blocks(for: normalized, cacheExactResult: true, updatePrefixCache: false)
+            consumed += trimmedCount
+        }
+    }
+
+    func blocks(for rawText: String, cacheExactResult: Bool = true, updatePrefixCache: Bool = true) -> [MarkdownBlock] {
         if rawText.isEmpty { return [] }
         let text = rawText.contains("\r")
             ? rawText.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
@@ -351,7 +392,7 @@ final class MarkdownBlockCache: @unchecked Sendable {
                 totalCachedChars += textChars
             }
 
-            if let pEntry = updatedPrefixEntry, pEntry.prefixUTF8Count <= maxPrefixCacheChars {
+            if updatePrefixCache, let pEntry = updatedPrefixEntry, pEntry.prefixUTF8Count <= maxPrefixCacheChars {
                 prefixEntries.removeAll { $0.prefix == pEntry.prefix }
                 prefixEntries.insert(pEntry, at: 0)
                 if prefixEntries.count > maxPrefixEntries {
@@ -385,6 +426,7 @@ final class MarkdownBlockCache: @unchecked Sendable {
         var mathCloseToken = "$$"
         var openMathEnvName: String? = nil
         var openMathEnvDepth = 0
+        var detailsDepth = 0
         var hasCompletedContent = hasCompletedPrefix
         var lastSafeIndex: String.Index? = nil
         var allowSafeSplits = canComputeSafeSplit
@@ -487,14 +529,14 @@ final class MarkdownBlockCache: @unchecked Sendable {
             }
 
             if trimmed.isEmpty {
-                if allowSafeSplits && hasCompletedContent && newlineIdx != nil && afterLine < text.endIndex {
+                if allowSafeSplits && hasCompletedContent && detailsDepth == 0 && newlineIdx != nil && afterLine < text.endIndex {
                     lastSafeIndex = afterLine
                 }
                 lineStart = afterLine
                 continue
             }
 
-            if MarkdownParser.isStyleTagStart(trimmed) {
+            if detailsDepth == 0 && MarkdownParser.isStyleTagStart(trimmed) {
                 if !trimmed.lowercased().contains("</style>") {
                     inStyle = true
                 } else {
@@ -538,6 +580,16 @@ final class MarkdownBlockCache: @unchecked Sendable {
                 continue
             }
 
+            if detailsDepth > 0 || MarkdownDetailsScanner.isDetailsTagStart(trimmed) {
+                let lineString = String(lineSub)
+                if detailsDepth == 0 && MarkdownDetailsScanner.isDetailsTagStart(trimmed) && !lineString.contains(">") {
+                    // Multi-line `<details\n open>` opener or streaming stub — prevent splits inside it while keeping prior splits intact.
+                    detailsDepth += 1
+                } else {
+                    detailsDepth = max(0, detailsDepth + MarkdownDetailsScanner.detailsDepthDelta(in: lineString))
+                }
+            }
+
             hasCompletedContent = true
             lineStart = afterLine
         }
@@ -556,7 +608,7 @@ final class MarkdownBlockCache: @unchecked Sendable {
 /// 3. 表格逐行流式输出时，未闭合的 `| col1 | col2` 先被解析成独立段落出现在表格下方、闭合 `|` 后又消失并入表格；
 /// 4. 行首半截块级标记（`#`、`##`、`-`、`*`、`1.`、`>`）短暂生成占位段落随后变形。
 /// 处于未闭合代码块（``` / ~~~）或数学块内时完全不做干预；流式结束瞬间回落到 100% 原始文本。
-enum StreamingMarkdownStabilizer {
+nonisolated enum StreamingMarkdownStabilizer {
     static func stabilize(_ text: String) -> String {
         guard !text.isEmpty else { return text }
         return stabilizeTail(text, isInsideOpenFenceOrMath: isInsideOpenFenceOrMath(text))
@@ -575,8 +627,8 @@ enum StreamingMarkdownStabilizer {
         let lastLine = String(text[lastLineStart...])
         let trimmedLast = lastLine.trimmingCharacters(in: .whitespaces)
 
-        // 1. 行首仅有未写完的块级语法前缀（尚无正文）：暂隐该半截尾行，避免先出现一段原始 "##"/"-"/"1."/"``"/"--" 再变形跳动
-        if isBareBlockMarkerStub(trimmedLast) {
+        // 1. 行首仅有未写完的块级语法前缀（尚无正文）：暂隐该半截尾行，避免先出现一段原始 "##"/"-"/"1."/"``"/"--"/"<details" 再变形跳动
+        if isBareBlockMarkerStub(trimmedLast) || MarkdownDetailsScanner.isIncompleteDetailsOrSummaryTagStub(trimmedLast) {
             if let nl = lastNewlineIdx {
                 return String(text[..<nl])
             }

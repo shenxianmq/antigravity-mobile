@@ -352,7 +352,7 @@
   text-decoration: none;
   font-family: var(--font-mono);
   font-size: 13.5px;
-  vertical-align: middle;
+  vertical-align: -2px;
 }
 .file-link:hover {
   text-decoration: underline;
@@ -978,6 +978,54 @@ html.mgy-floating-composer .ios-input-bar .textfield-wrapper.has-inline-mic {
   transform: scale(1.03);
 }
 
+.btn-action-circle.send-mode.charging-immediate,
+.btn-action-circle.send-mode.charging-queue {
+  position: relative;
+  transform: scale(0.92);
+  color: #ffffff;
+}
+
+.btn-action-circle.send-mode.charging-immediate {
+  background-color: #d97706;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.34);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .btn-action-circle.send-mode.charging-immediate {
+    background-color: #f59e0b;
+    box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.38);
+  }
+}
+
+:root[data-theme="dark"] .btn-action-circle.send-mode.charging-immediate {
+  background-color: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.38);
+}
+
+.btn-action-circle.send-mode.charging-queue {
+  background-color: var(--ios-indigo);
+  box-shadow: 0 0 0 3px rgba(94, 92, 230, 0.36);
+}
+
+.btn-action-circle.send-mode.charging-immediate .icon-send,
+.btn-action-circle.send-mode.charging-queue .icon-send {
+  display: none !important;
+}
+
+.btn-action-circle.send-mode.charging-immediate .icon-send-immediate {
+  display: block !important;
+}
+
+.btn-action-circle.send-mode.charging-queue .icon-send-queue {
+  display: block !important;
+}
+
+.settings-delivery-strategy-hint {
+  display: block;
+  margin-top: 6px;
+  line-height: 1.45;
+}
+
 .btn-action-circle.stop-mode {
   background-color: var(--ios-quaternary-bg);
   color: var(--ios-red);
@@ -1138,10 +1186,13 @@ html.mgy-floating-composer .ios-input-bar .textfield-wrapper.has-inline-mic {
 
 .voice-wave-bar {
   width: 3px;
-  height: 4px;
+  height: 24px;
   border-radius: 1.5px;
   background-color: var(--ios-indigo);
-  transition: height 0.08s ease-out;
+  transform: scaleY(0.167);
+  transform-origin: center;
+  will-change: transform;
+  transition: transform 0.08s ease-out;
 }
 
 .voice-call-card.ai-speaking .voice-wave-bar {
@@ -1159,6 +1210,12 @@ html.mgy-floating-composer .ios-input-bar .textfield-wrapper.has-inline-mic {
   gap: 7px;
 }
 
+.voice-speed-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
 .voice-pill-btn {
   height: 28px;
   padding: 0 8px;
@@ -1169,6 +1226,59 @@ html.mgy-floating-composer .ios-input-bar .textfield-wrapper.has-inline-mic {
   font-size: 11px;
   font-weight: 700;
   cursor: pointer;
+}
+
+.voice-name-popover {
+  position: absolute;
+  inset-inline-end: 0;
+  bottom: calc(100% + 8px);
+  min-width: 152px;
+  max-height: 240px;
+  overflow-y: auto;
+  border-radius: 14px;
+  background-color: var(--ios-secondary-bg);
+  border: 0.75px solid var(--ios-separator);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.24);
+  padding: 6px 0;
+  z-index: 60;
+}
+
+.voice-name-popover-title {
+  padding: 4px 12px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ios-secondary-label);
+  border-bottom: 0.5px solid var(--ios-separator);
+}
+
+.voice-name-popover-list {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 0 0;
+}
+
+.voice-name-popover-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--ios-label);
+  padding: 7px 12px;
+  font-size: 13px;
+  text-align: start;
+  cursor: pointer;
+}
+
+.voice-name-popover-item:hover {
+  background-color: var(--ios-quaternary-bg);
+}
+
+.voice-name-popover-item.active {
+  color: #6366f1;
+  font-weight: 600;
 }
 
 .voice-circle-btn {

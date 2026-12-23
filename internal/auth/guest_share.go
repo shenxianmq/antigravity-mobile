@@ -10,9 +10,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
+
+	"antigravity-mobile/internal/i18n"
 )
 
 const (
@@ -200,8 +203,13 @@ func (s *GuestShareStore) SetCallbacks(onExpired, onRevoked, onUpdated func(shar
 }
 
 func (s *GuestShareStore) now() time.Time {
-	if s != nil && s.nowFn != nil {
-		return s.nowFn()
+	if s != nil {
+		s.mu.RLock()
+		fn := s.nowFn
+		s.mu.RUnlock()
+		if fn != nil {
+			return fn()
+		}
 	}
 	return time.Now()
 }
@@ -327,14 +335,9 @@ func (s *GuestShareStore) Create(p CreateGuestShareParams) (share *GuestShare, r
 	if origPreset == "" {
 		origPreset = "inherit"
 	}
+	// Leave Title empty when the host did not supply a real conversation title
+	// so each guest client renders its own localized fallback in the viewer's language.
 	title := strings.TrimSpace(p.Title)
-	if title == "" {
-		if p.FromTurnNumber > 0 {
-			title = fmt.Sprintf("共享对话 · 第 %d 轮起", p.FromTurnNumber)
-		} else {
-			title = "共享对话"
-		}
-	}
 
 	now := s.now()
 	exp := now.Add(ttl)
@@ -691,13 +694,33 @@ func (s *GuestShareStore) ValidateGuestToken(rawToken string) (*GuestShare, stri
 	tokHash := HashToken(rawToken)
 	now := s.now()
 
-	s.mu.Lock()
+	// Fast path under RLock: reject unknown tokens and serve still-active shares without
+	// contending the exclusive write lock (prevents unauthenticated mgyg_ flood lock contention).
+	s.mu.RLock()
 	id, ok := s.shareIDByTokenHash[tokHash]
+	if !ok {
+		s.mu.RUnlock()
+		return nil, "invalid"
+	}
+	sh, exists := s.sharesByID[id]
+	if !exists {
+		s.mu.RUnlock()
+		return nil, "invalid"
+	}
+	if sh.Status == GuestShareStatusActive && now.Before(sh.ExpiresAt) {
+		snap := cloneShareLocked(sh, now)
+		s.mu.RUnlock()
+		return snap, ""
+	}
+	s.mu.RUnlock()
+
+	s.mu.Lock()
+	id, ok = s.shareIDByTokenHash[tokHash]
 	if !ok {
 		s.mu.Unlock()
 		return nil, "invalid"
 	}
-	sh, exists := s.sharesByID[id]
+	sh, exists = s.sharesByID[id]
 	if !exists {
 		s.mu.Unlock()
 		return nil, "invalid"
@@ -890,4 +913,29 @@ func (s *GuestShareStore) DrainForShutdown() []*GuestShare {
 	s.shareIDByTokenHash = make(map[string]string)
 	s.mu.Unlock()
 	return active
+}
+
+func resolveAuthRequestLang(r *http.Request) string {
+	if r == nil {
+		return i18n.GetLang()
+	}
+	cookieVal := ""
+	if c, err := r.Cookie("mgy_lang"); err == nil && c != nil {
+		cookieVal = c.Value
+	}
+	queryLang := ""
+	if r.URL != nil {
+		queryLang = r.URL.Query().Get("lang")
+	}
+	return i18n.ResolveHTTPLang(
+		r.Header.Get("X-Mgy-Lang"),
+		queryLang,
+		cookieVal,
+		r.Header.Get("Accept-Language"),
+	)
+}
+
+// GuestShareExpiredMessage returns the 20-language user-facing message for share_expired responses.
+func GuestShareExpiredMessage(lang string) string {
+	return i18n.CatFor(lang, "auth.guest_share.share_paused_after_timeout_ask_the_h")
 }

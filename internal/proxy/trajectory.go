@@ -663,9 +663,10 @@ func (p *Proxy) handleCascadeMessages(w http.ResponseWriter, r *http.Request) {
 		p.TryDispatchManagedQueueAsync(cascadeID, &details)
 	}
 	details.ContextMeter = applyTrajectoryContextEnrichmentForLang(
-		withLastActivityAt(
+		withActivityTimestamps(
 			p.fetchUpstreamGeneratorMetadataContext(r.Context(), cascadeID, port, token),
 			lastActivityAt,
+			extractLastModelCallAt(rawResp.Trajectory.Steps),
 		),
 		rawResp.Trajectory.Steps,
 		details.AllMessages,
@@ -868,6 +869,7 @@ func (p *Proxy) handleCascadeMessages(w http.ResponseWriter, r *http.Request) {
 		ErrorDismissed:          details.ErrorDismissed,
 		InteractionDismissed:    details.InteractionDismissed,
 		AttentionDismissed:      details.AttentionDismissed,
+		AttentionRev:            details.AttentionRev,
 		ProceedArtifactURI:      details.ProceedArtifactURI,
 		PendingInteraction:      pendingInteraction,
 		Swarm:                   p.ApplySwarmBriefTranslation(cascadeID, GetSwarmBrief(cascadeID), extractRequestLangHint(r), true),
@@ -881,6 +883,7 @@ func (p *Proxy) handleCascadeMessages(w http.ResponseWriter, r *http.Request) {
 		LiveTextTranslations:    liveTranslations,
 		IsScheduledTask:         details.IsScheduledTask,
 		IsCloud:                 p.IsCloudCascade(cascadeID),
+		CIRuns:                  p.cachedCIRunsForCascade(&details),
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)

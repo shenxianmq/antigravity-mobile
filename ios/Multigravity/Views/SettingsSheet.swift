@@ -928,7 +928,7 @@ public struct SettingsSheet: View {
                                 .font(.subheadline)
                                 .foregroundColor(.secondary)
                                 .fixedSize()
-                            Image(systemName: "arrow.up.right.square")
+                            Image(systemName: "arrow.up.forward.square")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
@@ -950,7 +950,7 @@ public struct SettingsSheet: View {
                                 .font(.subheadline)
                                 .foregroundColor(.secondary)
                                 .fixedSize()
-                            Image(systemName: "arrow.up.right.square")
+                            Image(systemName: "arrow.up.forward.square")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
@@ -1057,13 +1057,23 @@ public struct SettingsSheet: View {
                   openedProfileId == GatewayProfileStore.shared.activeProfileId else {
                 return
             }
+            var didEditEndpoint = false
             let normCustom = normalizeURLString(customAddress)
             if normCustom != initialCustomAddress && normCustom != (settings.customServerURL ?? "") {
                 settings.customServerURL = normCustom.isEmpty ? nil : normCustom
+                didEditEndpoint = true
             }
             let normLan = normalizeURLString(lanAddress)
             if normLan != initialLanAddress && normLan != (settings.lanServerURL ?? "") {
-                settings.lanServerURL = normLan.isEmpty ? nil : normLan
+                settings.setUserLanServerURL(normLan.isEmpty ? nil : normLan)
+                didEditEndpoint = true
+            }
+            if didEditEndpoint {
+                settings.syncWidgetConfiguration(reloadWidget: false)
+                connectionManager.invalidatePreferredEndpointForCurrentNetwork()
+                Task { @MainActor in
+                    await ConnectionManager.shared.probeEndpoints(forceLanProbe: true, ignoreRememberedPreference: true)
+                }
             }
         }
         .task {
@@ -1289,7 +1299,9 @@ public struct SettingsSheet: View {
         lanAddress = normalized
         initialLanAddress = normalized
         openedProfileId = GatewayProfileStore.shared.activeProfileId
-        settings.lanServerURL = normalized.isEmpty ? nil : normalized
+        settings.setUserLanServerURL(normalized.isEmpty ? nil : normalized)
+        settings.syncWidgetConfiguration(reloadWidget: false)
+        connectionManager.invalidatePreferredEndpointForCurrentNetwork()
         scheduleProbeEndpoints()
     }
 
@@ -1340,6 +1352,7 @@ public struct SettingsSheet: View {
         cfAccessHasSaved = settings.hasCloudflareAccessCredentials
         cfAccessSavedFeedback = true
         UINotificationFeedbackGenerator().notificationOccurred(.success)
+        connectionManager.invalidatePreferredEndpointForCurrentNetwork()
         scheduleProbeEndpoints()
     }
 
@@ -1350,6 +1363,7 @@ public struct SettingsSheet: View {
         cfAccessHasSaved = false
         cfAccessSavedFeedback = false
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        connectionManager.invalidatePreferredEndpointForCurrentNetwork()
         scheduleProbeEndpoints()
     }
 
@@ -1371,6 +1385,7 @@ public struct SettingsSheet: View {
         } else {
             settings.syncWidgetConfiguration(reloadWidget: false)
         }
+        connectionManager.invalidatePreferredEndpointForCurrentNetwork()
         scheduleProbeEndpoints()
     }
 
@@ -1379,7 +1394,7 @@ public struct SettingsSheet: View {
         probeTask = Task {
             try? await Task.sleep(nanoseconds: 500_000_000)
             guard !Task.isCancelled else { return }
-            await connectionManager.probeEndpoints(forceLanProbe: true)
+            await connectionManager.probeEndpoints(forceLanProbe: true, ignoreRememberedPreference: true)
         }
     }
 
@@ -1412,7 +1427,8 @@ public struct SettingsSheet: View {
     }
 
     private var chatInterfaceSummary: String {
-        let otherCustomized = !settings.showToolExecutionDetails
+        let otherCustomized = settings.userBubbleStyle != .indigo
+            || !settings.showToolExecutionDetails
             || !settings.showAlwaysContextMeter
             || settings.newChatLaunchpadEnabled
             || !settings.modelPickerQuotaEnabled
@@ -1434,7 +1450,6 @@ public struct SettingsSheet: View {
         let isImmediate = settings.messageDeliveryStrategy == "immediate"
         let anyCustomized = settings.useFloatingComposer
             || settings.useGlassAttachmentPopover
-            || settings.showInputBarPermissionChip
             || settings.enableVoiceMode
             || (!isImmediate && settings.managedQueueMergeEnabled)
             || settings.confirmBeforeStop
@@ -1649,10 +1664,10 @@ extension SettingsSheet {
         let q = settingsSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let entries: [(id: String, title: String, keywords: String)] = {
             var list: [(id: String, title: String, keywords: String)] = [
-                ("homeList", String(localized: "首页界面"), "home interface home list title quota group workspace folder status filter git branch pace cursor host 首页 界面 列表 标题 配额 分组 工作区 状态 筛选 分支 标签 配额条 匀速 刻度 主机名"),
-                ("chatInterface", String(localized: "对话界面"), "chat interface task assist overview hub top bar badge floating pill bottom bar tool details context meter launchpad model picker quota window 对话 界面 任务辅助 顶栏徽标 悬浮胶囊 概览 浮层 底部任务栏 工具 详情 上下文 胶囊 启动台 模型 余量 窗口"),
-                ("inputInteraction", String(localized: "输入与交互"), "input interaction floating composer glass attachment popover permission chip voice call dictation queue merge confirm stop 输入 交互 悬浮输入框 气泡 附件 权限胶囊 语音 通话 听写 队列 合并 停止 二次确认"),
-                ("perm", String(localized: "Agent 权限模式"), "permission preset request review auto turbo sandbox 权限 审批 沙箱 全自动"),
+                ("homeList", String(localized: "首页界面"), "home interface home list title quota group workspace folder status filter git branch pace cursor host aggregate project icon 首页 界面 列表 标题 配额 分组 工作区 状态 筛选 分支 标签 配额条 匀速 刻度 主机名 项目聚合 聚合 卡片 图标"),
+                ("chatInterface", String(localized: "对话界面"), "chat interface bubble color style indigo gray blue iceblue sage teal warm task assist overview hub top bar badge floating pill bottom bar tool details context meter launchpad model picker quota window 对话 界面 气泡 配色 颜色 经典靛蓝 柔和灰 沉稳蓝 雾蓝灰 松雾绿 深松石 暖沙纸 任务辅助 顶栏徽标 悬浮胶囊 概览 浮层 底部任务栏 工具 详情 上下文 胶囊 启动台 模型 余量 窗口"),
+                ("inputInteraction", String(localized: "输入与交互"), "input interaction floating composer glass attachment popover voice call voice name dictation queue merge confirm stop 输入 交互 悬浮输入框 气泡 附件 语音 通话 音色 听写 队列 合并 停止 二次确认"),
+                ("perm", String(localized: "Agent 权限模式"), "permission permission chip preset request review auto turbo sandbox 权限 权限胶囊 审批 沙箱 全自动"),
                 ("mcp", String(localized: "MCP 工具与技能看板"), "mcp skills plugins automations 技能 插件 定时任务"),
                 ("ai", String(localized: "AI 辅助与生命周期 Hooks"), "ai assist hooks prompt rehydrate engine api key 钩子 回灌 提示词 智能辅助 推理引擎"),
                 ("liveActivity", String(localized: "灵动岛与实时活动"), "live activity dynamic island lock screen stop approve button summary 灵动岛 实时活动 锁屏 停止 审批 按钮 标题 摘要"),

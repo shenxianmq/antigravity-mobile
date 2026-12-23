@@ -56,12 +56,15 @@ extension ChatViewModel {
             self.workspaceName = ws
         }
         let healed = self.sanitizeMessageOrder(cached.messages)
-        self.messages = healed
-        if !healed.isEmpty {
-            self.isLoading = false
-        }
+        self.isSuppressingTurnCountSync = true
         if let outline = cached.turnOutline, !outline.isEmpty {
             self.turnOutline = outline
+        }
+        self.messages = healed
+        self.isSuppressingTurnCountSync = false
+        self.syncTurnsCountIfNeeded()
+        if !healed.isEmpty {
+            self.isLoading = false
         }
         self.duration = cached.duration
         self.stepCount = cached.stepCount
@@ -290,10 +293,13 @@ extension ChatViewModel {
                 self.workspaceName = ws
             }
             let healed = self.sanitizeMessageOrder(cached.messages)
-            self.messages = healed
+            self.isSuppressingTurnCountSync = true
             if let outline = cached.turnOutline, !outline.isEmpty {
                 self.turnOutline = outline
             }
+            self.messages = healed
+            self.isSuppressingTurnCountSync = false
+            self.syncTurnsCountIfNeeded()
             self.duration = cached.duration
             self.stepCount = cached.stepCount
             self.totalTools = cached.totalTools
@@ -474,6 +480,10 @@ extension ChatViewModel {
             if self.sideQuestions != incomingSides {
                 self.sideQuestions = incomingSides
             }
+            let incomingCIRuns = result.ciRuns ?? []
+            if self.ciRuns != incomingCIRuns {
+                self.ciRuns = incomingCIRuns
+            }
             
             if let outline = result.turnOutline {
                 if self.turnOutline != outline {
@@ -583,15 +593,33 @@ extension ChatViewModel {
                 }
             }
             
+            let staleAttentionFrame = self.shouldIgnoreStaleAttentionFrame(
+                incomingRev: result.attentionRev,
+                incomingSteps: result.totalSteps
+            )
+            if result.errorDismissed || !staleAttentionFrame {
+                if self.errorDismissed != result.errorDismissed {
+                    self.errorDismissed = result.errorDismissed
+                }
+            }
+            if result.interactionDismissed || !staleAttentionFrame || result.pendingInteraction == nil {
+                if self.interactionDismissed != result.interactionDismissed {
+                    self.interactionDismissed = result.interactionDismissed
+                }
+            }
+
             if !self.isRunning && !self.isAwaitingResponse {
-                self.proceedDismissed = result.proceedDismissed || activityManager.isProceedDismissed(cascadeId: cascadeId, stepCount: result.totalSteps)
-                self.updateProceedState(canProceed: result.canProceed, artifactUri: result.proceedArtifactUri)
+                let incomingProceedDismissed = result.proceedDismissed || activityManager.isProceedDismissed(cascadeId: cascadeId, stepCount: result.totalSteps)
+                if incomingProceedDismissed || !staleAttentionFrame {
+                    self.proceedDismissed = incomingProceedDismissed
+                }
+                self.updateProceedState(canProceed: result.canProceed && !self.proceedDismissed, artifactUri: result.proceedArtifactUri)
             } else {
                 self.proceedDismissed = false
                 self.updateProceedState(canProceed: false, artifactUri: nil)
             }
             
-            if self.isRunning {
+            if self.isRunning && !self.interactionDismissed {
                 self.pendingInteraction = result.pendingInteraction
             } else {
                 self.pendingInteraction = nil
@@ -716,14 +744,29 @@ extension ChatViewModel {
             
             if !self.isRunning && previouslyRunning {
                 // Agent just finished turn; schedule post-turn title verification tasks
-                Task { [weak self] in
+                let refreshEpoch = startEpoch
+                let refreshCascadeId = targetCascadeId
+                postTurnRefreshTask?.cancel()
+                postTurnRefreshTask = Task { [weak self] in
                     try? await Task.sleep(nanoseconds: 1_200_000_000)
-                    guard let self else { return }
+                    guard !Task.isCancelled,
+                          GatewayRuntimeState.shared.epoch == refreshEpoch,
+                          let self,
+                          self.cascadeId == refreshCascadeId else { return }
                     await self.loadMessages(isBackgroundPoll: true)
+                    guard !Task.isCancelled,
+                          GatewayRuntimeState.shared.epoch == refreshEpoch,
+                          self.cascadeId == refreshCascadeId else { return }
                     await self.checkAndRefreshTitle()
                     
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    guard !Task.isCancelled,
+                          GatewayRuntimeState.shared.epoch == refreshEpoch,
+                          self.cascadeId == refreshCascadeId else { return }
                     await self.loadMessages(isBackgroundPoll: true)
+                    guard !Task.isCancelled,
+                          GatewayRuntimeState.shared.epoch == refreshEpoch,
+                          self.cascadeId == refreshCascadeId else { return }
                     await self.checkAndRefreshTitle()
                 }
             }

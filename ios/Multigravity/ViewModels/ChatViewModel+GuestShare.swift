@@ -2,12 +2,29 @@ import Foundation
 import UIKit
 
 extension ChatViewModel {
+    /// True while this conversation currently has an active (non-expired, non-revoked) guest share.
+    @MainActor
+    public var hasActiveGuestShare: Bool {
+        guard let share = activeGuestShare else { return false }
+        return share.isActive && !share.isEffectivelyExpired(at: Date())
+    }
+
+    /// True when the user-message context menu may offer "从此处分享对话".
+    @MainActor
+    public var canShareFromMessage: Bool {
+        !cascadeId.isEmpty && !isDraftConversation && !isSubagentSession && !hasActiveGuestShare
+    }
+
     @MainActor
     public func presentGuestShareCreatePrompt(for message: ChatMessage) {
-        guard !cascadeId.isEmpty, !isDraftConversation else { return }
+        guard canShareFromMessage else { return }
         let stepIndex = max(0, message.effectiveStepIndex ?? 0)
+        let outlineTurn = turnOutline.first(where: {
+            $0.firstMessageId == message.id || $0.startStepIndex == stepIndex
+        })?.turnIndex ?? 0
         let userMessages = messages.filter { $0.isUser }
-        let turnNum = (userMessages.firstIndex(where: { $0.id == message.id }).map { $0 + 1 }) ?? 0
+        let fallbackTurn = (userMessages.firstIndex(where: { $0.id == message.id }).map { $0 + 1 }) ?? 0
+        let turnNum = outlineTurn > 0 ? outlineTurn : fallbackTurn
         guestShareCreatePrompt = GuestShareCreatePrompt(
             cascadeId: cascadeId,
             fromStepIndex: stepIndex,

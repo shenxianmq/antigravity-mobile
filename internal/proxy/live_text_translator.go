@@ -1069,85 +1069,56 @@ func (p *Proxy) scheduleStepPlanTranslationBatch(cascadeID string, items []strin
 		llmCalls := 0
 		var lastCallErr error
 		rateLimited := false
-		if p.prefersDirectMTTranslation(targetLang) {
-			for i, item := range toTranslate {
-				if !snap.current(p) {
-					return
-				}
-				ctx, cancel := context.WithTimeout(context.Background(), liveTextSingleTimeout)
-				rawResp, mdlSpec, err := p.CallTranslationModelResponse(ctx, redactSensitiveForAI(item), nil)
+		useMachine := snap.UsesMachineRoute(targetLang)
+		for start := 0; start < len(toTranslate); start += maxLiveChunk {
+			if !snap.current(p) {
+				return
+			}
+			end := start + maxLiveChunk
+			if end > len(toTranslate) {
+				end = len(toTranslate)
+			}
+			chunkItems := toTranslate[start:end]
+			chunkIdx := make([]int, len(chunkItems))
+			for j := range chunkItems {
+				chunkIdx[j] = start + j
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), liveTextBatchTimeout)
+			if useMachine {
+				rows, err := p.translateMachine(ctx, snap.machineRouteSnapshot(targetLang), targetLang, chunkItems)
 				cancel()
-				llmCalls++
-				totalUsage.Add(mdlSpec.Usage)
-				if mdlSpec.ID != "" {
-					usedModel = mdlSpec
+				for idx, row := range rows {
+					row = finalizeMachineOutput(row, liveTextMaxStepOutputRunes, !strings.Contains(chunkItems[idx], "\n"))
+					if isTranslationAcceptable(chunkItems[idx], row, targetLang) {
+						accepted[start+idx] = row
+					}
 				}
 				if err != nil {
 					lastCallErr = err
-					if errors.Is(err, ErrAIAssistRateLimited) {
-						rateLimited = true
-						break
-					}
-					if errors.Is(err, errCustomAIAssistCircuitOpen) {
-						break
-					}
-					continue
+					break
 				}
-				if cleaned := cleanLiveTranslatedOutput(rawResp, liveTextMaxStepOutputRunes); isTranslationAcceptable(item, cleaned, targetLang) {
-					accepted[i] = cleaned
-				}
+				continue
 			}
-		} else {
-			for start := 0; start < len(toTranslate); start += maxLiveChunk {
-				if !snap.current(p) {
-					return
-				}
-				end := start + maxLiveChunk
-				if end > len(toTranslate) {
-					end = len(toTranslate)
-				}
-				chunkItems := toTranslate[start:end]
-				chunkIdx := make([]int, len(chunkItems))
-				for j := range chunkItems {
-					chunkIdx[j] = start + j
-				}
-				ctx, cancel := context.WithTimeout(context.Background(), liveTextBatchTimeout)
-				if snap.IsMachine() {
-					rows, err := p.translateMachine(ctx, snap, targetLang, chunkItems)
-					cancel()
-					for idx, row := range rows {
-						row = finalizeMachineOutput(row, liveTextMaxStepOutputRunes, !strings.Contains(chunkItems[idx], "\n"))
-						if isTranslationAcceptable(chunkItems[idx], row, targetLang) {
-							accepted[start+idx] = row
-						}
-					}
-					if err != nil {
-						lastCallErr = err
-						break
-					}
-					continue
-				}
-				prompt := buildStepPlanBatchTranslatePrompt(chunkItems, targetLang, targetLangName)
-				rawResp, mdlSpec, err := p.CallTranslationModelResponse(ctx, prompt, nil)
-				cancel()
-				llmCalls++
-				totalUsage.Add(mdlSpec.Usage)
-				if mdlSpec.ID != "" {
-					usedModel = mdlSpec
-				}
-				if err != nil {
-					lastCallErr = err
-					if errors.Is(err, ErrAIAssistRateLimited) {
-						rateLimited = true
-						break
-					}
-					if errors.Is(err, errCustomAIAssistCircuitOpen) {
-						break
-					}
-					continue
-				}
-				extractBatch(rawResp, chunkIdx)
+			prompt := buildStepPlanBatchTranslatePrompt(chunkItems, targetLang, targetLangName)
+			rawResp, mdlSpec, err := p.CallTranslationModelResponse(ctx, prompt, nil)
+			cancel()
+			llmCalls++
+			totalUsage.Add(mdlSpec.Usage)
+			if mdlSpec.ID != "" {
+				usedModel = mdlSpec
 			}
+			if err != nil {
+				lastCallErr = err
+				if errors.Is(err, ErrAIAssistRateLimited) {
+					rateLimited = true
+					break
+				}
+				if errors.Is(err, errCustomAIAssistCircuitOpen) {
+					break
+				}
+				continue
+			}
+			extractBatch(rawResp, chunkIdx)
 		}
 
 		if len(accepted) == 0 && lastCallErr != nil {
@@ -1203,7 +1174,7 @@ func (p *Proxy) scheduleStepPlanTranslationBatch(cascadeID string, items []strin
 				missingIdx = append(missingIdx, i)
 			}
 		}
-		if !snap.IsMachine() && snap.current(p) && !rateLimited && len(missingIdx) > 0 && len(missingIdx) <= maxLiveChunk {
+		if !useMachine && snap.current(p) && !rateLimited && len(missingIdx) > 0 && len(missingIdx) <= maxLiveChunk {
 			fbCtx, fbCancel := context.WithTimeout(context.Background(), liveTextBatchTimeout)
 			fbModel := p.ResolveTranslationFallbackModel(fbCtx, usedModel.Enum)
 			if fbModel != nil {
@@ -1541,9 +1512,10 @@ func (p *Proxy) scheduleFocusTranslation(cascadeID, focus, targetLang, targetLan
 		if !snap.current(p) {
 			return
 		}
-		if snap.IsMachine() {
+		useMachine := snap.UsesMachineRoute(targetLang)
+		if useMachine {
 			var rows []string
-			rows, err = p.translateMachine(ctx, snap, targetLang, []string{orig})
+			rows, err = p.translateMachine(ctx, snap.machineRouteSnapshot(targetLang), targetLang, []string{orig})
 			rawResp = rows[0]
 		} else if p.prefersDirectMTTranslation(targetLang) {
 			prompt = redactSensitiveForAI(orig)
@@ -1592,7 +1564,7 @@ func (p *Proxy) scheduleFocusTranslation(cascadeID, focus, targetLang, targetLan
 		}
 		usedFallback := false
 		var cleaned string
-		if snap.IsMachine() {
+		if useMachine {
 			cleaned = finalizeMachineOutput(rawResp, liveTextMaxFocusOutputRunes, !strings.Contains(orig, "\n"))
 		} else {
 			cleaned = cleanLiveTranslatedOutput(rawResp, liveTextMaxFocusOutputRunes)
@@ -1600,7 +1572,7 @@ func (p *Proxy) scheduleFocusTranslation(cascadeID, focus, targetLang, targetLan
 		if !isTranslationAcceptable(orig, cleaned, targetLang) {
 			cleaned = ""
 		}
-		if cleaned == "" && !snap.IsMachine() && snap.current(p) {
+		if cleaned == "" && !useMachine && snap.current(p) {
 			if fbModel := p.ResolveTranslationFallbackModel(ctx, usedModel.Enum); fbModel != nil {
 				fbCtx, fbCancel := context.WithTimeout(context.Background(), liveTextSingleTimeout)
 				fbResp, fbUsed, fbErr := p.CallTranslationModelResponse(fbCtx, prompt, fbModel)
@@ -1879,57 +1851,33 @@ func (p *Proxy) TranslateChapterTitles(ctx context.Context, chapters []CascadeCh
 			}
 
 			startedAt := time.Now()
+			primaryCtx, primaryCancel := context.WithTimeout(ctx, liveTextChapterTranslateTimeout)
 			accepted := make(map[int]string, len(pending))
 			var rawResp string
 			var usedModel AIAssistModelInfo
-			var totalUsage AIAssistTokenUsage
 			var primaryErr error
 			llmCalls := 0
-			directMT := !snap.IsMachine() && p.prefersDirectMTTranslation(targetLang)
-			if snap.IsMachine() {
-				primaryCtx, primaryCancel := context.WithTimeout(ctx, liveTextChapterTranslateTimeout)
+			useMachine := snap.UsesMachineRoute(targetLang)
+			if useMachine {
 				var rows []string
-				rows, primaryErr = p.translateMachine(primaryCtx, snap, targetLang, texts)
-				primaryCancel()
+				rows, primaryErr = p.translateMachine(primaryCtx, snap.machineRouteSnapshot(targetLang), targetLang, texts)
 				for idx, row := range rows {
 					row = finalizeMachineOutput(row, liveTextMaxChapterOutputRunes, !strings.Contains(texts[idx], "\n"))
 					if isTranslationAcceptable(texts[idx], row, targetLang) {
 						accepted[idx] = row
 					}
 				}
-			} else if directMT {
-				for i, text := range texts {
-					singleCtx, singleCancel := context.WithTimeout(ctx, liveTextSingleTimeout)
-					sResp, sModel, sErr := p.CallTranslationModelResponse(singleCtx, redactSensitiveForAI(text), nil)
-					singleCancel()
-					llmCalls++
-					totalUsage.Add(sModel.Usage)
-					if sModel.ID != "" {
-						usedModel = sModel
-					}
-					if sErr != nil {
-						primaryErr = sErr
-						if ctx.Err() != nil || errors.Is(sErr, context.Canceled) || errors.Is(sErr, errCustomAIAssistCircuitOpen) || errors.Is(sErr, ErrAIAssistRateLimited) {
-							break
-						}
-						continue
-					}
-					if cleaned := cleanLiveTranslatedOutput(sResp, liveTextMaxChapterOutputRunes); isTranslationAcceptable(text, cleaned, targetLang) {
-						accepted[i] = cleaned
-					}
-				}
 			} else {
-				primaryCtx, primaryCancel := context.WithTimeout(ctx, liveTextChapterTranslateTimeout)
 				rawResp, usedModel, primaryErr = p.CallTranslationModelResponse(primaryCtx, buildChapterTitleBatchTranslatePrompt(texts, targetLang, targetLangName), nil)
-				primaryCancel()
-				totalUsage.Add(usedModel.Usage)
 				llmCalls++
 			}
+			primaryCancel()
+			totalUsage := usedModel.Usage
 
-				// Never poison failBackoff when caller canceled/disconnected.
-				if ctx.Err() != nil || errors.Is(primaryErr, context.Canceled) {
-					return
-				}
+			// Never poison failBackoff when caller canceled/disconnected.
+			if ctx.Err() != nil || errors.Is(primaryErr, context.Canceled) {
+				return
+			}
 
 			extractBatch := func(resp string, indices []int) {
 				parsed, parseErr := parseBatchTitleJSON(resp)
@@ -1954,7 +1902,7 @@ func (p *Proxy) TranslateChapterTitles(ctx context.Context, chapters []CascadeCh
 				}
 			}
 
-			if !snap.IsMachine() && !directMT {
+			if !useMachine {
 				if primaryErr == nil {
 					allIdx := make([]int, len(pending))
 					for i := range pending {
@@ -1968,7 +1916,7 @@ func (p *Proxy) TranslateChapterTitles(ctx context.Context, chapters []CascadeCh
 				slog.Debug("[LiveTextTranslate] chapter batch failed", "count", len(pending), "err", primaryErr)
 			}
 
-			if !snap.IsMachine() && snap.current(p) && !errors.Is(primaryErr, ErrAIAssistRateLimited) && len(accepted) < len(pending) && ctx.Err() == nil {
+			if !useMachine && snap.current(p) && !errors.Is(primaryErr, ErrAIAssistRateLimited) && len(accepted) < len(pending) && ctx.Err() == nil {
 				var missingIdx []int
 				var missingTexts []string
 				for i, slot := range pending {

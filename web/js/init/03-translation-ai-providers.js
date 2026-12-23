@@ -491,10 +491,16 @@
     if (id === "anthropic") {
       return "Anthropic Claude API";
     }
+    if (id === "youdao") {
+      return p4AI("有道智云", "有道智雲", "Youdao Translate", "Youdao 翻訳", "Youdao Çeviri", "Youdao Dịch", "Youdao 번역", "Youdao Tradutor", "Youdao Переводчик", "Traductor Youdao", "Youdao Übersetzer", "Youdao Traduction", "Youdao Terjemahan", "Youdao แปลภาษา", "Youdao Traduttore", "Tłumacz Youdao", "ترجمة Youdao", "Перекладач Youdao", "תרגום Youdao", "Terjemahan Youdao");
+    }
+    if (id === "openai_mt") {
+      return p4AI("OpenAI 兼容翻译模型", "OpenAI 相容翻譯模型", "OpenAI-Compatible MT", "OpenAI 互換翻訳モデル", "OpenAI Uyumlu Çeviri Modeli", "Mô hình dịch tương thích OpenAI", "OpenAI 호환 번역 모델", "MT compatível com OpenAI", "OpenAI-совместимый переводчик", "MT compatible con OpenAI", "OpenAI-kompatibles Übersetzungsmodell", "MT compatible OpenAI", "MT Kompatibel OpenAI", "โมเดลแปลภาษาเข้ากันได้กับ OpenAI", "MT compatibile OpenAI", "MT zgodny z OpenAI", "نموذج ترجمة متوافق مع OpenAI", "OpenAI-сумісний перекладач", "מודל תרגום תואם OpenAI", "Model Terjemahan Serasi OpenAI");
+    }
     return spec?.name || id;
   }
 
-  const aiAssistHeaders = { "X-MGY-AI-Assist-Capabilities": "translation-providers-v1" };
+  const aiAssistHeaders = { "X-MGY-AI-Assist-Capabilities": "translation-providers-v1,translation-providers-v2,translation-providers-v3" };
 
   function getAIAssistProvidersWeb(target = "assist") {
     return allAIAssistProvidersWeb().filter((spec) => target === "translate" || !spec.translationOnly);
@@ -507,7 +513,10 @@
   function activeMachineNameWeb() {
     if (!aiAssistState.translateAvailable) return "";
     const spec = aiAssistState.providers.find((item) => item.id === aiAssistState.prefs.translateEngineMode);
-    return spec?.translationOnly ? spec.name || aiAssistState.translateModelName || spec.id : "";
+    if (!spec?.translationOnly) return "";
+    const baseName = localizeAIAssistProviderNameWeb(spec) || aiAssistState.translateModelName || spec.id;
+    const mdl = String(aiAssistState.prefs.translateCustomModel || "").trim();
+    return spec.usesModel && mdl ? `${baseName} · ${mdl}` : baseName;
   }
 
   function allAIAssistProvidersWeb() {
@@ -562,14 +571,27 @@
     ].map(normalizeProviderWeb);
   }
 
+  function isKeyPairSpecWeb(spec) {
+    return Boolean(spec && (spec.credentialFormat === "app_key_secret" || spec.id === "youdao"));
+  }
+
   function normalizeProviderWeb(spec) {
     const custom = spec.id !== "builtin";
+    const id = String(spec.id || "").trim().toLowerCase();
+    const translationOnly = spec.translationOnly === true;
+    const acceptsApiKey = spec.acceptsApiKey ?? custom;
+    const category = spec.category || (
+      id === "openai_mt"
+        ? "dedicated_mt"
+        : (translationOnly ? (acceptsApiKey ? "machine_api" : "machine_free") : "llm")
+    );
     return {
       ...spec,
-      translationOnly: spec.translationOnly === true,
+      category,
+      translationOnly,
       usesModel: spec.usesModel ?? custom,
       usesBaseUrl: spec.usesBaseUrl ?? custom,
-      acceptsApiKey: spec.acceptsApiKey ?? custom,
+      acceptsApiKey,
     };
   }
 
@@ -651,22 +673,23 @@
       if (m === savedTrMode) {
         const u = String(aiAssistState.prefs.translateCustomBaseUrl || "").trim();
         const mod = String(aiAssistState.prefs.translateCustomModel || "").trim();
-        if (u || mod) return { baseUrl: u, model: mod };
+        const proto = m === "openai_mt" ? String(aiAssistState.prefs.translationProtocol || "").trim() : "";
+        if (u || mod || proto) return { baseUrl: u, model: mod, protocol: proto };
       }
       const trProf = aiAssistState.translateProviderProfiles && aiAssistState.translateProviderProfiles[m];
-      if (trProf && (String(trProf.baseUrl || "").trim() || String(trProf.model || "").trim())) {
-        return { baseUrl: String(trProf.baseUrl || "").trim(), model: String(trProf.model || "").trim() };
+      if (trProf && (String(trProf.baseUrl || "").trim() || String(trProf.model || "").trim() || String(trProf.protocol || "").trim())) {
+        return { baseUrl: String(trProf.baseUrl || "").trim(), model: String(trProf.model || "").trim(), protocol: String(trProf.protocol || "").trim() };
       }
     }
     const savedMode = String(aiAssistState.prefs.engineMode || "").trim().toLowerCase() || "openai";
     if (m === savedMode) {
       const u = String(aiAssistState.prefs.customBaseUrl || "").trim();
       const mod = String(aiAssistState.prefs.customModel || "").trim();
-      if (u || mod) return { baseUrl: u, model: mod };
+      if (u || mod) return { baseUrl: u, model: mod, protocol: "" };
     }
     const prof = aiAssistState.providerProfiles && aiAssistState.providerProfiles[m];
     if (prof && (String(prof.baseUrl || "").trim() || String(prof.model || "").trim())) {
-      return { baseUrl: String(prof.baseUrl || "").trim(), model: String(prof.model || "").trim() };
+      return { baseUrl: String(prof.baseUrl || "").trim(), model: String(prof.model || "").trim(), protocol: "" };
     }
     return null;
   }
@@ -681,8 +704,8 @@
       return channelProf;
     }
     const prof = aiAssistState.slotProfiles && aiAssistState.slotProfiles[slot];
-    if (prof && (String(prof.baseUrl || "").trim() || String(prof.model || "").trim())) {
-      return { baseUrl: String(prof.baseUrl || "").trim(), model: String(prof.model || "").trim() };
+    if (prof && (String(prof.baseUrl || "").trim() || String(prof.model || "").trim() || String(prof.protocol || "").trim())) {
+      return { baseUrl: String(prof.baseUrl || "").trim(), model: String(prof.model || "").trim(), protocol: String(prof.protocol || "").trim() };
     }
     return null;
   }
@@ -757,6 +780,40 @@
     return "";
   }
 
+  function originSlotKeyDictationRefineWeb(baseUrl) {
+    const raw = String(baseUrl || "").trim();
+    if (!raw) return "";
+    try {
+      const u = new URL(raw);
+      const scheme = (u.protocol || "").replace(/:$/, "").toLowerCase();
+      if (scheme !== "http" && scheme !== "https") return "";
+      const rawHost = (u.hostname || "").toLowerCase();
+      if (!rawHost) return "";
+      const host = rawHost.includes(":") && !rawHost.startsWith("[") ? `[${rawHost}]` : rawHost;
+      const port = u.port || "";
+      const includePort = Boolean(port) && !((scheme === "https" && port === "443") || (scheme === "http" && port === "80"));
+      const origin = includePort ? `${scheme}://${host}:${port}` : `${scheme}://${host}`;
+      return `dictation_refine|${origin}`;
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function getSavedDictationRefineMaskedKeyWeb(baseUrl) {
+    const slot = originSlotKeyDictationRefineWeb(baseUrl);
+    const slots = aiAssistState.savedKeySlots || {};
+    if (slot && typeof slots[slot] === "string" && slots[slot].trim()) {
+      return slots[slot].trim();
+    }
+    if (aiAssistState.dictationRefineHasCustomApiKey) {
+      const activeSlot = originSlotKeyDictationRefineWeb(aiAssistState.prefs.dictationRefineBaseUrl);
+      if (slot && slot === activeSlot) {
+        return aiAssistState.dictationRefineMaskedApiKey || "••••••••";
+      }
+    }
+    return "";
+  }
+
   function isKeyOptionalSTTEndpointWeb(baseUrl) {
     const raw = String(baseUrl || "").trim();
     if (!raw) return true;
@@ -801,6 +858,27 @@
         postCompactRehydratePaths: Array.isArray(data.prefs.postCompactRehydratePaths)
           ? data.prefs.postCompactRehydratePaths
           : [],
+        autoCompactMode: typeof data.prefs.autoCompactMode === "string" && data.prefs.autoCompactMode.trim()
+          ? data.prefs.autoCompactMode.trim().toLowerCase()
+          : "off",
+        autoCompactThresholdPercent: Number.isFinite(Number(data.prefs.autoCompactThresholdPercent)) && Number(data.prefs.autoCompactThresholdPercent) > 0
+          ? Number(data.prefs.autoCompactThresholdPercent)
+          : 75,
+        autoCompactThresholdTokens: data.prefs.autoCompactThresholdTokens === 0
+          ? 0
+          : (Number.isFinite(Number(data.prefs.autoCompactThresholdTokens)) && Number(data.prefs.autoCompactThresholdTokens) > 0
+            ? Number(data.prefs.autoCompactThresholdTokens)
+            : 200000),
+        autoCompactSettleSec: Number.isFinite(Number(data.prefs.autoCompactSettleSec)) && Number(data.prefs.autoCompactSettleSec) > 0
+          ? Number(data.prefs.autoCompactSettleSec)
+          : 90,
+        autoCompactIdleEnabled: Boolean(data.prefs.autoCompactIdleEnabled),
+        autoCompactIdleMinutes: Number.isFinite(Number(data.prefs.autoCompactIdleMinutes)) && Number(data.prefs.autoCompactIdleMinutes) > 0
+          ? Number(data.prefs.autoCompactIdleMinutes)
+          : 15,
+        autoCompactIdleMinTokens: Number.isFinite(Number(data.prefs.autoCompactIdleMinTokens)) && Number(data.prefs.autoCompactIdleMinTokens) > 0
+          ? Number(data.prefs.autoCompactIdleMinTokens)
+          : 120000,
         translateEngineMode: typeof data.prefs.translateEngineMode === "string"
           ? data.prefs.translateEngineMode
           : "",
@@ -821,6 +899,19 @@
           : "",
         dictationLanguage: typeof data.prefs.dictationLanguage === "string"
           ? data.prefs.dictationLanguage
+          : "",
+        dictationPrompt: typeof data.prefs.dictationPrompt === "string"
+          ? data.prefs.dictationPrompt
+          : "",
+        dictationRefineEnabled: Boolean(data.prefs.dictationRefineEnabled),
+        dictationRefineEngineMode: typeof data.prefs.dictationRefineEngineMode === "string"
+          ? data.prefs.dictationRefineEngineMode
+          : "",
+        dictationRefineBaseUrl: typeof data.prefs.dictationRefineBaseUrl === "string"
+          ? data.prefs.dictationRefineBaseUrl
+          : "",
+        dictationRefineModel: typeof data.prefs.dictationRefineModel === "string"
+          ? data.prefs.dictationRefineModel
           : "",
         dictationTrailingPunctuation: Boolean(data.prefs.dictationTrailingPunctuation),
       };
@@ -851,6 +942,13 @@
     if (Array.isArray(data.dictationPresets)) {
       aiAssistState.dictationPresets = data.dictationPresets;
     }
+    aiAssistState.dictationRefineAvailable = Boolean(data.dictationRefineAvailable);
+    aiAssistState.dictationRefineHasCustomApiKey = Boolean(data.dictationRefineHasCustomApiKey);
+    aiAssistState.dictationRefineMaskedApiKey = typeof data.dictationRefineMaskedApiKey === "string" ? data.dictationRefineMaskedApiKey : "";
+    aiAssistState.dictationRefineDisplayName = typeof data.dictationRefineDisplayName === "string" ? data.dictationRefineDisplayName : "";
+    if (Array.isArray(data.dictationRefinePresets)) {
+      aiAssistState.dictationRefinePresets = data.dictationRefinePresets;
+    }
     if (Array.isArray(data.providers) && data.providers.length > 0) {
       aiAssistState.providers = data.providers.map(normalizeProviderWeb);
     }
@@ -859,10 +957,12 @@
         aiAssistState.engineDraft.mode = String(aiAssistState.prefs.translateEngineMode || "").trim().toLowerCase() || "inherit";
         aiAssistState.engineDraft.baseUrl = aiAssistState.prefs.translateCustomBaseUrl || "";
         aiAssistState.engineDraft.model = aiAssistState.prefs.translateCustomModel || "";
+        aiAssistState.engineDraft.protocol = String(aiAssistState.prefs.translationProtocol || "").trim();
       } else {
         aiAssistState.engineDraft.mode = String(aiAssistState.prefs.engineMode || "").trim().toLowerCase() || "openai";
         aiAssistState.engineDraft.baseUrl = aiAssistState.prefs.customBaseUrl || "";
         aiAssistState.engineDraft.model = aiAssistState.prefs.customModel || "";
+        aiAssistState.engineDraft.protocol = "";
       }
     }
     if (aiAssistState.dictationDraft && !aiAssistState.dictationDraft.dirty && !aiAssistState.dictationDraft.busy) {
@@ -871,6 +971,12 @@
       aiAssistState.dictationDraft.baseUrl = aiAssistState.prefs.dictationBaseUrl || "";
       aiAssistState.dictationDraft.model = aiAssistState.prefs.dictationModel || "";
       aiAssistState.dictationDraft.language = aiAssistState.prefs.dictationLanguage || "";
+      aiAssistState.dictationDraft.prompt = aiAssistState.prefs.dictationPrompt || "";
+      aiAssistState.dictationDraft.refineEnabled = Boolean(aiAssistState.prefs.dictationRefineEnabled);
+      const rm = String(aiAssistState.prefs.dictationRefineEngineMode || "").trim().toLowerCase();
+      aiAssistState.dictationDraft.refineMode = rm === "custom" ? "custom" : "";
+      aiAssistState.dictationDraft.refineBaseUrl = aiAssistState.prefs.dictationRefineBaseUrl || "https://api.deepseek.com/v1";
+      aiAssistState.dictationDraft.refineModel = aiAssistState.prefs.dictationRefineModel || "deepseek-chat";
     }
   }
 
@@ -938,10 +1044,14 @@
     if (summaryEl) {
       const nextOn = Boolean(p.nextPromptEnabled);
       const rehydrateOn = Boolean(p.postCompactRehydrateEnabled);
-      const count = [nextOn, rehydrateOn].filter(Boolean).length;
+      const autoCompactMode = String(p.autoCompactMode || "off").trim().toLowerCase();
+      const autoCompactOn = autoCompactMode === "notify" || autoCompactMode === "auto";
+      const count = [nextOn, autoCompactOn, rehydrateOn].filter(Boolean).length;
       let label = p4("已关闭", "已關閉", "Off", "オフ", "Kapalı", "Tắt", "꺼짐", "Desativado", "Выкл.", "Desactivado", "Aus", "Désactivé", "Nonaktif", "ปิด", "Spento", "Wył.", "متوقف", "Вимк.", "כבוי", "Dimatikan");
       if (count >= 2) {
         label = p4(`已开启 ${count} 项`, `已開啟 ${count} 項`, `${count} Enabled`, `${count} 件有効`, `${count} Etkin`, `Đã bật ${count} mục`, `${count}개 켜짐`, `${count} ativos`, `Вкл.: ${count}`, `${count} activados`, `${count} aktiv`, `${count} activés`, `${count} aktif`, `เปิด ${count} รายการ`, `${count} attive`, `Wł.: ${count}`, `مفعّل: ${count}`, `Увімк.: ${count}`, `פעילים: ${count}`, `${count} didayakan`);
+      } else if (autoCompactOn) {
+        label = p4("自动压缩", "自動壓縮", "Auto-Compact", "自動圧縮", "Oto Sıkıştır", "Tự động nén", "자동 압축", "Auto-compactar", "Автосжатие", "Autocompactar", "Auto-Komprim.", "Auto-compacter", "Padat Otomatis", "บีบอัดอัตโนมัติ", "Auto-compatta", "Autokompakt.", "ضغط تلقائي", "Автостискання", "דחיסה אוטומטית", "Auto-Padat");
       } else if (nextOn) {
         label = p4("提示词建议", "提示詞建議", "Prompt Suggestions", "プロンプト提案", "İstem Önerileri", "Gợi ý prompt", "프롬프트 추천", "Sugestões de prompt", "Подсказки промптов", "Sugerencias de prompt", "Prompt-Vorschläge", "Suggestions de prompt", "Saran prompt", "แนะนำพรอมต์", "Suggerimenti prompt", "Podpowiedzi promptów", "اقتراحات الأوامر", "Підказки промптів", "הצעות לפרומפטים", "Cadangan Prom");
       } else if (rehydrateOn) {
@@ -1399,6 +1509,7 @@
       }
     }
 
+    renderAutoCompactWeb(p);
     renderRehydrateScopeWeb(p);
 
     const modelEl = document.getElementById("settings-ai-model-name");
@@ -1550,7 +1661,7 @@
             "メインの AI アシストエンジンに追従中ですが未設定です。上からメインエンジンを設定するか、専用プロバイダーを選択してください。",
             "Ana AI Yardım motoru henüz yapılandırılmadı. Yapılandırmak veya ayrı bir çeviri kanalı seçmek için yukarı dokunun.",
             "Động cơ chính Trợ lý AI chưa được cấu hình. Nhấn ở trên để cấu hình hoặc chọn kênh dịch độc lập.",
-            "AI 어시스트 기본 엔진이 아직 미설정 상태예요. 위를 눌러 기본 엔진을 설정하거나 전용 번역 채널을 선택하세요.",
+            "AI 어시스트 기본 엔진이 아직 설정되지 않았습니다. 위를 탭해 기본 엔진을 설정하거나 전용 번역 채널을 선택하십시오.",
             "O motor principal do Assistente de IA ainda não está configurado. Toque acima para configurá-lo ou escolher um canal dedicado.",
             "Основной движок ИИ-ассистента ещё не настроен. Нажмите выше, чтобы настроить его или выбрать отдельный канал перевода.",
             "El motor principal del Asistente IA aún no está configurado. Toca arriba para configurarlo o elegir un canal propio.",

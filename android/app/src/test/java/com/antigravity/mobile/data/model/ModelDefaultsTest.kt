@@ -351,4 +351,132 @@ class ModelDefaultsTest {
             ModelDefaults.validatedActive("gemini-4-neon-high", "gemini-4-hydrogen-high", offlineCatalog)
         )
     }
+
+    @Test
+    fun extendedEffortTiersFoldGptMaxUltraMinimalNoneAndGuardUnknownSuffixes() {
+        val options = listOf(
+            // Deliberately unsorted upstream order (Medium before Low, Ultra before Max)
+            ModelOption(id = "gpt-6-3-astra-medium", name = "GPT-6.3-Astra (Medium)", provider = "other"),
+            ModelOption(id = "gpt-6-3-astra-ultra", name = "GPT-6.3-Astra (Ultra)", provider = "other"),
+            ModelOption(id = "gpt-6-3-astra-low", name = "GPT-6.3-Astra (Low)", provider = "other"),
+            ModelOption(id = "gpt-6-3-astra-xhigh", name = "GPT-6.3-Astra (XHigh)", provider = "other"),
+            ModelOption(id = "gpt-6-3-astra-max", name = "GPT-6.3-Astra (Max)", provider = "other"),
+            ModelOption(id = "gpt-6-3-astra-high", name = "GPT-6.3-Astra (High)", provider = "other"),
+            ModelOption(id = "gpt-6-3-astra-minimal", name = "GPT-6.3-Astra (Minimal)", provider = "other"),
+            ModelOption(id = "gpt-6-3-astra-none", name = "GPT-6.3-Astra (None)", provider = "other"),
+            // Mixed known efforts + future unknown suffix should still fold and keep raw unknown label at bottom
+            ModelOption(id = "gpt-6-1-terra-turbo", name = "GPT-6.1 Terra (Turbo)", provider = "other"),
+            ModelOption(id = "gpt-6-1-terra-high", name = "GPT-6.1 Terra (High)", provider = "other"),
+            ModelOption(id = "gpt-6-1-terra-low", name = "GPT-6.1 Terra (Low)", provider = "other"),
+            // Non-effort multi-variant family (< 2 recognized efforts) must stay flat
+            ModelOption(id = "qwen4-max", name = "Qwen4 (Max)", provider = "other"),
+            ModelOption(id = "qwen4-flash", name = "Qwen4 (Flash)", provider = "other")
+        )
+        val families = ModelDefaults.modelFamilies(options)
+        assertEquals(listOf("GPT-6.3-Astra", "GPT-6.1 Terra", "Qwen4"), families.map { it.name })
+
+        val astra = families[0]
+        assertTrue(astra.hasEffortVariants)
+        assertEquals(
+            listOf(
+                "gpt-6-3-astra-none",
+                "gpt-6-3-astra-minimal",
+                "gpt-6-3-astra-low",
+                "gpt-6-3-astra-medium",
+                "gpt-6-3-astra-high",
+                "gpt-6-3-astra-xhigh",
+                "gpt-6-3-astra-max",
+                "gpt-6-3-astra-ultra"
+            ),
+            astra.variantsTopToBottom.map { it.id }
+        )
+        assertEquals(
+            listOf("None", "Minimal", "Low", "Medium", "High", "XHigh", "Max", "Ultra"),
+            astra.variantsTopToBottom.map { it.effortDisplayLabel }
+        )
+        assertEquals("gpt-6-3-astra-medium", astra.defaultVariant?.id)
+        assertEquals(3, astra.defaultVariantIndexTopToBottom)
+
+        val terra = families[1]
+        assertTrue(terra.hasEffortVariants)
+        assertEquals(
+            listOf("gpt-6-1-terra-low", "gpt-6-1-terra-high", "gpt-6-1-terra-turbo"),
+            terra.variantsTopToBottom.map { it.id }
+        )
+        assertEquals("Turbo", terra.variantsTopToBottom.last().effortDisplayLabel)
+
+        val qwen = families[2]
+        assertFalse(qwen.hasEffortVariants)
+
+        // Compact display names & Plan B effort rank distinction (only EXTRA triggers shimmer)
+        assertEquals("GPT-6.3-Astra · None", ModelDefaults.compactDisplayName("gpt-6-3-astra-none", options))
+        assertEquals("GPT-6.3-Astra · Min", ModelDefaults.compactDisplayName("gpt-6-3-astra-minimal", options))
+        assertEquals("GPT-6.3-Astra · Max", ModelDefaults.compactDisplayName("gpt-6-3-astra-max", options))
+        assertEquals("GPT-6.3-Astra · Ultra", ModelDefaults.compactDisplayName("gpt-6-3-astra-ultra", options))
+        assertEquals(ModelEffortRank.EXTRA, ModelDefaults.effortRank("gpt-6-3-astra-xhigh", options))
+        assertEquals(ModelEffortRank.MAX, ModelDefaults.effortRank("gpt-6-3-astra-max", options))
+        assertEquals(ModelEffortRank.ULTRA, ModelDefaults.effortRank("gpt-6-3-astra-ultra", options))
+
+        // Smooth downgrade: Ultra -> Max when Ultra is absent in live catalog
+        val downgradeCatalog = ModelsResponse(
+            models = listOf(
+                ModelOption(id = "gpt-6-3-astra-max", name = "GPT-6.3-Astra (Max)", provider = "other"),
+                ModelOption(id = "gpt-6-3-astra-high", name = "GPT-6.3-Astra (High)", provider = "other")
+            ),
+            live = true
+        )
+        assertEquals(
+            "gpt-6-3-astra-max",
+            ModelDefaults.validatedActive("gpt-6-3-astra-ultra", "gpt-6-3-astra-high", downgradeCatalog)
+        )
+    }
+
+    @Test
+    fun geminiHeliumDisplayCompactOrchestratorAndBtwParity() {
+        assertEquals("Gemini Helium (XHigh)", ModelDefaults.displayName("gemini-helium-xhigh"))
+        assertEquals("Gemini Helium (High)", ModelDefaults.displayName("gemini-helium-high"))
+        assertEquals("Gemini Helium (Medium)", ModelDefaults.displayName("gemini-helium-medium"))
+        assertEquals("Gemini Helium (Low)", ModelDefaults.displayName("gemini-helium-low"))
+        assertEquals("Gemini Helium", ModelDefaults.displayName("gemini-helium"))
+        assertEquals("Helium · XHigh", ModelDefaults.compactDisplayName("gemini-helium-xhigh"))
+        assertEquals("Helium · High", ModelDefaults.compactDisplayName("gemini-helium-high"))
+        assertEquals("Helium · Med", ModelDefaults.compactDisplayName("gemini-helium-medium"))
+        assertEquals("Helium · Low", ModelDefaults.compactDisplayName("gemini-helium-low"))
+        assertEquals("Helium", ModelDefaults.formatSlidePickerTitle("Gemini Helium"))
+        assertEquals("Orch Helium", ModelDefaults.compactDisplayName("gemini-pro-orchestrator-helium"))
+
+        val heliumCatalog = ModelsResponse(
+            models = listOf(
+                ModelOption(id = "gemini-helium-low", name = "Gemini Helium (Low)", provider = "gemini"),
+                ModelOption(id = "gemini-helium-medium", name = "Gemini Helium (Medium)", provider = "gemini"),
+                ModelOption(id = "gemini-helium-high", name = "Gemini Helium (High)", provider = "gemini")
+            ),
+            defaults = mapOf("gemini" to "gemini-helium-high"),
+            live = true
+        )
+        assertEquals(
+            "gemini-helium-medium",
+            ModelDefaults.validatedActive("gemini-pro-orchestrator-helium-medium", "gemini-helium-high", heliumCatalog)
+        )
+        assertEquals(
+            "gemini-helium-high",
+            ModelDefaults.validatedActive("gemini-pro-orchestrator-helium", "gemini-helium-medium", heliumCatalog)
+        )
+
+        val quickFromHigh = ModelDefaults.btwQuickLightModels(
+            options = heliumCatalog.models,
+            excludingModelId = "gemini-helium-high",
+            limit = 3
+        )
+        assertEquals(listOf("gemini-helium-low"), quickFromHigh.map { it.id })
+
+        val mediumOnlyCatalog = listOf(
+            ModelOption(id = "gemini-helium-medium", name = "Gemini Helium (Medium)", provider = "gemini"),
+            ModelOption(id = "gemini-helium-high", name = "Gemini Helium (High)", provider = "gemini")
+        )
+        assertEquals(
+            listOf("gemini-helium-medium"),
+            ModelDefaults.btwQuickLightModels(mediumOnlyCatalog, excludingModelId = "gemini-helium-high", limit = 3).map { it.id }
+        )
+    }
 }

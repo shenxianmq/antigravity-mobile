@@ -52,7 +52,7 @@
       empty.className = "ai-models-empty";
       empty.textContent = aiAssistState.isFetchingModels
         ? p4AI("正在拉取模型列表...", "正在取得模型清單...", "Fetching models...", "モデル一覧を取得中...", "Modeller getiriliyor...", "Đang tải danh sách mô hình...", "모델 목록을 불러오는 중...", "Buscando modelos...", "Загрузка списка моделей...", "Obteniendo modelos...", "Modelle werden geladen...", "Chargement des modèles...", "Memuat daftar model...", "กำลังดึงรายการโมเดล...", "Caricamento modelli...", "Pobieranie modeli...", "جارٍ جلب قائمة النماذج...", "Завантаження списку моделей...", "טוען רשימת מודלים...", "Memuat senarai model...")
-        : p4AI("无匹配模型", "無符合的模型", "No matching models", "一致するモデルがありません", "Eşleşen model yok", "Không có mô hình khớp", "일치하는 모델이 없어요", "Nenhum modelo encontrado", "Подходящих моделей нет", "No hay modelos coincidentes", "Keine passenden Modelle", "Aucun modèle correspondant", "Tidak ada model cocok", "ไม่พบโมเดลที่ตรงกัน", "Nessun modello trovato", "Brak pasujących modeli", "لا توجد نماذج مطابقة", "Немає відповідних моделей", "אין מודלים תואמים", "Tiada model sepadan");
+        : p4AI("无匹配模型", "無符合的模型", "No matching models", "一致するモデルがありません", "Eşleşen model yok", "Không có mô hình khớp", "일치하는 모델이 없습니다", "Nenhum modelo encontrado", "Подходящих моделей нет", "No hay modelos coincidentes", "Keine passenden Modelle", "Aucun modèle correspondant", "Tidak ada model cocok", "ไม่พบโมเดลที่ตรงกัน", "Nessun modello trovato", "Brak pasujących modeli", "لا توجد نماذج مطابقة", "Немає відповідних моделей", "אין מודלים תואמים", "Tiada model sepadan");
       listEl.appendChild(empty);
       return;
     }
@@ -138,7 +138,7 @@
         aiAssistState.remoteModels = Array.isArray(data.models) ? data.models : [];
         aiAssistState.remoteModelsSlotKey = targetSlot;
         aiAssistState.remoteModelsError = data?.error || (aiAssistState.remoteModels.length === 0
-          ? p4AI("未获取到可用模型", "未取得可用模型", "No models returned", "利用可能なモデルが見つかりませんでした", "Kullanılabilir model bulunamadı", "Không tìm thấy mô hình khả dụng", "사용 가능한 모델을 찾지 못했어요", "Nenhum modelo retornado", "Модели не найдены", "No se devolvieron modelos", "Keine Modelle zurückgegeben", "Aucun modèle renvoyé", "Tidak ada model yang dikembalikan", "ไม่พบโมเดลที่ใช้งานได้", "Nessun modello restituito", "Nie zwrócono żadnych modeli", "لم يتم إرجاع أي نماذج", "Моделі не знайдено", "לא הוחזרו מודלים", "Tiada model dikembalikan")
+          ? p4AI("未获取到可用模型", "未取得可用模型", "No models returned", "利用可能なモデルが見つかりませんでした", "Kullanılabilir model bulunamadı", "Không tìm thấy mô hình khả dụng", "사용 가능한 모델을 찾지 못했습니다", "Nenhum modelo retornado", "Модели не найдены", "No se devolvieron modelos", "Keine Modelle zurückgegeben", "Aucun modèle renvoyé", "Tidak ada model yang dikembalikan", "ไม่พบโมเดลที่ใช้งานได้", "Nessun modello restituito", "Nie zwrócono żadnych modeli", "لم يتم إرجاع أي نماذج", "Моделі не знайдено", "לא הוחזרו מודלים", "Tiada model dikembalikan")
           : "");
         if (openDialogOnSuccess && aiAssistState.remoteModels.length > 0) {
           const dlg = document.getElementById("dialog-ai-remote-models");
@@ -152,7 +152,7 @@
       if (controller.signal.aborted) return;
       aiAssistState.isFetchingModels = false;
       aiAssistState.fetchModelsController = null;
-      aiAssistState.remoteModelsError = err?.message || p4AI("拉取模型列表失败", "取得模型清單失敗", "Failed to fetch models", "モデル一覧の取得に失敗しました", "Modeller getirilemedi", "Không thể tải danh sách mô hình", "모델 목록을 불러오지 못했어요", "Falha ao buscar modelos", "Не удалось загрузить модели", "No se pudieron obtener los modelos", "Modelle konnten nicht geladen werden", "Échec du chargement des modèles", "Gagal memuat daftar model", "ดึงรายการโมเดลไม่สำเร็จ", "Impossibile recuperare i modelli", "Nie udało się pobrać modeli", "فشل جلب النماذج", "Не вдалося завантажити моделі", "טעינת המודלים נכשלה", "Gagal mendapatkan senarai model");
+      aiAssistState.remoteModelsError = err?.message || p4AI("拉取模型列表失败", "取得模型清單失敗", "Failed to fetch models", "モデル一覧の取得に失敗しました", "Modeller getirilemedi", "Không thể tải danh sách mô hình", "모델 목록을 불러오지 못했습니다", "Falha ao buscar modelos", "Не удалось загрузить модели", "No se pudieron obtener los modelos", "Modelle konnten nicht geladen werden", "Échec du chargement des modèles", "Gagal memuat daftar model", "ดึงรายการโมเดลไม่สำเร็จ", "Impossibile recuperare i modelli", "Nie udało się pobrać modeli", "فشل جلب النماذج", "Не вдалося завантажити моделі", "טעינת המודלים נכשלה", "Gagal mendapatkan senarai model");
     }
     renderAIAssistEngineSubpage();
     renderRemoteModelsDialogList();
@@ -173,23 +173,53 @@
     const selectEl = document.getElementById("settings-ai-engine-mode");
     if (selectEl) {
       selectEl.disabled = unavailable;
+      const categoryLabels = {
+        machine_free: p4AI("免费机翻", "免費機翻", "Free Machine Translation", "無料機械翻訳", "Ücretsiz Makine Çevirisi", "Dịch máy miễn phí", "무료 기계 번역", "Tradução Automática Gratuita", "Бесплатный машинный перевод", "Traducción automática gratuita", "Kostenlose maschinelle Übersetzung", "Traduction automatique gratuite", "Terjemahan Mesin Gratis", "แปลภาษาด้วยเครื่องฟรี", "Traduzione automatica gratuita", "Darmowe tłumaczenie maszynowe", "ترجمة آلية مجانية", "Безкоштовний машинний переклад", "תרגום מכונה חינמי", "Terjemahan Mesin Percuma"),
+        machine_api: p4AI("机器翻译 API", "機器翻譯 API", "Machine Translation API", "機械翻訳 API", "Makine Çevirisi API", "API dịch máy", "기계 번역 API", "API de Tradução Automática", "API машинного перевода", "API de traducción automática", "API für maschinelle Übersetzung", "API de traduction automatique", "API Terjemahan Mesin", "API แปลภาษาด้วยเครื่อง", "API di traduzione automatica", "API tłumaczenia maszynowego", "API للترجمة الآلية", "API машинного перекладу", "API לתרגום מכונה", "API Terjemahan Mesin"),
+        dedicated_mt: p4AI("专用翻译模型", "專用翻譯模型", "Dedicated Translation Models", "専用翻訳モデル", "Özel Çeviri Modelleri", "Mô hình dịch chuyên dụng", "전용 번역 모델", "Modelos Dedicados de Tradução", "Специализированные модели перевода", "Modelos dedicados de traducción", "Dedizierte Übersetzungsmodelle", "Modèles de traduction dédiés", "Model Terjemahan Khusus", "โมเดลแปลภาษาเฉพาะทาง", "Modelli di traduzione dedicati", "Dedykowane modele tłumaczenia", "نماذج ترجمة مخصصة", "Спеціалізовані моделі перекладу", "מודלי תרגום ייעודיים", "Model Terjemahan Khusus"),
+        llm: p4AI("通用大模型", "通用大模型", "General LLMs", "汎用 LLM", "Genel Büyük Dil Modelleri", "Mô hình ngôn ngữ lớn", "범용 LLM", "LLMs Gerais", "Универсальные LLM", "LLM generales", "Allgemeine LLMs", "LLM généraux", "LLM Umum", "LLM ทั่วไป", "LLM generici", "Ogólne modele LLM", "نماذج لغوية عامة", "Універсальні LLM", "מודלי שפה כלליים", "LLM Umum"),
+      };
       const labeled = [];
       if (isTr) {
-        labeled.push({ id: "inherit", label: getFollowAssistOptionLabelWeb() });
+        labeled.push({ id: "inherit", label: getFollowAssistOptionLabelWeb(), group: "" });
       }
       for (const x of providers) {
-        const tag = x.translationOnly ? (x.acceptsApiKey ? t("机器翻译") : t("免费免密钥")) : "";
-        labeled.push({ id: x.id, label: localizeAIAssistProviderNameWeb(x) + (tag ? ` · ${tag}` : "") });
+        const cat = x.category || (x.id === "openai_mt" ? "dedicated_mt" : (x.translationOnly ? (x.acceptsApiKey ? "machine_api" : "machine_free") : "llm"));
+        const tag = x.translationOnly
+          ? (cat === "dedicated_mt"
+            ? p4AI("专用翻译", "專用翻譯", "Dedicated MT", "専用翻訳", "Özel Çeviri", "Dịch chuyên dụng", "전용 번역", "MT dedicado", "Спец. перевод", "MT dedicado", "Dediziertes MT", "MT dédié", "MT khusus", "แปลเฉพาะทาง", "MT dedicato", "Dedykowane MT", "ترجمة مخصصة", "Спец. переклад", "MT ייעודי", "MT khusus")
+            : (x.acceptsApiKey ? t("机器翻译") : t("免费免密钥")))
+          : "";
+        labeled.push({ id: x.id, label: localizeAIAssistProviderNameWeb(x) + (tag ? ` · ${tag}` : ""), group: isTr ? cat : "" });
       }
-      const sig = `${isTr ? "tr" : "as"}|${labeled.map((x) => `${x.id}:${x.label}`).join("|")}`;
+      const sig = `${isTr ? "tr" : "as"}|${labeled.map((x) => `${x.group}:${x.id}:${x.label}`).join("|")}`;
       if (selectEl.dataset.providersSig !== sig) {
         selectEl.dataset.providersSig = sig;
         selectEl.textContent = "";
+        const groupOrder = ["machine_free", "machine_api", "dedicated_mt", "llm"];
+        const groupNodes = new Map();
         for (const item of labeled) {
           const opt = document.createElement("option");
           opt.value = item.id;
           opt.textContent = item.label;
-          selectEl.appendChild(opt);
+          if (item.group) {
+            let grp = groupNodes.get(item.group);
+            if (!grp) {
+              grp = document.createElement("optgroup");
+              grp.label = categoryLabels[item.group] || item.group;
+              groupNodes.set(item.group, grp);
+            }
+            grp.appendChild(opt);
+          } else {
+            selectEl.appendChild(opt);
+          }
+        }
+        for (const catKey of groupOrder) {
+          const grp = groupNodes.get(catKey);
+          if (grp) selectEl.appendChild(grp);
+        }
+        for (const [catKey, grp] of groupNodes.entries()) {
+          if (!groupOrder.includes(catKey)) selectEl.appendChild(grp);
         }
       }
       if (selectEl.value !== draft.mode) {
@@ -215,7 +245,7 @@
           "注意：Antigravity 内蔵エンジンはローカル language_server の GetModelResponse RPC を通じて軽量モデルを呼び出し、Antigravity サブスクリプション枠を少量消費します。枠消費やアカウントリスクが気になる場合は、OpenAI 互換・Gemini・Anthropic などのカスタム推論／翻訳エンジンをご利用ください。",
           "Not: Antigravity Dahili motoru, yerel language_server üzerindeki GetModelResponse RPC çağrısıyla hafif bir model kullanır ve Antigravity abonelik kotanızdan az miktarda tüketir. Kota tüketimi veya hesap riski konusunda endişeliyseniz OpenAI uyumlu, Gemini veya Anthropic gibi özel bir çıkarım/çeviri motoru seçebilirsiniz.",
           "Lưu ý: Động cơ tích hợp Antigravity gọi mô hình nhẹ qua GetModelResponse RPC cục bộ và tiêu tốn một phần nhỏ hạn mức Antigravity. Nếu bạn lo ngại hạn mức hoặc rủi ro tài khoản, hãy chọn động cơ API tùy chỉnh (tương thích OpenAI, Gemini hoặc Anthropic).",
-          "안내: Antigravity 내장 엔진은 로컬 language_server의 GetModelResponse RPC로 경량 모델을 호출해 Antigravity 구독 할당량을 소량 사용해요. 할당량 소모나 계정 리스크가 걱정되면 OpenAI 호환, Gemini, Anthropic 같은 사용자 지정 엔진을 선택해 보세요.",
+          "안내: Antigravity 내장 엔진은 로컬 language_server의 GetModelResponse RPC로 경량 모델을 호출하여 Antigravity 구독 할당량을 소량 사용합니다. 할당량 소모나 계정 리스크가 우려된다면 OpenAI 호환, Gemini, Anthropic 같은 사용자 지정 엔진을 선택하십시오.",
           "Nota: O motor integrado ao Antigravity chama um modelo leve via GetModelResponse RPC local e consome uma pequena parte da sua cota Antigravity. Se preferir evitar uso de cota ou risco à conta, escolha uma API personalizada (compatível com OpenAI, Gemini ou Anthropic).",
           "Примечание: встроенный движок Antigravity вызывает лёгкую модель через локальный GetModelResponse RPC и расходует небольшую часть квоты Antigravity. Если вы хотите экономить квоту, выберите свой API (OpenAI-совместимый, Gemini или Anthropic).",
           "Nota: el motor integrado en Antigravity usa un modelo ligero mediante GetModelResponse RPC local y consume una pequeña parte de tu cuota de Antigravity. Si prefieres no consumir cuota, elige un motor de API propio (compatible con OpenAI, Gemini o Anthropic).",
@@ -253,7 +283,7 @@
             `翻訳は「AI アシスト」のメインエンジン（${getEngineSummaryLabelWeb()}）に追従して動作します。`,
             `Çeviri ana AI Yardım motorunu (${getEngineSummaryLabelWeb()}) izliyor; API anahtarını tekrar girmeniz gerekmez.`,
             `Dịch thuật theo động cơ chính Trợ lý AI (${getEngineSummaryLabelWeb()}), không cần nhập lại API Key.`,
-            `번역이 AI 어시스트 기본 엔진(${getEngineSummaryLabelWeb()})을 따르므로 API 키를 중복 입력할 필요가 없어요.`,
+            `번역이 AI 어시스트 기본 엔진(${getEngineSummaryLabelWeb()})을 따르므로 API 키를 중복 입력할 필요가 없습니다.`,
             `A tradução segue o motor principal do Assistente de IA (${getEngineSummaryLabelWeb()}), sem repetir a chave de API.`,
             `Перевод использует основной движок ИИ-ассистента (${getEngineSummaryLabelWeb()}) — повторно вводить API-ключ не нужно.`,
             `La traducción sigue el motor principal del Asistente IA (${getEngineSummaryLabelWeb()}) sin duplicar la clave API.`,
@@ -275,7 +305,7 @@
             "メインの AI アシストエンジンに追従設定ですが未構成です。下からメインエンジンを設定するか、上で専用プロバイダーを選択してください。",
             "Çeviri henüz yapılandırılmamış ana AI Yardım motorunu izliyor. Aşağıdan ana motoru yapılandırın veya yukarıdan ayrı sağlayıcı seçin.",
             "Dịch đang theo động cơ chính Trợ lý AI nhưng chưa cấu hình. Hãy cấu hình bên dưới hoặc chọn nhà cung cấp riêng ở trên.",
-            "번역이 기본 AI 어시스트 엔진을 따르지만 아직 미설정 상태예요. 아래에서 기본 엔진을 설정하거나 위에서 독립 제공업체를 선택하세요.",
+            "번역이 기본 AI 어시스트 엔진을 따르지만 아직 설정되지 않았습니다. 아래에서 기본 엔진을 설정하거나 위에서 독립 제공업체를 선택하십시오.",
             "A tradução segue o motor principal de IA, que ainda não foi configurado. Configure-o abaixo ou escolha um provedor acima.",
             "Перевод следует за основным движком ИИ-ассистента, но он ещё не настроен. Настройте его ниже или выберите отдельного провайдера выше.",
             "La traducción sigue al motor principal de IA, aún sin configurar. Configúralo abajo o elige un proveedor independiente arriba.",
@@ -337,9 +367,9 @@
           "ไปตั้งค่าเอนจินหลักผู้ช่วย AI →",
           "Configura motore principale AI →",
           "Skonfiguruj główny silnik AI →",
-          "تهيئة المحرك الرئيسي لمساعد AI →",
+          "تهيئة المحرك الرئيسي لمساعد AI ←",
           "Налаштувати основний рушій ШІ →",
-          "הגדרת המנוע הראשי של עוזר AI →",
+          "הגדרת המנוע הראשי של עוזר AI ←",
           "Konfigurasi Enjin Utama Pembantu AI →"
         );
       }
@@ -368,7 +398,7 @@
         "プロバイダーの切り替えは下書きのみを変更し、自動保存しません。下のボタンで保存してください。",
         "Sağlayıcı değiştirmek yalnızca yerel taslağı düzenler, otomatik kaydetmez. Uygulamak için aşağıdan Kaydet'e tıklayın.",
         "Chuyển nhà cung cấp chỉ chỉnh sửa bản nháp cục bộ, không tự động lưu. Nhấn Lưu bên dưới để áp dụng.",
-        "제공업체를 바꿔도 로컬 초안만 수정되고 자동 저장되지 않아요. 적용하려면 아래 저장 버튼을 눌러 주세요.",
+        "제공업체를 변경해도 로컬 초안만 수정되며 자동 저장되지 않습니다. 적용하려면 아래 저장 버튼을 클릭하십시오.",
         "Trocar o provedor edita apenas o rascunho local e não salva automaticamente. Clique em Salvar abaixo para aplicar.",
         "Смена провайдера изменяет только локальный черновик. Нажмите «Сохранить» ниже, чтобы применить.",
         "Cambiar de proveedor solo edita tu borrador local y no guarda automáticamente. Toca Guardar abajo para aplicar.",
@@ -388,15 +418,85 @@
     const customWrap = document.getElementById("ai-engine-custom-fields");
     if (customWrap) customWrap.classList.toggle("hidden", !spec || draft.mode === "builtin");
     const hideForm = !spec?.usesModel && !spec?.usesBaseUrl && !spec?.acceptsApiKey;
+    const isKeyPair = isKeyPairSpecWeb(spec);
     document.getElementById("ai-engine-form-title")?.classList.toggle("hidden", hideForm);
     document.getElementById("ai-engine-form")?.classList.toggle("hidden", hideForm);
+    document.getElementById("ai-engine-appid-field")?.classList.toggle("hidden", !(spec?.acceptsApiKey && isKeyPair));
     document.getElementById("ai-engine-key-field")?.classList.toggle("hidden", !spec?.acceptsApiKey);
     document.getElementById("ai-engine-url-field")?.classList.toggle("hidden", !spec?.usesBaseUrl);
     document.getElementById("ai-engine-model-field")?.classList.toggle("hidden", !spec?.usesModel);
+    const isOpenAIMT = Boolean(isTr && spec?.id === "openai_mt");
+    const protoField = document.getElementById("ai-engine-protocol-field");
+    if (protoField) {
+      protoField.classList.toggle("hidden", !isOpenAIMT);
+      if (isOpenAIMT) {
+        const protoLabel = document.getElementById("ai-engine-protocol-label");
+        if (protoLabel) {
+          protoLabel.textContent = p4AI("翻译协议", "翻譯協定", "Translation Protocol", "翻訳プロトコル", "Çeviri Protokolü", "Giao thức dịch", "번역 프로토콜", "Protocolo de Tradução", "Протокол перевода", "Protocolo de traducción", "Übersetzungsprotokoll", "Protocole de traduction", "Protokol Terjemahan", "โปรโตคอลการแปล", "Protocollo di traduzione", "Protokół tłumaczenia", "بروتوكول الترجمة", "Протокол перекладу", "פרוטוקול תרגום", "Protokol Terjemahan");
+        }
+        const protoSel = document.getElementById("settings-ai-protocol-select");
+        if (protoSel) {
+          const protoOptions = [
+            { value: "", label: p4AI("自动（按模型智能匹配）", "自動（依模型智慧匹配）", "Auto (match by model)", "自動（モデルに応じて判定）", "Otomatik (modele göre)", "Tự động (theo mô hình)", "자동 (모델별 자동 선택)", "Automático (por modelo)", "Авто (по модели)", "Automático (según modelo)", "Automatisch (je nach Modell)", "Automatique (selon le modèle)", "Otomatis (sesuai model)", "อัตโนมัติ (ตามโมเดล)", "Automatico (per modello)", "Automatycznie (wg modelu)", "تلقائي (حسب النموذج)", "Авто (за моделлю)", "אוטומטי (לפי מודל)", "Automatik (ikut model)") },
+            { value: "minimal_prompt", label: p4AI("极简指令（支持多语种）", "極簡指令（支援多語種）", "Minimal Prompt (multilingual)", "最小限プロンプト（多言語対応）", "Minimal İstem (çok dilli)", "Lệnh tối giản (đa ngôn ngữ)", "최소 프롬프트 (다국어 지원)", "Prompt Mínimo (multilíngue)", "Минимальный промпт (мультиязычный)", "Prompt mínimo (multilingüe)", "Minimal-Prompt (mehrsprachig)", "Prompt minimal (multilingue)", "Prompt Minimal (multibahasa)", "พรอมต์แบบย่อ (รองรับหลายภาษา)", "Prompt minimo (multilingue)", "Minimalny prompt (wielojęzyczny)", "توجيه مختصر (متعدد اللغات)", "Мінімальний промпт (багатомовний)", "הנחיה מינימלית (רב-לשוני)", "Prom Minimum (pelbagai bahasa)") },
+            { value: "direct_mt", label: p4AI("纯裸原文（固定语向代理）", "純裸原文（固定語向代理）", "Direct Bare Text (fixed-direction gateway)", "原文のみ直送り（固定言語ゲートウェイ）", "Doğrudan Ham Metin (sabit yönlü ağ geçidi)", "Văn bản gốc trực tiếp (cổng cố định hướng dịch)", "원문 직접 전송 (고정 언어 게이트웨이)", "Texto Puro Direto (gateway de direção fixa)", "Чистый текст (шлюз с фиксированным направлением)", "Texto puro directo (pasarela de dirección fija)", "Reiner Klartext (Gateway mit fester Sprachrichtung)", "Texte brut direct (passerelle à direction fixe)", "Teks Mentah Langsung (gateway arah tetap)", "ส่งข้อความต้นฉบับตรงๆ (เกตเวย์กำหนดภาษาตายตัว)", "Testo grezzo diretto (gateway a direzione fissa)", "Czysty tekst (bramka stałego kierunku)", "نص خام مباشر (بوابة اتجاه ثابت)", "Чистий текст (шлюз із фіксованим напрямком)", "טקסט גולמי ישיר (שער כיוון קבוע)", "Teks Mentah Terus (get laluan arah tetap)") },
+          ];
+          const pSig = protoOptions.map((o) => `${o.value}:${o.label}`).join("|");
+          if (protoSel.dataset.protoSig !== pSig) {
+            protoSel.dataset.protoSig = pSig;
+            protoSel.textContent = "";
+            for (const o of protoOptions) {
+              const opt = document.createElement("option");
+              opt.value = o.value;
+              opt.textContent = o.label;
+              protoSel.appendChild(opt);
+            }
+          }
+          const curProto = draft.protocol === "minimal_prompt" || draft.protocol === "direct_mt" ? draft.protocol : "";
+          if (protoSel.value !== curProto) protoSel.value = curProto;
+          protoSel.disabled = draft.busy;
+        }
+        const protoHint = document.getElementById("ai-engine-protocol-hint");
+        if (protoHint) {
+          protoHint.textContent = p4AI(
+            "「自动」对 hy-mt2-* 中英互译使用纯裸原文，其他模型与语种使用极简指令；均在本地保护代码块与占位符。",
+            "「自動」對 hy-mt2-* 中英互譯使用純裸原文，其他模型與語種使用極簡指令；均會先在本機保護程式碼區塊與佔位符。",
+            "Auto uses bare text for hy-mt2-* zh/en pairs and a single-line prompt for other models/languages; code and placeholders are always protected locally.",
+            "「自動」は hy-mt2-* の中英翻訳に原文直送り、その他のモデル・言語に最小限プロンプトを使用します（コード・プレースホルダーは常にローカル保護）。",
+            "Otomatik, hy-mt2-* zh/en çiftlerinde ham metin, diğer model ve dillerde tek satırlık istem kullanır; kodlar ve yer tutucular daima yerelde korunur.",
+            "Tự động dùng văn bản gốc cho hy-mt2-* Anh/Trung và lệnh ngắn cho các mô hình/ngôn ngữ khác; mã và trình giữ chỗ luôn được bảo vệ cục bộ.",
+            "자동은 hy-mt2-* 중·영 번역에 원문 전송을, 다른 모델·언어에는 최소 프롬프트를 사용하며 코드와 자리표시자는 항상 로컬에서 보호됩니다.",
+            "Automático usa texto puro para hy-mt2-* zh/en e prompt mínimo nos demais modelos e idiomas; código e marcadores são sempre protegidos localmente.",
+            "«Авто» отправляет чистый текст для hy-mt2-* (zh/en) и короткий промпт для остальных моделей и языков; код и плейсхолдеры всегда защищены локально.",
+            "Automático usa texto puro para hy-mt2-* zh/en y prompt mínimo para otros modelos e idiomas; el código y los marcadores siempre se protegen localmente.",
+            "Automatisch nutzt Klartext für hy-mt2-* (zh/en) und einen Minimal-Prompt für andere Modelle/Sprachen; Code und Platzhalter werden stets lokal geschützt.",
+            "Automatique utilise le texte brut pour hy-mt2-* (zh/en) et un prompt minimal pour les autres modèles et langues ; code et espaces réservés sont toujours protégés localement.",
+            "Otomatis memakai teks mentah untuk hy-mt2-* zh/en dan prompt minimal untuk model/bahasa lain; kode dan placeholder selalu dilindungi secara lokal.",
+            "อัตโนมัติจะส่งข้อความตรงสำหรับ hy-mt2-* จีน/อังกฤษ และใช้พรอมต์สั้นสำหรับโมเดล/ภาษาอื่น โดยปกป้องโค้ดและตัวแทนข้อความในเครื่องเสมอ",
+            "Automatico usa testo grezzo per hy-mt2-* zh/en e prompt minimo per altri modelli e lingue; codice e segnaposto sono sempre protetti localmente.",
+            "Tryb auto wysyła czysty tekst dla hy-mt2-* (zh/en) i minimalny prompt dla innych modeli i języków; kod i znaczniki są zawsze chronione lokalnie.",
+            "الوضع التلقائي يرسل نصًا خامًا لـ hy-mt2-* (الصينية/الإنجليزية) وتوجيهًا مختصرًا للبقية، مع حماية الشيفرة والعناصر النائبة محليًا دائمًا.",
+            "«Авто» надсилає чистий текст для hy-mt2-* (zh/en) і короткий промпт для решти моделей та мов; код і заповнювачі завжди захищені локально.",
+            "מצב אוטומטי שולח טקסט גולמי ל-hy-mt2-* (סינית/אנגלית) והנחיה מינימלית לשאר המודלים והשפות; קוד וממלאי מקום תמיד מוגנים מקומית.",
+            "Automatik menggunakan teks mentah untuk hy-mt2-* zh/en dan prom minimum untuk model/bahasa lain; kod dan pemegang tempat sentiasa dilindungi setempat."
+          );
+        }
+      }
+    }
+    const appIdLabel = document.getElementById("ai-engine-appid-label");
     const keyLabel = document.getElementById("ai-engine-key-label");
     const urlLabel = document.getElementById("ai-engine-url-label");
-    if (keyLabel) keyLabel.textContent = spec?.translationOnly ? `API Key · ${spec.requiresApiKey ? t("必填") : t("选填")}` : "API Key";
-    if (urlLabel) urlLabel.textContent = spec?.id === "deeplx" ? `Base URL · ${t("必填")}` : "Base URL";
+    const modelLabel = document.getElementById("ai-engine-model-label");
+    if (appIdLabel) {
+      appIdLabel.textContent = `${p4AI("应用 ID (AppKey)", "應用 ID (AppKey)", "App ID (AppKey)", "アプリ ID (AppKey)", "Uygulama Kimliği (AppKey)", "ID ứng dụng (AppKey)", "앱 ID (AppKey)", "ID do App (AppKey)", "ID приложения (AppKey)", "ID de aplicación (AppKey)", "App-ID (AppKey)", "ID d'application (AppKey)", "ID Aplikasi (AppKey)", "App ID (AppKey)", "ID app (AppKey)", "ID aplikacji (AppKey)", "معرّف التطبيق (AppKey)", "ID застосунку (AppKey)", "מזהה אפליקציה (AppKey)", "ID Aplikasi (AppKey)")} · ${t("必填")}`;
+    }
+    if (keyLabel) {
+      keyLabel.textContent = isKeyPair
+        ? `${p4AI("应用密钥 (AppSecret)", "應用密鑰 (AppSecret)", "App Secret (AppSecret)", "アプリシークレット (AppSecret)", "Uygulama Gizli Anahtarı (AppSecret)", "Khóa bí mật (AppSecret)", "앱 시크릿 (AppSecret)", "Segredo do App (AppSecret)", "Секретный ключ (AppSecret)", "Clave secreta (AppSecret)", "App-Secret (AppSecret)", "Clé secrète (AppSecret)", "Kunci Rahasia (AppSecret)", "App Secret (AppSecret)", "Segreto app (AppSecret)", "Klucz tajny (AppSecret)", "المفتاح السري (AppSecret)", "Секретний ключ (AppSecret)", "מפתח סודי (AppSecret)", "Rahsia Aplikasi (AppSecret)")} · ${t("必填")}`
+        : (spec?.translationOnly ? `API Key · ${spec.requiresApiKey ? t("必填") : t("选填")}` : "API Key");
+    }
+    if (urlLabel) urlLabel.textContent = spec?.translationOnly && spec?.usesBaseUrl && !spec?.defaultBaseUrl ? `Base URL · ${t("必填")}` : "Base URL";
+    if (modelLabel) modelLabel.textContent = isOpenAIMT ? `Model ID · ${t("必填")}` : t("轻量模型 ID");
 
     // Endpoint presets
     const presetsWrap = document.getElementById("ai-engine-presets-wrap");
@@ -417,11 +517,17 @@
           draft.baseUrl = (slotSaved && slotSaved.baseUrl) ? slotSaved.baseUrl : (preset.baseUrl || "");
           const restoredModel = (slotSaved && slotSaved.model) ? slotSaved.model : (preset.defaultModel || "");
           if (restoredModel) draft.model = restoredModel;
+          if (draft.mode === "openai_mt" && slotSaved && typeof slotSaved.protocol === "string") {
+            draft.protocol = slotSaved.protocol;
+          }
+          draft.appId = "";
           draft.apiKey = "";
           invalidateRemoteModelsWeb();
+          const appIdInput = document.getElementById("settings-ai-app-id");
           const urlInput = document.getElementById("settings-ai-base-url");
           const modelInput = document.getElementById("settings-ai-model-input");
           const keyInput = document.getElementById("settings-ai-api-key");
+          if (appIdInput) appIdInput.value = "";
           if (urlInput) urlInput.value = draft.baseUrl;
           if (modelInput) modelInput.value = draft.model;
           if (keyInput) keyInput.value = "";
@@ -451,6 +557,16 @@
       keyClearBtn.textContent = p4AI("清除", "清除", "Clear", "消去", "Temizle", "Xóa", "지우기", "Limpar", "Очистить", "Borrar", "Löschen", "Effacer", "Hapus", "ล้าง", "Cancella", "Wyczyść", "مسح", "Очистити", "ניקוי", "Kosongkan");
     }
 
+    const appIdInput = document.getElementById("settings-ai-app-id");
+    if (appIdInput) {
+      if (document.activeElement !== appIdInput && appIdInput.value !== (draft.appId || "")) {
+        appIdInput.value = draft.appId || "";
+      }
+      appIdInput.placeholder = slotMasked
+        ? p4AI("已保存在本机网关，留空仅在同域名复用", "已儲存在本機閘道，留空僅於同網域沿用", "Saved locally; leave blank for same host", "保存済み（同一ホストは空欄で再利用）", "Yerelde kayıtlı; aynı host için boş bırakın", "Đã lưu cục bộ; để trống để dùng lại cùng máy chủ", "로컬에 저장됨; 같은 호스트는 비워 두면 재사용됩니다", "Salvo localmente; deixe em branco para o mesmo host", "Сохранено локально; оставьте пустым для этого хоста", "Guardado localmente; déjalo vacío para el mismo host", "Lokal gespeichert; für denselben Host leer lassen", "Enregistré localement ; laisser vide pour le même hôte", "Tersimpan lokal; biarkan kosong untuk host yang sama", "บันทึกในเครื่องแล้ว เว้นว่างเพื่อใช้ซ้ำบนโฮสต์เดิม", "Salvata in locale; lascia vuoto per lo stesso host", "Zapisano lokalnie; zostaw puste dla tego hosta", "محفوظ محليًا؛ اتركه فارغًا لنفس المضيف", "Збережено локально; залиште порожнім для цього хоста", "נשמר מקומית; השאירו ריק לאותו מארח", "Disimpan setempat; biarkan kosong untuk hos yang sama")
+        : p4AI("例如 0a1b2c3d4e5f6789", "例如 0a1b2c3d4e5f6789", "e.g. 0a1b2c3d4e5f6789", "例: 0a1b2c3d4e5f6789", "örn. 0a1b2c3d4e5f6789", "VD: 0a1b2c3d4e5f6789", "예: 0a1b2c3d4e5f6789", "ex.: 0a1b2c3d4e5f6789", "напр., 0a1b2c3d4e5f6789", "p. ej., 0a1b2c3d4e5f6789", "z. B. 0a1b2c3d4e5f6789", "ex. 0a1b2c3d4e5f6789", "mis. 0a1b2c3d4e5f6789", "เช่น 0a1b2c3d4e5f6789", "es. 0a1b2c3d4e5f6789", "np. 0a1b2c3d4e5f6789", "مثال: 0a1b2c3d4e5f6789", "напр., 0a1b2c3d4e5f6789", "למשל 0a1b2c3d4e5f6789", "cth. 0a1b2c3d4e5f6789");
+    }
+
     const keyInput = document.getElementById("settings-ai-api-key");
     if (keyInput) {
       keyInput.type = draft.showKey ? "text" : "password";
@@ -458,10 +574,12 @@
         keyInput.value = draft.apiKey;
       }
       keyInput.placeholder = slotMasked
-        ? p4AI("已保存在本机网关，留空仅在同域名复用", "已儲存在本機閘道，留空僅於同網域沿用", "Saved locally; leave blank for same host", "保存済み（同一ホストは空欄で再利用）", "Yerelde kayıtlı; aynı host için boş bırakın", "Đã lưu cục bộ; để trống để dùng lại cùng máy chủ", "로컬에 저장됨; 같은 호스트는 비워 두면 재사용돼요", "Salvo localmente; deixe em branco para o mesmo host", "Сохранено локально; оставьте пустым для этого хоста", "Guardado localmente; déjalo vacío para el mismo host", "Lokal gespeichert; für denselben Host leer lassen", "Enregistré localement ; laisser vide pour le même hôte", "Tersimpan lokal; biarkan kosong untuk host yang sama", "บันทึกในเครื่องแล้ว เว้นว่างเพื่อใช้ซ้ำบนโฮสต์เดิม", "Salvata in locale; lascia vuoto per lo stesso host", "Zapisano lokalnie; zostaw puste dla tego hosta", "محفوظ محليًا؛ اتركه فارغًا لنفس المضيف", "Збережено локально; залиште порожнім для цього хоста", "נשמר מקומית; השאירו ריק לאותו מארח", "Disimpan setempat; biarkan kosong untuk hos yang sama")
+        ? p4AI("已保存在本机网关，留空仅在同域名复用", "已儲存在本機閘道，留空僅於同網域沿用", "Saved locally; leave blank for same host", "保存済み（同一ホストは空欄で再利用）", "Yerelde kayıtlı; aynı host için boş bırakın", "Đã lưu cục bộ; để trống để dùng lại cùng máy chủ", "로컬에 저장됨; 같은 호스트는 비워 두면 재사용됩니다", "Salvo localmente; deixe em branco para o mesmo host", "Сохранено локально; оставьте пустым для этого хоста", "Guardado localmente; déjalo vacío para el mismo host", "Lokal gespeichert; für denselben Host leer lassen", "Enregistré localement ; laisser vide pour le même hôte", "Tersimpan lokal; biarkan kosong untuk host yang sama", "บันทึกในเครื่องแล้ว เว้นว่างเพื่อใช้ซ้ำบนโฮสต์เดิม", "Salvata in locale; lascia vuoto per lo stesso host", "Zapisano lokalnie; zostaw puste dla tego hosta", "محفوظ محليًا؛ اتركه فارغًا لنفس المضيف", "Збережено локально; залиште порожнім для цього хоста", "נשמר מקומית; השאירו ריק לאותו מארח", "Disimpan setempat; biarkan kosong untuk hos yang sama")
         : (spec?.requiresApiKey === false
-          ? p4AI("可选（本地服务通常无需 Key）", "選填（本機服務通常無需 Key）", "Optional for local endpoints", "任意（ローカルサービスでは通常不要）", "Yerel uç noktalar için isteğe bağlı", "Tùy chọn cho dịch vụ cục bộ", "로컬 서비스는 보통 키가 필요 없어요", "Opcional para endpoints locais", "Необязательно для локальных сервисов", "Opcional para endpoints locales", "Optional für lokale Endpunkte", "Facultatif pour les endpoints locaux", "Opsional untuk endpoint lokal", "ไม่บังคับสำหรับบริการในเครื่อง", "Opzionale per endpoint locali", "Opcjonalne dla lokalnych usług", "اختياري لنقاط النهاية المحلية", "Необов’язково для локальних сервісів", "אופציונלי לנקודות קצה מקומיות", "Pilihan untuk titik akhir tempatan")
-          : (spec?.keyPlaceholder || "sk-..."));
+          ? p4AI("可选（本地服务通常无需 Key）", "選填（本機服務通常無需 Key）", "Optional for local endpoints", "任意（ローカルサービスでは通常不要）", "Yerel uç noktalar için isteğe bağlı", "Tùy chọn cho dịch vụ cục bộ", "로컬 서비스는 보통 키가 필요하지 않습니다", "Opcional para endpoints locais", "Необязательно для локальных сервисов", "Opcional para endpoints locales", "Optional für lokale Endpunkte", "Facultatif pour les endpoints locaux", "Opsional untuk endpoint lokal", "ไม่บังคับสำหรับบริการในเครื่อง", "Opzionale per endpoint locali", "Opcjonalne dla lokalnych usług", "اختياري لنقاط النهاية المحلية", "Необов’язково для локальних сервісів", "אופציונלי לנקודות קצה מקומיות", "Pilihan untuk titik akhir tempatan")
+          : (isKeyPair
+            ? p4AI("输入应用密钥 (AppSecret)", "輸入應用密鑰 (AppSecret)", "Enter App Secret (AppSecret)", "アプリシークレットを入力 (AppSecret)", "Uygulama gizli anahtarını girin", "Nhập khóa bí mật (AppSecret)", "앱 시크릿 입력 (AppSecret)", "Digite o segredo do app", "Введите секретный ключ", "Ingresa la clave secreta", "App-Secret eingeben", "Saisir la clé secrète", "Masukkan kunci rahasia", "กรอก App Secret", "Inserisci il segreto app", "Wpisz klucz tajny", "أدخل المفتاح السري", "Введіть секретний ключ", "הזינו מפתח סודי", "Masukkan rahsia aplikasi")
+            : (spec?.keyPlaceholder || "sk-...")));
     }
     const keyToggleBtn = document.getElementById("btn-ai-key-toggle");
     if (keyToggleBtn) {
@@ -569,7 +687,7 @@
         "API キーはローカルゲートウェイの設定ファイル（~/.multigravity/ai_assist_prefs.json、権限 0600）にプロバイダー・ホスト別に分離保存され、平文では返却されません。",
         "API anahtarları yalnızca yerel ağ geçidi dosyasında (~/.multigravity/ai_assist_prefs.json, chmod 0600) sağlayıcı ve host bazında izole saklanır, açık metin olarak geri gönderilmez.",
         "API Key chỉ lưu cục bộ trong tệp Gateway (~/.multigravity/ai_assist_prefs.json, quyền 0600), tách biệt theo nhà cung cấp và tên miền, không bao giờ gửi lại dạng văn bản thuần.",
-        "API 키는 로컬 게이트웨이 파일(~/.multigravity/ai_assist_prefs.json, 권한 0600)에 제공업체·호스트별로 분리 저장되며 평문으로 반환되지 않아요.",
+        "API 키는 로컬 게이트웨이 파일(~/.multigravity/ai_assist_prefs.json, 권한 0600)에 제공업체·호스트별로 분리 저장되며 평문으로 반환되지 않습니다.",
         "As API Keys ficam salvas apenas no gateway local (~/.multigravity/ai_assist_prefs.json, chmod 0600), isoladas por provedor e host, sem retorno em texto puro.",
         "API-ключи хранятся только локально в файле шлюза (~/.multigravity/ai_assist_prefs.json, chmod 0600), изолированно по провайдеру и хосту, и никогда не возвращаются в открытом виде.",
         "Las claves API se guardan solo en el archivo local del gateway (~/.multigravity/ai_assist_prefs.json, chmod 0600), aisladas por proveedor y host, y nunca se devuelven en texto plano.",
@@ -605,12 +723,24 @@
     const spec = engineSpecWeb(draft);
     if (!spec && !(draft.target === "translate" && draft.mode === "inherit")) return;
     if (spec?.translationOnly) {
+      const isKeyPair = isKeyPairSpecWeb(spec);
+      const isClearing = patchObj.translateCustomApiKey === "";
+      const rawAppId = String(draft.appId || "").trim();
+      const rawSecret = String(draft.apiKey || "").trim();
+      const pairPartialOrInvalid = isKeyPair && !isClearing && (
+        (rawAppId && !rawSecret) || (!rawAppId && rawSecret) ||
+        (rawAppId && /[\s:：]/.test(rawAppId)) || (rawSecret && /\s/.test(rawSecret))
+      );
       const missingUrl = spec.usesBaseUrl && !spec.defaultBaseUrl && !patchObj.translateCustomBaseUrl;
+      const missingModel = spec.usesModel && !spec.defaultModel && !patchObj.translateCustomModel;
       const missingKey = spec.requiresApiKey && patchObj.translateCustomApiKey === undefined &&
         !getSavedMaskedKeyForSlotWeb(draft.mode, draft.baseUrl, draft.target, false);
-      if (missingUrl || missingKey) {
+      if (pairPartialOrInvalid || missingUrl || missingModel || missingKey) {
         draft.feedbackOk = false;
-        draft.feedbackMsg = `${spec.name} · ${missingUrl ? "Base URL" : "API Key"} · ${t("必填")}`;
+        const pairMsg = p4AI("需要同时填写应用 ID 和应用密钥", "需要同時填寫應用 ID 與應用密鑰", "Both App ID and App Secret are required", "アプリ ID とシークレットの両方が必要です", "Hem Uygulama Kimliği hem de Gizli Anahtar gereklidir", "Cần điền cả ID ứng dụng và Khóa bí mật", "앱 ID와 앱 시크릿이 모두 필요합니다", "ID do App e Segredo são obrigatórios", "Требуются ID приложения и секретный ключ", "Se requieren ID de aplicación y clave secreta", "App-ID und App-Secret sind erforderlich", "ID d'application et clé secrète requis", "ID Aplikasi dan Kunci Rahasia wajib diisi", "ต้องระบุทั้ง App ID และ App Secret", "ID app e segreto app sono obbligatori", "Wymagane są ID aplikacji i klucz tajny", "يلزم إدخال معرّف التطبيق والمفتاح السري معًا", "Потрібні ID застосунку та секретний ключ", "נדרשים מזהה אפליקציה ומפתח סודי יחד", "ID Aplikasi dan Rahsia Aplikasi diperlukan");
+        draft.feedbackMsg = (pairPartialOrInvalid || (isKeyPair && missingKey))
+          ? `${localizeAIAssistProviderNameWeb(spec)} · ${pairMsg}`
+          : `${localizeAIAssistProviderNameWeb(spec)} · ${missingUrl ? "Base URL" : (missingModel ? "Model ID" : "API Key")} · ${t("必填")}`;
         renderAIAssistEngineSubpage();
         return;
       }
@@ -619,12 +749,12 @@
       draft.feedbackOk = false;
       draft.feedbackMsg = p4AI(
         "当前宿主机网关版本较旧，暂不支持独立配置翻译通道；请先升级宿主机网关，或在「智能辅助」中配置主引擎。",
-        "目前宿主持閘道版本較舊，暫不支援獨立設定翻譯通道；請先升級宿主持閘道，或在「智慧輔助」中設定主引擎。",
+        "目前宿主機閘道版本較舊，暫不支援獨立設定翻譯通道；請先升級宿主機閘道，或在「智慧輔助」中設定主引擎。",
         "Your host gateway is on an older version and does not support an independent translation engine yet. Upgrade the gateway or configure the primary engine in AI Assist.",
         "ホストのゲートウェイが旧バージョンのため独立した翻訳チャネルに未対応です。ゲートウェイを更新するか、AI アシストでメインエンジンを設定してください。",
         "Ana bilgisayar ağ geçidi eski sürümde; ayrı çeviri motoru için ağ geçidini güncelleyin veya AI Yardım ana motorunu yapılandırın.",
         "Gateway máy chủ phiên bản cũ chưa hỗ trợ kênh dịch độc lập. Hãy cập nhật Gateway hoặc cấu hình động cơ chính ở Trợ lý AI.",
-        "호스트 게이트웨이 버전이 낮아 독립 번역 채널을 지원하지 않아요. 게이트웨이를 업데이트하거나 AI 어시스트 기본 엔진을 설정하세요.",
+        "호스트 게이트웨이 버전이 낮아 독립 번역 채널을 지원하지 않습니다. 게이트웨이를 업데이트하거나 AI 어시스트 기본 엔진을 설정하십시오.",
         "O gateway do host está desatualizado para canal de tradução independente. Atualize o gateway ou configure o motor principal.",
         "Шлюз на хосте устарел и не поддерживает отдельный движок перевода. Обновите шлюз или настройте основной движок.",
         "El gateway del host es antiguo y aún no admite un canal de traducción independiente. Actualízalo o configura el motor principal.",
@@ -657,27 +787,34 @@
           draft.mode = String(aiAssistState.prefs.translateEngineMode || "").trim().toLowerCase() || "inherit";
           draft.baseUrl = aiAssistState.prefs.translateCustomBaseUrl || "";
           draft.model = aiAssistState.prefs.translateCustomModel || "";
+          draft.protocol = String(aiAssistState.prefs.translationProtocol || "").trim();
         } else {
           draft.mode = String(aiAssistState.prefs.engineMode || "").trim().toLowerCase() || "openai";
           draft.baseUrl = aiAssistState.prefs.customBaseUrl || "";
           draft.model = aiAssistState.prefs.customModel || "";
+          draft.protocol = "";
         }
       }
       renderAIAssistEngineSubpage();
       return;
     }
     if (res.ok) {
+      draft.appId = "";
       draft.apiKey = "";
       draft.dirty = false;
       if (draft.target === "translate") {
         draft.mode = String(aiAssistState.prefs.translateEngineMode || "").trim().toLowerCase() || "inherit";
         draft.baseUrl = aiAssistState.prefs.translateCustomBaseUrl || "";
         draft.model = aiAssistState.prefs.translateCustomModel || "";
+        draft.protocol = String(aiAssistState.prefs.translationProtocol || "").trim();
       } else {
         draft.mode = String(aiAssistState.prefs.engineMode || "").trim().toLowerCase() || "openai";
         draft.baseUrl = aiAssistState.prefs.customBaseUrl || "";
         draft.model = aiAssistState.prefs.customModel || "";
+        draft.protocol = "";
       }
+      const appIdInput = document.getElementById("settings-ai-app-id");
+      if (appIdInput) appIdInput.value = "";
       const keyInput = document.getElementById("settings-ai-api-key");
       if (keyInput) keyInput.value = "";
       if (isTest && typeof res.data?.testOk === "boolean") {
@@ -685,16 +822,16 @@
         draft.feedbackLatencyMs = Number(res.data.testLatencyMs) || 0;
         draft.feedbackMsg = res.data.testMessage || res.data.error || (
           res.data.testOk
-            ? p4AI("连接测试成功", "連線測試成功", "Connection verified", "接続テストに成功しました", "Bağlantı doğrulandı", "Kiểm tra kết nối thành công", "연결 테스트에 성공했어요", "Conexão verificada", "Подключение проверено", "Conexión verificada", "Verbindung erfolgreich", "Connexion vérifiée", "Koneksi terverifikasi", "ทดสอบการเชื่อมต่อสำเร็จ", "Connessione verificata", "Połączenie zweryfikowane", "تم التحقق من الاتصال", "Підключення перевірено", "החיבור אומת", "Sambungan disahkan")
-            : p4AI("连接测试失败", "連線測試失敗", "Connection test failed", "接続テストに失敗しました", "Bağlantı testi başarısız", "Kiểm tra kết nối thất bại", "연결 테스트에 실패했어요", "Falha no teste de conexão", "Ошибка проверки подключения", "Falló la prueba de conexión", "Verbindungstest fehlgeschlagen", "Échec du test de connexion", "Tes koneksi gagal", "ทดสอบการเชื่อมต่อไม่สำเร็จ", "Test di connessione fallito", "Test połączenia nieudany", "فشل اختبار الاتصال", "Помилка перевірки підключення", "בדיקת החיבור נכשלה", "Ujian sambungan gagal")
+            ? p4AI("连接测试成功", "連線測試成功", "Connection verified", "接続テストに成功しました", "Bağlantı doğrulandı", "Kiểm tra kết nối thành công", "연결 테스트에 성공했습니다", "Conexão verificada", "Подключение проверено", "Conexión verificada", "Verbindung erfolgreich", "Connexion vérifiée", "Koneksi terverifikasi", "ทดสอบการเชื่อมต่อสำเร็จ", "Connessione verificata", "Połączenie zweryfikowane", "تم التحقق من الاتصال", "Підключення перевірено", "החיבור אומת", "Sambungan disahkan")
+            : p4AI("连接测试失败", "連線測試失敗", "Connection test failed", "接続テストに失敗しました", "Bağlantı testi başarısız", "Kiểm tra kết nối thất bại", "연결 테스트에 실패했습니다", "Falha no teste de conexão", "Ошибка проверки подключения", "Falló la prueba de conexión", "Verbindungstest fehlgeschlagen", "Échec du test de connexion", "Tes koneksi gagal", "ทดสอบการเชื่อมต่อไม่สำเร็จ", "Test di connessione fallito", "Test połączenia nieudany", "فشل اختبار الاتصال", "Помилка перевірки підключення", "בדיקת החיבור נכשלה", "Ujian sambungan gagal")
         );
       } else {
         draft.feedbackOk = true;
-        draft.feedbackMsg = p4AI("配置已保存到本机网关", "設定已儲存至本機閘道", "Saved to local gateway", "ローカルゲートウェイに保存しました", "Yerel ağ geçidine kaydedildi", "Đã lưu cấu hình vào Gateway cục bộ", "로컬 게이트웨이에 저장했어요", "Salvo no gateway local", "Сохранено в локальном шлюзе", "Guardado en el gateway local", "Im lokalen Gateway gespeichert", "Enregistré sur le Gateway local", "Disimpan ke Gateway lokal", "บันทึกไปยัง Gateway ในเครื่องแล้ว", "Salvato sul Gateway locale", "Zapisano w lokalnym Gateway", "تم الحفظ في Gateway المحلي", "Збережено в локальному шлюзі", "נשמר ב-Gateway המקומי", "Disimpan ke Gateway tempatan");
+        draft.feedbackMsg = p4AI("配置已保存到本机网关", "設定已儲存至本機閘道", "Saved to local gateway", "ローカルゲートウェイに保存しました", "Yerel ağ geçidine kaydedildi", "Đã lưu cấu hình vào Gateway cục bộ", "로컬 게이트웨이에 저장되었습니다", "Salvo no gateway local", "Сохранено в локальном шлюзе", "Guardado en el gateway local", "Im lokalen Gateway gespeichert", "Enregistré sur le Gateway local", "Disimpan ke Gateway lokal", "บันทึกไปยัง Gateway ในเครื่องแล้ว", "Salvato sul Gateway locale", "Zapisano w lokalnym Gateway", "تم الحفظ في Gateway المحلي", "Збережено в локальному шлюзі", "נשמר ב-Gateway המקומי", "Disimpan ke Gateway tempatan");
       }
     } else {
       draft.feedbackOk = false;
-      draft.feedbackMsg = res.error || p4AI("保存失败，请检查网关连接", "儲存失敗，請檢查閘道連線", "Save failed. Check gateway connection.", "保存に失敗しました。ゲートウェイ接続を確認してください。", "Kaydetme başarısız. Ağ geçidi bağlantısını kontrol edin.", "Lưu thất bại. Hãy kiểm tra kết nối Gateway.", "저장에 실패했어요. 게이트웨이 연결을 확인해 주세요.", "Falha ao salvar. Verifique a conexão com o gateway.", "Не удалось сохранить. Проверьте подключение к шлюзу.", "Error al guardar. Comprueba la conexión con el gateway.", "Speichern fehlgeschlagen. Gateway-Verbindung prüfen.", "Échec de l'enregistrement. Vérifiez la connexion au Gateway.", "Gagal menyimpan. Periksa koneksi Gateway.", "บันทึกไม่สำเร็จ โปรดตรวจสอบการเชื่อมต่อ Gateway", "Salvataggio fallito. Controlla la connessione al Gateway.", "Zapis nie powiódł się. Sprawdź połączenie z Gateway.", "فشل الحفظ. تحقّق من اتصال Gateway.", "Не вдалося зберегти. Перевірте підключення до шлюзу.", "השמירה נכשלה. בדקו את החיבור ל-Gateway.", "Gagal menyimpan. Semak sambungan Gateway.");
+      draft.feedbackMsg = res.error || p4AI("保存失败，请检查网关连接", "儲存失敗，請檢查閘道連線", "Save failed. Check gateway connection.", "保存に失敗しました。ゲートウェイ接続を確認してください。", "Kaydetme başarısız. Ağ geçidi bağlantısını kontrol edin.", "Lưu thất bại. Hãy kiểm tra kết nối Gateway.", "저장에 실패했습니다. 게이트웨이 연결을 확인하십시오.", "Falha ao salvar. Verifique a conexão com o gateway.", "Не удалось сохранить. Проверьте подключение к шлюзу.", "Error al guardar. Comprueba la conexión con el gateway.", "Speichern fehlgeschlagen. Gateway-Verbindung prüfen.", "Échec de l'enregistrement. Vérifiez la connexion au Gateway.", "Gagal menyimpan. Periksa koneksi Gateway.", "บันทึกไม่สำเร็จ โปรดตรวจสอบการเชื่อมต่อ Gateway", "Salvataggio fallito. Controlla la connessione al Gateway.", "Zapis nie powiódł się. Sprawdź połączenie z Gateway.", "فشل الحفظ. تحقّق من اتصال Gateway.", "Не вдалося зберегти. Перевірте підключення до шлюзу.", "השמירה נכשלה. בדקו את החיבור ל-Gateway.", "Gagal menyimpan. Semak sambungan Gateway.");
     }
     renderAIAssistEngineSubpage();
   }
@@ -771,7 +908,7 @@
         "プロバイダーの切り替えは下書きのみを変更し、自動保存しません。下のボタンで保存してください。",
         "Sağlayıcı değiştirmek yalnızca yerel taslağı düzenler, otomatik kaydetmez. Uygulamak için aşağıdan Kaydet'e tıklayın.",
         "Chuyển nhà cung cấp chỉ chỉnh sửa bản nháp cục bộ, không tự động lưu. Nhấn Lưu bên dưới để áp dụng.",
-        "제공업체를 바꿔도 로컬 초안만 수정되고 자동 저장되지 않아요. 적용하려면 아래 저장 버튼을 눌러 주세요.",
+        "제공업체를 변경해도 로컬 초안만 수정되며 자동 저장되지 않습니다. 적용하려면 아래 저장 버튼을 클릭하십시오.",
         "Trocar o provedor edita apenas o rascunho local e não salva automaticamente. Clique em Salvar abaixo para aplicar.",
         "Смена провайдера изменяет только локальный черновик. Нажмите «Сохранить» ниже, чтобы применить.",
         "Cambiar de proveedor solo edita tu borrador local y no guarda automáticamente. Toca Guardar abajo para aplicar.",
@@ -844,6 +981,15 @@
       langInput.placeholder = t("留空自动检测，如 zh / en / ja");
     }
 
+    const promptPlaceholder = t("例如：Multigravity, Antigravity, SwiftUI, SenseVoice, DeepSeek");
+    const promptInput = document.getElementById("settings-ai-stt-prompt-input");
+    if (promptInput) {
+      if (document.activeElement !== promptInput && promptInput.value !== (draft.prompt || "")) {
+        promptInput.value = draft.prompt || "";
+      }
+      promptInput.placeholder = promptPlaceholder;
+    }
+
     const keyBadge = document.getElementById("ai-stt-key-badge");
     const keyClearBtn = document.getElementById("btn-ai-stt-key-clear");
     if (keyBadge) {
@@ -870,9 +1016,9 @@
         keyInput.value = draft.apiKey;
       }
       keyInput.placeholder = slotMasked
-        ? p4AI("已保存在本机网关，留空仅在同域名复用", "已儲存在本機閘道，留空僅於同網域沿用", "Saved locally; leave blank for same host", "保存済み（同一ホストは空欄で再利用）", "Yerelde kayıtlı; aynı host için boş bırakın", "Đã lưu cục bộ; để trống để dùng lại cùng máy chủ", "로컬에 저장됨; 같은 호스트는 비워 두면 재사용돼요", "Salvo localmente; deixe em branco para o mesmo host", "Сохранено локально; оставьте пустым для этого хоста", "Guardado localmente; déjalo vacío para el mismo host", "Lokal gespeichert; für denselben Host leer lassen", "Enregistré localement ; laisser vide pour le même hôte", "Tersimpan lokal; biarkan kosong untuk host yang sama", "บันทึกในเครื่องแล้ว เว้นว่างเพื่อใช้ซ้ำบนโฮสต์เดิม", "Salvata in locale; lascia vuoto per lo stesso host", "Zapisano lokalnie; zostaw puste dla tego hosta", "محفوظ محليًا؛ اتركه فارغًا لنفس المضيف", "Збережено локально; залиште порожнім для цього хоста", "נשמר מקומית; השאירו ריק לאותו מארח", "Disimpan setempat; biarkan kosong untuk hos yang sama")
+        ? p4AI("已保存在本机网关，留空仅在同域名复用", "已儲存在本機閘道，留空僅於同網域沿用", "Saved locally; leave blank for same host", "保存済み（同一ホストは空欄で再利用）", "Yerelde kayıtlı; aynı host için boş bırakın", "Đã lưu cục bộ; để trống để dùng lại cùng máy chủ", "로컬에 저장됨; 같은 호스트는 비워 두면 재사용됩니다", "Salvo localmente; deixe em branco para o mesmo host", "Сохранено локально; оставьте пустым для этого хоста", "Guardado localmente; déjalo vacío para el mismo host", "Lokal gespeichert; für denselben Host leer lassen", "Enregistré localement ; laisser vide pour le même hôte", "Tersimpan lokal; biarkan kosong untuk host yang sama", "บันทึกในเครื่องแล้ว เว้นว่างเพื่อใช้ซ้ำบนโฮสต์เดิม", "Salvata in locale; lascia vuoto per lo stesso host", "Zapisano lokalnie; zostaw puste dla tego hosta", "محفوظ محليًا؛ اتركه فارغًا لنفس المضيف", "Збережено локально; залиште порожнім для цього хоста", "נשמר מקומית; השאירו ריק לאותו מארח", "Disimpan setempat; biarkan kosong untuk hos yang sama")
         : (keyOptional
-          ? p4AI("可选（本地服务通常无需 Key）", "選填（本機服務通常無需 Key）", "Optional for local endpoints", "任意（ローカルサービスでは通常不要）", "Yerel uç noktalar için isteğe bağlı", "Tùy chọn cho dịch vụ cục bộ", "로컬 서비스는 보통 키가 필요 없어요", "Opcional para endpoints locais", "Необязательно для локальных сервисов", "Opcional para endpoints locales", "Optional für lokale Endpunkte", "Facultatif pour les endpoints locaux", "Opsional untuk endpoint lokal", "ไม่บังคับสำหรับบริการในเครื่อง", "Opzionale per endpoint locali", "Opcjonalne dla lokalnych usług", "اختياري لنقاط النهاية المحلية", "Необов’язково для локальних сервісів", "אופציונלי לנקודות קצה מקומיות", "Pilihan untuk titik akhir tempatan")
+          ? p4AI("可选（本地服务通常无需 Key）", "選填（本機服務通常無需 Key）", "Optional for local endpoints", "任意（ローカルサービスでは通常不要）", "Yerel uç noktalar için isteğe bağlı", "Tùy chọn cho dịch vụ cục bộ", "로컬 서비스는 보통 키가 필요하지 않습니다", "Opcional para endpoints locais", "Необязательно для локальных сервисов", "Opcional para endpoints locales", "Optional für lokale Endpunkte", "Facultatif pour les endpoints locaux", "Opsional untuk endpoint lokal", "ไม่บังคับสำหรับบริการในเครื่อง", "Opzionale per endpoint locali", "Opcjonalne dla lokalnych usług", "اختياري لنقاط النهاية المحلية", "Необов’язково для локальних сервісів", "אופציונלי לנקודות קצה מקומיות", "Pilihan untuk titik akhir tempatan")
           : "sk-...");
     }
 
@@ -899,6 +1045,162 @@
     const subFooter = document.getElementById("settings-ai-stt-sub-footer");
     if (subFooter) {
       subFooter.textContent = t("自定义 STT 音频将直接以 WAV 格式发送到上方 Base URL（/v1/audio/transcriptions），失败时直接报错而不会回退到 Google 原生通道；本机或局域网服务可留空 API Key。");
+    }
+
+    // Optional LLM Speech Polish section (available in both Native & Custom STT modes)
+    const refineEnabledEl = document.getElementById("settings-ai-stt-refine-enabled");
+    if (refineEnabledEl) {
+      refineEnabledEl.checked = Boolean(draft.refineEnabled);
+      refineEnabledEl.disabled = draft.busy;
+    }
+    const refineFieldsWrap = document.getElementById("ai-stt-refine-fields");
+    if (refineFieldsWrap) {
+      refineFieldsWrap.classList.toggle("hidden", !draft.refineEnabled);
+    }
+    const nativePromptWrap = document.getElementById("ai-stt-refine-native-prompt-wrap");
+    if (nativePromptWrap) {
+      nativePromptWrap.classList.toggle("hidden", isCustom);
+    }
+    const refinePromptInput = document.getElementById("settings-ai-stt-refine-prompt-input");
+    if (refinePromptInput) {
+      if (document.activeElement !== refinePromptInput && refinePromptInput.value !== (draft.prompt || "")) {
+        refinePromptInput.value = draft.prompt || "";
+      }
+      refinePromptInput.placeholder = promptPlaceholder;
+    }
+    const refineModeEl = document.getElementById("settings-ai-stt-refine-mode");
+    const isCustomRefine = draft.refineMode === "custom";
+    if (refineModeEl) {
+      const rOpts = [
+        { id: "", label: t("复用 AI Assist 主引擎") },
+        { id: "custom", label: t("独立模型（推荐 DeepSeek）") },
+      ];
+      const rSig = rOpts.map((o) => `${o.id}:${o.label}`).join("|");
+      if (refineModeEl.dataset.refineSig !== rSig) {
+        refineModeEl.dataset.refineSig = rSig;
+        refineModeEl.textContent = "";
+        for (const item of rOpts) {
+          const opt = document.createElement("option");
+          opt.value = item.id;
+          opt.textContent = item.label;
+          refineModeEl.appendChild(opt);
+        }
+      }
+      const wantVal = isCustomRefine ? "custom" : "";
+      if (refineModeEl.value !== wantVal) {
+        refineModeEl.value = wantVal;
+      }
+      refineModeEl.disabled = draft.busy;
+    }
+    const refineInheritRow = document.getElementById("ai-stt-refine-inherit-row");
+    if (refineInheritRow) refineInheritRow.classList.toggle("hidden", isCustomRefine);
+    const refineActiveEl = document.getElementById("settings-ai-stt-refine-active-name");
+    if (refineActiveEl) {
+      refineActiveEl.textContent = aiAssistState.dictationRefineDisplayName || aiAssistState.modelName || "AI Assist";
+    }
+    const refineCustomWrap = document.getElementById("ai-stt-refine-custom-wrap");
+    if (refineCustomWrap) refineCustomWrap.classList.toggle("hidden", !isCustomRefine);
+
+    const refinePresetsList = document.getElementById("ai-stt-refine-presets-list");
+    const refinePresets = (Array.isArray(aiAssistState.dictationRefinePresets) && aiAssistState.dictationRefinePresets.length > 0)
+      ? aiAssistState.dictationRefinePresets
+      : [
+          { id: "deepseek-refine", label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", defaultModel: "deepseek-chat" },
+          { id: "siliconflow-refine", label: "SiliconFlow", baseUrl: "https://api.siliconflow.cn/v1", defaultModel: "Qwen/Qwen2.5-7B-Instruct" },
+          { id: "groq-refine", label: "Groq", baseUrl: "https://api.groq.com/openai/v1", defaultModel: "llama-3.1-8b-instant" },
+        ];
+    if (refinePresetsList) {
+      refinePresetsList.textContent = "";
+      for (const preset of refinePresets) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        const isActive = String(draft.refineBaseUrl || "").trim().toLowerCase() === String(preset.baseUrl || "").trim().toLowerCase();
+        btn.className = "ai-engine-pill" + (isActive ? " is-active" : "");
+        btn.textContent = preset.label || preset.id;
+        btn.addEventListener("click", () => {
+          editDictationDraftWeb();
+          draft.refineBaseUrl = preset.baseUrl || "";
+          draft.refineModel = preset.defaultModel || "";
+          draft.refineApiKey = "";
+          const ru = document.getElementById("settings-ai-stt-refine-base-url");
+          const rm = document.getElementById("settings-ai-stt-refine-model");
+          const rk = document.getElementById("settings-ai-stt-refine-api-key");
+          if (ru) ru.value = draft.refineBaseUrl;
+          if (rm) rm.value = draft.refineModel;
+          if (rk) rk.value = "";
+          renderDictationEngineSubpage();
+        });
+        refinePresetsList.appendChild(btn);
+      }
+    }
+
+    const refineUrlInput = document.getElementById("settings-ai-stt-refine-base-url");
+    if (refineUrlInput) {
+      if (document.activeElement !== refineUrlInput && refineUrlInput.value !== (draft.refineBaseUrl || "")) {
+        refineUrlInput.value = draft.refineBaseUrl || "";
+      }
+      refineUrlInput.placeholder = "https://api.deepseek.com/v1";
+    }
+    const refineModelInput = document.getElementById("settings-ai-stt-refine-model");
+    if (refineModelInput) {
+      if (document.activeElement !== refineModelInput && refineModelInput.value !== (draft.refineModel || "")) {
+        refineModelInput.value = draft.refineModel || "";
+      }
+      refineModelInput.placeholder = "deepseek-chat";
+    }
+    const refineSlotMasked = getSavedDictationRefineMaskedKeyWeb(draft.refineBaseUrl);
+    const refineKeyOptional = isKeyOptionalSTTEndpointWeb(draft.refineBaseUrl);
+    const refineKeyBadge = document.getElementById("ai-stt-refine-key-badge");
+    const refineKeyClearBtn = document.getElementById("btn-ai-stt-refine-key-clear");
+    if (refineKeyBadge) {
+      if (refineSlotMasked) {
+        refineKeyBadge.textContent = p4AI(`已保存 ${refineSlotMasked}`, `已儲存 ${refineSlotMasked}`, `Saved ${refineSlotMasked}`, `保存済み ${refineSlotMasked}`, `Kayıtlı ${refineSlotMasked}`, `Đã lưu ${refineSlotMasked}`, `저장됨 ${refineSlotMasked}`, `Salvo ${refineSlotMasked}`, `Сохранено ${refineSlotMasked}`, `Guardado ${refineSlotMasked}`, `Gespeichert ${refineSlotMasked}`, `Enregistré ${refineSlotMasked}`, `Tersimpan ${refineSlotMasked}`, `บันทึกแล้ว ${refineSlotMasked}`, `Salvata ${refineSlotMasked}`, `Zapisano ${refineSlotMasked}`, `محفوظ ${refineSlotMasked}`, `Збережено ${refineSlotMasked}`, `נשמר ${refineSlotMasked}`, `Disimpan ${refineSlotMasked}`);
+        refineKeyBadge.classList.add("is-saved");
+      } else {
+        refineKeyBadge.textContent = refineKeyOptional
+          ? p4AI("可选", "選填", "Optional", "任意", "İsteğe bağlı", "Tùy chọn", "선택 사항", "Opcional", "Необязательно", "Opcional", "Optional", "Facultatif", "Opsional", "ไม่บังคับ", "Opzionale", "Opcjonalne", "اختياري", "Необов’язково", "אופציונלי", "Pilihan")
+          : p4AI("本域未保存", "此網域未儲存", "Not saved for host", "このホストは未保存", "Bu host için kayıtlı değil", "Chưa lưu cho máy chủ này", "이 호스트에 미저장", "Não salvo para este host", "Не сохранено для хоста", "No guardado para este host", "Für Host nicht gespeichert", "Non enregistré pour cet hôte", "Belum disimpan untuk host ini", "ยังไม่บันทึกสำหรับโฮสต์นี้", "Non salvata per host", "Niezapisano dla hosta", "غير محفوظ لهذا المضيف", "Не збережено для хоста", "לא נשמר למארח זה", "Belum disimpan untuk hos ini");
+        refineKeyBadge.classList.remove("is-saved");
+      }
+    }
+    if (refineKeyClearBtn) {
+      refineKeyClearBtn.classList.toggle("hidden", !refineSlotMasked);
+      refineKeyClearBtn.disabled = draft.busy;
+      refineKeyClearBtn.textContent = p4AI("清除", "清除", "Clear", "消去", "Temizle", "Xóa", "지우기", "Limpar", "Очистить", "Borrar", "Löschen", "Effacer", "Hapus", "ล้าง", "Cancella", "Wyczyść", "مسح", "Очистити", "ניקוי", "Kosongkan");
+    }
+    const refineKeyInput = document.getElementById("settings-ai-stt-refine-api-key");
+    if (refineKeyInput) {
+      refineKeyInput.type = draft.showRefineKey ? "text" : "password";
+      if (document.activeElement !== refineKeyInput && refineKeyInput.value !== (draft.refineApiKey || "")) {
+        refineKeyInput.value = draft.refineApiKey || "";
+      }
+      refineKeyInput.placeholder = refineSlotMasked
+        ? p4AI("已保存在本机网关，留空仅在同域名复用", "已儲存在本機閘道，留空僅於同網域沿用", "Saved locally; leave blank for same host", "保存済み（同一ホストは空欄で再利用）", "Yerelde kayıtlı; aynı host için boş bırakın", "Đã lưu cục bộ; để trống để dùng lại cùng máy chủ", "로컬에 저장됨; 같은 호스트는 비워 두면 재사용됩니다", "Salvo localmente; deixe em branco para o mesmo host", "Сохранено локально; оставьте пустым для этого хоста", "Guardado localmente; déjalo vacío para el mismo host", "Lokal gespeichert; für denselben Host leer lassen", "Enregistré localement ; laisser vide pour le même hôte", "Tersimpan lokal; biarkan kosong untuk host yang sama", "บันทึกในเครื่องแล้ว เว้นว่างเพื่อใช้ซ้ำบนโฮสต์เดิม", "Salvata in locale; lascia vuoto per lo stesso host", "Zapisano lokalnie; zostaw puste dla tego hosta", "محفوظ محليًا؛ اتركه فارغًا لنفس المضيف", "Збережено локально; залиште порожнім для цього хоста", "נשמר מקומית; השאירו ריק לאותו מארח", "Disimpan setempat; biarkan kosong untuk hos yang sama")
+        : (refineKeyOptional
+          ? p4AI("可选（本地服务通常无需 Key）", "選填（本機服務通常無需 Key）", "Optional for local endpoints", "任意（ローカルサービスでは通常不要）", "Yerel uç noktalar için isteğe bağlı", "Tùy chọn cho dịch vụ cục bộ", "로컬 서비스는 보통 키가 필요하지 않습니다", "Opcional para endpoints locais", "Необязательно для локальных сервисов", "Opcional para endpoints locales", "Optional für lokale Endpunkte", "Facultatif pour les endpoints locaux", "Opsional untuk endpoint lokal", "ไม่บังคับสำหรับบริการในเครื่อง", "Opzionale per endpoint locali", "Opcjonalne dla lokalnych usług", "اختياري لنقاط النهاية المحلية", "Необов’язково для локальних сервісів", "אופציונלי לנקודות קצה מקומיות", "Pilihan untuk titik akhir tempatan")
+          : "sk-...");
+    }
+    const refineKeyToggleBtn = document.getElementById("btn-ai-stt-refine-key-toggle");
+    if (refineKeyToggleBtn) {
+      refineKeyToggleBtn.textContent = draft.showRefineKey
+        ? p4AI("隐藏", "隱藏", "Hide", "隠す", "Gizle", "Ẩn", "숨기기", "Ocultar", "Скрыть", "Ocultar", "Ausblenden", "Masquer", "Sembunyikan", "ซ่อน", "Nascondi", "Ukryj", "إخفاء", "Сховати", "הסתרה", "Sembunyikan")
+        : p4AI("显示", "顯示", "Show", "表示", "Göster", "Hiện", "표시", "Mostrar", "Показать", "Mostrar", "Anzeigen", "Afficher", "Tampilkan", "แสดง", "Mostra", "Pokaż", "إظهار", "Показати", "הצגה", "Paparkan");
+    }
+    const refineSaveBtn = document.getElementById("btn-ai-stt-refine-save");
+    const refineSaveTestBtn = document.getElementById("btn-ai-stt-refine-save-test");
+    if (refineSaveBtn) {
+      refineSaveBtn.disabled = draft.busy;
+      refineSaveBtn.textContent = p4AI("仅保存", "僅儲存", "Save", "保存のみ", "Kaydet", "Lưu", "저장", "Salvar", "Сохранить", "Guardar", "Speichern", "Enregistrer", "Simpan", "บันทึก", "Salva", "Zapisz", "حفظ", "Зберегти", "שמירה", "Simpan");
+    }
+    if (refineSaveTestBtn) {
+      refineSaveTestBtn.disabled = draft.busy;
+      refineSaveTestBtn.textContent = draft.busy
+        ? p4AI("测试中...", "測試中...", "Testing...", "テスト中...", "Test ediliyor...", "Đang kiểm tra...", "테스트 중...", "Testando...", "Проверка...", "Probando...", "Teste...", "Test en cours...", "Menguji...", "กำลังทดสอบ...", "Verifica...", "Testowanie...", "جارٍ الاختبار...", "Перевірка...", "בודק...", "Menguji...")
+        : t("保存并测试口语精修");
+    }
+    const refineFooter = document.getElementById("settings-ai-stt-refine-footer");
+    if (refineFooter) {
+      refineFooter.textContent = t("原生听写与自定义 STT 均可使用。开启后，松手定稿时对整段语音统一精修一次（去口癖、补标点、按热词纠偏）；关闭时零额外延迟，超时或报错会自动无损回退原转写。");
     }
 
     const trailingPunctToggle = document.getElementById("settings-ai-stt-trailing-punctuation");
@@ -944,29 +1246,38 @@
     }
     if (res.ok) {
       draft.apiKey = "";
+      draft.refineApiKey = "";
       draft.dirty = false;
       const dm = String(aiAssistState.prefs.dictationEngineMode || "").trim().toLowerCase();
       draft.mode = dm === "openai_stt" ? "openai_stt" : "builtin";
       draft.baseUrl = aiAssistState.prefs.dictationBaseUrl || "";
       draft.model = aiAssistState.prefs.dictationModel || "";
       draft.language = aiAssistState.prefs.dictationLanguage || "";
+      draft.prompt = aiAssistState.prefs.dictationPrompt || "";
+      draft.refineEnabled = Boolean(aiAssistState.prefs.dictationRefineEnabled);
+      const rm = String(aiAssistState.prefs.dictationRefineEngineMode || "").trim().toLowerCase();
+      draft.refineMode = rm === "custom" ? "custom" : "";
+      draft.refineBaseUrl = aiAssistState.prefs.dictationRefineBaseUrl || "https://api.deepseek.com/v1";
+      draft.refineModel = aiAssistState.prefs.dictationRefineModel || "deepseek-chat";
       const keyInput = document.getElementById("settings-ai-stt-api-key");
       if (keyInput) keyInput.value = "";
+      const refineKeyInput = document.getElementById("settings-ai-stt-refine-api-key");
+      if (refineKeyInput) refineKeyInput.value = "";
       if (isTest && typeof res.data?.testOk === "boolean") {
         draft.feedbackOk = res.data.testOk;
         draft.feedbackLatencyMs = Number(res.data.testLatencyMs) || 0;
         draft.feedbackMsg = res.data.testMessage || res.data.error || (
           res.data.testOk
-            ? p4AI("连接测试成功", "連線測試成功", "Connection verified", "接続テストに成功しました", "Bağlantı doğrulandı", "Kiểm tra kết nối thành công", "연결 테스트에 성공했어요", "Conexão verificada", "Подключение проверено", "Conexión verificada", "Verbindung erfolgreich", "Connexion vérifiée", "Koneksi terverifikasi", "ทดสอบการเชื่อมต่อสำเร็จ", "Connessione verificata", "Połączenie zweryfikowane", "تم التحقق من الاتصال", "Підключення перевірено", "החיבור אומת", "Sambungan disahkan")
-            : p4AI("连接测试失败", "連線測試失敗", "Connection test failed", "接続テストに失敗しました", "Bağlantı testi başarısız", "Kiểm tra kết nối thất bại", "연결 테스트에 실패했어요", "Falha no teste de conexão", "Ошибка проверки подключения", "Falló la prueba de conexión", "Verbindungstest fehlgeschlagen", "Échec du test de connexion", "Tes koneksi gagal", "ทดสอบการเชื่อมต่อไม่สำเร็จ", "Test di connessione fallito", "Test połączenia nieudany", "فشل اختبار الاتصال", "Помилка перевірки підключення", "בדיקת החיבור נכשלה", "Ujian sambungan gagal")
+            ? p4AI("连接测试成功", "連線測試成功", "Connection verified", "接続テストに成功しました", "Bağlantı doğrulandı", "Kiểm tra kết nối thành công", "연결 테스트에 성공했습니다", "Conexão verificada", "Подключение проверено", "Conexión verificada", "Verbindung erfolgreich", "Connexion vérifiée", "Koneksi terverifikasi", "ทดสอบการเชื่อมต่อสำเร็จ", "Connessione verificata", "Połączenie zweryfikowane", "تم التحقق من الاتصال", "Підключення перевірено", "החיבור אומת", "Sambungan disahkan")
+            : p4AI("连接测试失败", "連線測試失敗", "Connection test failed", "接続テストに失敗しました", "Bağlantı testi başarısız", "Kiểm tra kết nối thất bại", "연결 테스트에 실패했습니다", "Falha no teste de conexão", "Ошибка проверки подключения", "Falló la prueba de conexión", "Verbindungstest fehlgeschlagen", "Échec du test de connexion", "Tes koneksi gagal", "ทดสอบการเชื่อมต่อไม่สำเร็จ", "Test di connessione fallito", "Test połączenia nieudany", "فشل اختبار الاتصال", "Помилка перевірки підключення", "בדיקת החיבור נכשלה", "Ujian sambungan gagal")
         );
       } else {
         draft.feedbackOk = true;
-        draft.feedbackMsg = p4AI("配置已保存到本机网关", "設定已儲存至本機閘道", "Saved to local gateway", "ローカルゲートウェイに保存しました", "Yerel ağ geçidine kaydedildi", "Đã lưu cấu hình vào Gateway cục bộ", "로컬 게이트웨이에 저장했어요", "Salvo no gateway local", "Сохранено в локальном шлюзе", "Guardado en el gateway local", "Im lokalen Gateway gespeichert", "Enregistré sur le Gateway local", "Disimpan ke Gateway lokal", "บันทึกไปยัง Gateway ในเครื่องแล้ว", "Salvato sul Gateway locale", "Zapisano w lokalnym Gateway", "تم الحفظ في Gateway المحلي", "Збережено в локальному шлюзі", "נשמר ב-Gateway המקומי", "Disimpan ke Gateway tempatan");
+        draft.feedbackMsg = p4AI("配置已保存到本机网关", "設定已儲存至本機閘道", "Saved to local gateway", "ローカルゲートウェイに保存しました", "Yerel ağ geçidine kaydedildi", "Đã lưu cấu hình vào Gateway cục bộ", "로컬 게이트웨이에 저장되었습니다", "Salvo no gateway local", "Сохранено в локальном шлюзе", "Guardado en el gateway local", "Im lokalen Gateway gespeichert", "Enregistré sur le Gateway local", "Disimpan ke Gateway lokal", "บันทึกไปยัง Gateway ในเครื่องแล้ว", "Salvato sul Gateway locale", "Zapisano w lokalnym Gateway", "تم الحفظ في Gateway المحلي", "Збережено в локальному шлюзі", "נשמר ב-Gateway המקומי", "Disimpan ke Gateway tempatan");
       }
     } else {
       draft.feedbackOk = false;
-      draft.feedbackMsg = res.error || p4AI("保存失败，请检查网关连接", "儲存失敗，請檢查閘道連線", "Save failed. Check gateway connection.", "保存に失敗しました。ゲートウェイ接続を確認してください。", "Kaydetme başarısız. Ağ geçidi bağlantısını kontrol edin.", "Lưu thất bại. Hãy kiểm tra kết nối Gateway.", "저장에 실패했어요. 게이트웨이 연결을 확인해 주세요.", "Falha ao salvar. Verifique a conexão com o gateway.", "Не удалось сохранить. Проверьте подключение к шлюзу.", "Error al guardar. Comprueba la conexión con el gateway.", "Speichern fehlgeschlagen. Gateway-Verbindung prüfen.", "Échec de l'enregistrement. Vérifiez la connexion au Gateway.", "Gagal menyimpan. Periksa koneksi Gateway.", "บันทึกไม่สำเร็จ โปรดตรวจสอบการเชื่อมต่อ Gateway", "Salvataggio fallito. Controlla la connessione al Gateway.", "Zapis nie powiódł się. Sprawdź połączenie z Gateway.", "فشل الحفظ. تحقّق من اتصال Gateway.", "Не вдалося зберегти. Перевірте підключення до шлюзу.", "השמירה נכשלה. בדקו את החיבור ל-Gateway.", "Gagal menyimpan. Semak sambungan Gateway.");
+      draft.feedbackMsg = res.error || p4AI("保存失败，请检查网关连接", "儲存失敗，請檢查閘道連線", "Save failed. Check gateway connection.", "保存に失敗しました。ゲートウェイ接続を確認してください。", "Kaydetme başarısız. Ağ geçidi bağlantısını kontrol edin.", "Lưu thất bại. Hãy kiểm tra kết nối Gateway.", "저장에 실패했습니다. 게이트웨이 연결을 확인하십시오.", "Falha ao salvar. Verifique a conexão com o gateway.", "Не удалось сохранить. Проверьте подключение к шлюзу.", "Error al guardar. Comprueba la conexión con el gateway.", "Speichern fehlgeschlagen. Gateway-Verbindung prüfen.", "Échec de l'enregistrement. Vérifiez la connexion au Gateway.", "Gagal menyimpan. Periksa koneksi Gateway.", "บันทึกไม่สำเร็จ โปรดตรวจสอบการเชื่อมต่อ Gateway", "Salvataggio fallito. Controlla la connessione al Gateway.", "Zapis nie powiódł się. Sprawdź połączenie z Gateway.", "فشل الحفظ. تحقّق من اتصال Gateway.", "Не вдалося зберегти. Перевірте підключення до шлюзу.", "השמירה נכשלה. בדקו את החיבור ל-Gateway.", "Gagal menyimpan. Semak sambungan Gateway.");
     }
     renderDictationEngineSubpage();
   }
@@ -1029,6 +1340,7 @@
       aiAssistState.engineDraft.draftVersion++;
       aiAssistState.engineDraft.target = normalizedTarget;
       aiAssistState.engineDraft.dirty = false;
+      aiAssistState.engineDraft.appId = "";
       aiAssistState.engineDraft.apiKey = "";
       aiAssistState.engineDraft.showKey = false;
       aiAssistState.engineDraft.feedbackOk = null;
@@ -1038,10 +1350,12 @@
         aiAssistState.engineDraft.mode = String(aiAssistState.prefs.translateEngineMode || "").trim().toLowerCase() || "inherit";
         aiAssistState.engineDraft.baseUrl = aiAssistState.prefs.translateCustomBaseUrl || "";
         aiAssistState.engineDraft.model = aiAssistState.prefs.translateCustomModel || "";
+        aiAssistState.engineDraft.protocol = String(aiAssistState.prefs.translationProtocol || "").trim();
       } else {
         aiAssistState.engineDraft.mode = String(aiAssistState.prefs.engineMode || "").trim().toLowerCase() || "openai";
         aiAssistState.engineDraft.baseUrl = aiAssistState.prefs.customBaseUrl || "";
         aiAssistState.engineDraft.model = aiAssistState.prefs.customModel || "";
+        aiAssistState.engineDraft.protocol = "";
       }
       aiAssistState.remoteModelsError = "";
       renderAIAssistEngineSubpage();
@@ -1050,6 +1364,7 @@
     unmountEngineSubpage() {
       aiAssistState.engineDraft.draftVersion++;
       invalidateRemoteModelsWeb();
+      aiAssistState.engineDraft.appId = "";
       aiAssistState.engineDraft.apiKey = "";
       aiAssistState.engineDraft.showKey = false;
       aiAssistState.engineDraft.dirty = false;
@@ -1063,8 +1378,16 @@
       aiAssistState.dictationDraft.baseUrl = aiAssistState.prefs.dictationBaseUrl || "";
       aiAssistState.dictationDraft.model = aiAssistState.prefs.dictationModel || "";
       aiAssistState.dictationDraft.language = aiAssistState.prefs.dictationLanguage || "";
+      aiAssistState.dictationDraft.prompt = aiAssistState.prefs.dictationPrompt || "";
       aiAssistState.dictationDraft.apiKey = "";
       aiAssistState.dictationDraft.showKey = false;
+      aiAssistState.dictationDraft.refineEnabled = Boolean(aiAssistState.prefs.dictationRefineEnabled);
+      const rm = String(aiAssistState.prefs.dictationRefineEngineMode || "").trim().toLowerCase();
+      aiAssistState.dictationDraft.refineMode = rm === "custom" ? "custom" : "";
+      aiAssistState.dictationDraft.refineBaseUrl = aiAssistState.prefs.dictationRefineBaseUrl || "https://api.deepseek.com/v1";
+      aiAssistState.dictationDraft.refineModel = aiAssistState.prefs.dictationRefineModel || "deepseek-chat";
+      aiAssistState.dictationDraft.refineApiKey = "";
+      aiAssistState.dictationDraft.showRefineKey = false;
       aiAssistState.dictationDraft.dirty = false;
       aiAssistState.dictationDraft.feedbackOk = null;
       aiAssistState.dictationDraft.feedbackMsg = "";
@@ -1076,6 +1399,8 @@
       aiAssistState.dictationDraft.draftVersion++;
       aiAssistState.dictationDraft.apiKey = "";
       aiAssistState.dictationDraft.showKey = false;
+      aiAssistState.dictationDraft.refineApiKey = "";
+      aiAssistState.dictationDraft.showRefineKey = false;
       aiAssistState.dictationDraft.dirty = false;
     },
     async refresh(force = false) {
@@ -1263,6 +1588,125 @@
   document.getElementById("settings-ai-rehydrate")?.addEventListener("change", (e) => {
     window.AIAssist.patch({ postCompactRehydrateEnabled: Boolean(e.target.checked) });
   });
+  const AUTO_COMPACT_PRESETS_WEB = {
+    saver: { pct: 60, tokens: 150000 },
+    balanced: { pct: 75, tokens: 200000 },
+    long: { pct: 85, tokens: 350000 },
+  };
+  let autoCompactForceCustomWeb = false;
+  function resolveAutoCompactPresetWeb(pct, tokens) {
+    if (autoCompactForceCustomWeb) return "custom";
+    for (const [key, val] of Object.entries(AUTO_COMPACT_PRESETS_WEB)) {
+      if (Number(pct) === val.pct && Number(tokens) === val.tokens) return key;
+    }
+    return "custom";
+  }
+  function renderAutoCompactWeb(p) {
+    const modeSel = document.getElementById("settings-ai-auto-compact-mode");
+    const panel = document.getElementById("settings-ai-auto-compact-panel");
+    const presetSel = document.getElementById("settings-ai-auto-compact-preset");
+    const customWrap = document.getElementById("settings-ai-auto-compact-custom-wrap");
+    const pctSel = document.getElementById("settings-ai-auto-compact-pct");
+    const tokSel = document.getElementById("settings-ai-auto-compact-tokens");
+    const settleSel = document.getElementById("settings-ai-auto-compact-settle");
+    const idleChk = document.getElementById("settings-ai-auto-compact-idle-enabled");
+    const idleWrap = document.getElementById("settings-ai-auto-compact-idle-wrap");
+    const idleMinsSel = document.getElementById("settings-ai-auto-compact-idle-mins");
+    const idleTokSel = document.getElementById("settings-ai-auto-compact-idle-tokens");
+    const rehydrateHint = document.getElementById("settings-ai-auto-compact-rehydrate-hint");
+    if (!modeSel || !panel) return;
+    const rawMode = String(p?.autoCompactMode || "off").trim().toLowerCase();
+    const mode = rawMode === "notify" || rawMode === "auto" ? rawMode : "off";
+    modeSel.value = mode;
+    panel.classList.toggle("hidden", mode === "off");
+
+    const pct = Number.isFinite(Number(p?.autoCompactThresholdPercent)) && Number(p.autoCompactThresholdPercent) > 0
+      ? Number(p.autoCompactThresholdPercent)
+      : 75;
+    const tokens = p?.autoCompactThresholdTokens === 0
+      ? 0
+      : (Number.isFinite(Number(p?.autoCompactThresholdTokens)) && Number(p.autoCompactThresholdTokens) > 0
+        ? Number(p.autoCompactThresholdTokens)
+        : 200000);
+    const preset = resolveAutoCompactPresetWeb(pct, tokens);
+    if (presetSel) presetSel.value = preset;
+    if (customWrap) customWrap.classList.toggle("hidden", preset !== "custom");
+    if (pctSel) pctSel.value = String(pct);
+    if (tokSel) tokSel.value = String(tokens);
+
+    const settleSec = Number.isFinite(Number(p?.autoCompactSettleSec)) && Number(p.autoCompactSettleSec) > 0
+      ? Number(p.autoCompactSettleSec)
+      : 90;
+    if (settleSel) settleSel.value = String(settleSec);
+
+    const idleOn = Boolean(p?.autoCompactIdleEnabled);
+    if (idleChk) idleChk.checked = idleOn;
+    if (idleWrap) idleWrap.classList.toggle("hidden", !idleOn);
+    if (idleMinsSel) {
+      const m = Number.isFinite(Number(p?.autoCompactIdleMinutes)) && Number(p.autoCompactIdleMinutes) > 0 ? Number(p.autoCompactIdleMinutes) : 15;
+      idleMinsSel.value = String(m);
+    }
+    if (idleTokSel) {
+      const it = Number.isFinite(Number(p?.autoCompactIdleMinTokens)) && Number(p.autoCompactIdleMinTokens) > 0 ? Number(p.autoCompactIdleMinTokens) : 120000;
+      idleTokSel.value = String(it);
+    }
+    if (rehydrateHint) {
+      rehydrateHint.classList.toggle("hidden", mode === "off" || Boolean(p?.postCompactRehydrateEnabled));
+    }
+  }
+  document.getElementById("settings-ai-auto-compact-mode")?.addEventListener("change", (e) => {
+    const mode = String(e.target.value || "off").trim().toLowerCase();
+    window.AIAssist.patch({ autoCompactMode: mode });
+  });
+  document.getElementById("settings-ai-auto-compact-preset")?.addEventListener("change", (e) => {
+    const preset = String(e.target.value || "balanced").trim().toLowerCase();
+    if (preset === "custom") {
+      autoCompactForceCustomWeb = true;
+      renderAutoCompactWeb(aiAssistState.prefs);
+      return;
+    }
+    autoCompactForceCustomWeb = false;
+    const cfg = AUTO_COMPACT_PRESETS_WEB[preset];
+    if (cfg) {
+      window.AIAssist.patch({
+        autoCompactThresholdPercent: cfg.pct,
+        autoCompactThresholdTokens: cfg.tokens,
+      });
+    }
+  });
+  document.getElementById("settings-ai-auto-compact-pct")?.addEventListener("change", (e) => {
+    const val = parseInt(e.target.value, 10);
+    if (Number.isFinite(val) && val >= 50 && val <= 90) {
+      window.AIAssist.patch({ autoCompactThresholdPercent: val });
+    }
+  });
+  document.getElementById("settings-ai-auto-compact-tokens")?.addEventListener("change", (e) => {
+    const val = parseInt(e.target.value, 10);
+    if (Number.isFinite(val) && val >= 0) {
+      window.AIAssist.patch({ autoCompactThresholdTokens: val });
+    }
+  });
+  document.getElementById("settings-ai-auto-compact-settle")?.addEventListener("change", (e) => {
+    const val = parseInt(e.target.value, 10);
+    if (Number.isFinite(val) && val >= 60 && val <= 300) {
+      window.AIAssist.patch({ autoCompactSettleSec: val });
+    }
+  });
+  document.getElementById("settings-ai-auto-compact-idle-enabled")?.addEventListener("change", (e) => {
+    window.AIAssist.patch({ autoCompactIdleEnabled: Boolean(e.target.checked) });
+  });
+  document.getElementById("settings-ai-auto-compact-idle-mins")?.addEventListener("change", (e) => {
+    const val = parseInt(e.target.value, 10);
+    if (Number.isFinite(val) && val >= 10 && val <= 60) {
+      window.AIAssist.patch({ autoCompactIdleMinutes: val });
+    }
+  });
+  document.getElementById("settings-ai-auto-compact-idle-tokens")?.addEventListener("change", (e) => {
+    const val = parseInt(e.target.value, 10);
+    if (Number.isFinite(val) && val >= 50000 && val <= 500000) {
+      window.AIAssist.patch({ autoCompactIdleMinTokens: val });
+    }
+  });
   document.getElementById("settings-ai-rehydrate-scope")?.addEventListener("change", (e) => {
     const scope = String(e.target.value || "all").trim().toLowerCase();
     const paths = Array.isArray(aiAssistState.prefs.postCompactRehydratePaths)
@@ -1392,7 +1836,8 @@
     const list = document.getElementById("settings-ai-rehydrate-projects-list");
     if (!scopeRow || !scopeSel || !wrap || !list) return;
 
-    const enabled = Boolean(p?.postCompactRehydrateEnabled);
+    const acMode = String(p?.autoCompactMode || "off").trim().toLowerCase();
+    const enabled = Boolean(p?.postCompactRehydrateEnabled) || acMode === "notify" || acMode === "auto";
     scopeRow.classList.toggle("hidden", !enabled);
     const rawScope = String(p?.postCompactRehydrateScope || "").trim().toLowerCase();
     const scope = rawScope === "include" || rawScope === "exclude" ? rawScope : "all";

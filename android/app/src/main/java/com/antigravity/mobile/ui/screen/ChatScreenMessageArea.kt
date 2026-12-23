@@ -231,10 +231,12 @@ import com.antigravity.mobile.ui.viewmodel.setConversationPermissionMode
 import com.antigravity.mobile.ui.viewmodel.setPermissionPreset
 import com.antigravity.mobile.ui.components.BranchOriginBanner
 import com.antigravity.mobile.ui.components.BranchForkDivider
+import com.antigravity.mobile.ui.components.CIWorkflowCard
 import com.antigravity.mobile.ui.components.DraftConflictBanner
 import com.antigravity.mobile.ui.components.GuestShareControlBar
 import com.antigravity.mobile.ui.components.GuestShareStartDivider
 import com.antigravity.mobile.ui.components.SideQuestionInlineCardsSection
+import com.antigravity.mobile.ui.viewmodel.canShareFromMessage
 import com.antigravity.mobile.ui.viewmodel.copyActiveGuestShareUrl
 import com.antigravity.mobile.ui.viewmodel.presentGuestShareCreatePrompt
 import com.antigravity.mobile.ui.viewmodel.renewGuestShare
@@ -344,11 +346,12 @@ internal fun ColumnScope.ChatScreenMessageArea(host: ChatScreenUiHost) {
                                     if (prompt.contains("[") && prompt.contains("]")) {
                                         composerState.pendingPlaceholderSearchStart = 0
                                         composerState.pendingSelectFirstPlaceholder = true
+                                    } else {
+                                        composerState.requestInlineInputFocus(
+                                            showKeyboard = true,
+                                            revealTextEditor = true
+                                        )
                                     }
-                                    try {
-                                        focusRequester.requestFocus()
-                                        keyboardController?.show()
-                                    } catch (_: Exception) {}
                                 },
                                 onSelectWorkflowTemplate = { prompt ->
                                     hasAutoFocusedForSession = true
@@ -363,10 +366,10 @@ internal fun ColumnScope.ChatScreenMessageArea(host: ChatScreenUiHost) {
                                         showWorkflowTemplateSheet = true
                                     } else {
                                         viewModel.selectSlashCommand(cmd)
-                                        try {
-                                            focusRequester.requestFocus()
-                                            keyboardController?.show()
-                                        } catch (_: Exception) {}
+                                        composerState.requestInlineInputFocus(
+                                            showKeyboard = true,
+                                            revealTextEditor = true
+                                        )
                                     }
                                 },
                                 onSwitchWorkspace = {
@@ -383,10 +386,10 @@ internal fun ColumnScope.ChatScreenMessageArea(host: ChatScreenUiHost) {
                                         viewModel.openGitSheet()
                                     } else {
                                         viewModel.onInputTextChanged("请先检查当前未提交的改动，指出潜在风险并给出优化建议".loc)
-                                        try {
-                                            focusRequester.requestFocus()
-                                            keyboardController?.show()
-                                        } catch (_: Exception) {}
+                                        composerState.requestInlineInputFocus(
+                                            showKeyboard = true,
+                                            revealTextEditor = true
+                                        )
                                     }
                                 },
                                 onDismissKeyboard = {
@@ -544,7 +547,7 @@ internal fun ColumnScope.ChatScreenMessageArea(host: ChatScreenUiHost) {
                                     { target -> latestViewModel.requestUndo(target) }
                                 } else null
                             }
-                            val canGuestShare = uiState.parentConversationId == null && !uiState.isPermissionDraftSession
+                            val canGuestShare = uiState.canShareFromMessage
                             val stableOnShareFromHereClick = remember<((com.antigravity.mobile.data.model.GatewayMessageItem) -> Unit)?>(canGuestShare) {
                                 if (canGuestShare) {
                                     { target -> latestViewModel.presentGuestShareCreatePrompt(target) }
@@ -608,6 +611,17 @@ internal fun ColumnScope.ChatScreenMessageArea(host: ChatScreenUiHost) {
                             }
                             val sharedPrefixMessages = renderedLayout.sharedPrefixMessages
                             val branchOnlyMessages = renderedLayout.branchOnlyMessages
+                            val lastBranchAgentMessageId = remember(branchOrigin?.isSideQuestion, branchOnlyMessages) {
+                                if (branchOrigin?.isSideQuestion == true) {
+                                    branchOnlyMessages.lastOrNull { msg ->
+                                        msg.isAgent && msg.content.isNotBlank()
+                                    }?.id
+                                } else null
+                            }
+                            val isSidePromoteDisabled = uiState.isRunning || uiState.isAwaitingResponse || uiState.isPromotingSideQuestion
+                            val stableOnPromoteSideQuestion = remember {
+                                { showPromoteSideQuestionDialog = true }
+                            }
                             val sideQuestionsByMessageId = remember(uiState.sideQuestions, uiState.messages) {
                                 if (uiState.sideQuestions.isEmpty() || uiState.messages.isEmpty()) emptyMap()
                                 else {
@@ -638,6 +652,130 @@ internal fun ColumnScope.ChatScreenMessageArea(host: ChatScreenUiHost) {
                                         }
                                     }
                                     map
+                                }
+                            }
+                            val firstSeenCIRunAnchorByKey = remember(cascadeId) { LinkedHashMap<String, String>() }
+                            val ciRunsTimeline = remember(
+                                uiState.ciRuns,
+                                uiState.hiddenCIRunKeys,
+                                uiState.messages,
+                                uiState.hasMore,
+                                renderedLayout.absorbedToHeadId
+                            ) {
+                                val visibleRuns = uiState.ciRuns.filter { it.stableKey !in uiState.hiddenCIRunKeys }
+                                if (visibleRuns.isEmpty() || uiState.messages.isEmpty()) {
+                                    emptyList<com.antigravity.mobile.data.model.CIRunItem>() to emptyMap<String, List<com.antigravity.mobile.data.model.CIRunItem>>()
+                                } else {
+                                    fun parseMillis(raw: String?): Long? {
+                                        return com.antigravity.mobile.data.model.MessageTimestampFormatter
+                                            .parseZoned(raw)?.toInstant()?.toEpochMilli()
+                                    }
+                                    fun msgTimelineMillis(m: com.antigravity.mobile.data.model.GatewayMessageItem): Long? {
+                                        val raw = if (m.isTools) (m.startedAt ?: m.timestamp) else (m.timestamp ?: m.startedAt)
+                                        return parseMillis(raw)
+                                    }
+                                    val resolveVisible: (String) -> String = { id ->
+                                        renderedLayout.absorbedToHeadId[id] ?: id
+                                    }
+                                    val loadedIds = uiState.messages.mapTo(HashSet(uiState.messages.size)) { it.id }
+                                    val messageSteps = uiState.messages.map { it.effectiveStepIndex }
+                                    val firstLoadedStep = messageSteps.filterNotNull().minOrNull() ?: 0
+                                    val messageTimes = uiState.messages.map { msgTimelineMillis(it) }
+                                    val hasAnyMsgTime = messageTimes.any { it != null }
+
+                                    val leading = mutableListOf<com.antigravity.mobile.data.model.CIRunItem>()
+                                    val byMsg = LinkedHashMap<String, MutableList<com.antigravity.mobile.data.model.CIRunItem>>()
+
+                                    for (run in visibleRuns) {
+                                        val anchorId = run.anchorMessageId
+                                        if (!anchorId.isNullOrBlank() && loadedIds.contains(anchorId)) {
+                                            byMsg.getOrPut(resolveVisible(anchorId)) { mutableListOf() }.add(run)
+                                            continue
+                                        }
+                                        val anchorStep = run.anchorStepIndex
+                                        if (anchorStep != null) {
+                                            if (anchorStep >= firstLoadedStep) {
+                                                var matchedId: String? = null
+                                                for (i in uiState.messages.indices) {
+                                                    val m = uiState.messages[i]
+                                                    if (m.effectiveStepIndex == anchorStep ||
+                                                        m.toolDetails?.any { it.stepIndex == anchorStep } == true
+                                                    ) {
+                                                        matchedId = m.id
+                                                        break
+                                                    }
+                                                    val ms = messageSteps[i]
+                                                    if (ms != null && ms <= anchorStep) {
+                                                        matchedId = m.id
+                                                    }
+                                                }
+                                                if (matchedId != null) {
+                                                    byMsg.getOrPut(resolveVisible(matchedId)) { mutableListOf() }.add(run)
+                                                    continue
+                                                }
+                                            } else {
+                                                if (!uiState.hasMore || run.isActive) {
+                                                    leading.add(run)
+                                                }
+                                                continue
+                                            }
+                                        }
+                                        val runMillis = parseMillis(run.startedAt ?: run.updatedAt)
+                                        if (hasAnyMsgTime && runMillis != null) {
+                                            var matchedId: String? = null
+                                            for (i in messageTimes.indices) {
+                                                val mt = messageTimes[i]
+                                                if (mt != null && mt <= runMillis) {
+                                                    matchedId = uiState.messages[i].id
+                                                }
+                                            }
+                                            if (matchedId != null) {
+                                                byMsg.getOrPut(resolveVisible(matchedId)) { mutableListOf() }.add(run)
+                                                continue
+                                            }
+                                            if (!uiState.hasMore || run.isActive) {
+                                                leading.add(run)
+                                            }
+                                            continue
+                                        }
+                                        val stickyId = firstSeenCIRunAnchorByKey[run.stableKey]
+                                        if (!stickyId.isNullOrBlank() && loadedIds.contains(stickyId)) {
+                                            byMsg.getOrPut(resolveVisible(stickyId)) { mutableListOf() }.add(run)
+                                        } else {
+                                            uiState.messages.lastOrNull()?.id?.let { lastId ->
+                                                firstSeenCIRunAnchorByKey[run.stableKey] = lastId
+                                                byMsg.getOrPut(resolveVisible(lastId)) { mutableListOf() }.add(run)
+                                            }
+                                        }
+                                    }
+
+                                    val ciComparator = Comparator<com.antigravity.mobile.data.model.CIRunItem> { a, b ->
+                                        val ta = parseMillis(a.startedAt ?: a.updatedAt)
+                                        val tb = parseMillis(b.startedAt ?: b.updatedAt)
+                                        if (ta != null && tb != null && ta != tb) ta.compareTo(tb)
+                                        else a.runId.compareTo(b.runId)
+                                    }
+                                    leading.sortWith(ciComparator)
+                                    byMsg.values.forEach { it.sortWith(ciComparator) }
+                                    leading.toList() to byMsg.mapValues { it.value.toList() }
+                                }
+                            }
+                            val leadingCIRuns = ciRunsTimeline.first
+                            val ciRunsByMessageId = ciRunsTimeline.second
+                            val leadingCIAnchorMessageId = remember(
+                                leadingCIRuns,
+                                branchOrigin,
+                                showSharedBranchContext,
+                                sharedPrefixMessages,
+                                renderedLayout.displayBranchMessages
+                            ) {
+                                if (leadingCIRuns.isEmpty()) null
+                                else if (branchOrigin != null && branchOrigin.isSideQuestion && showSharedBranchContext && sharedPrefixMessages.isNotEmpty()) {
+                                    sharedPrefixMessages.firstOrNull()?.id
+                                } else if (branchOrigin != null && branchOrigin.isSideQuestion && !showSharedBranchContext) {
+                                    null
+                                } else {
+                                    renderedLayout.displayBranchMessages.firstOrNull()?.id
                                 }
                             }
 
@@ -701,6 +839,7 @@ internal fun ColumnScope.ChatScreenMessageArea(host: ChatScreenUiHost) {
                             val tsRightEdgeGuardPx = remember(tsDensity) { with(tsDensity) { 36.dp.toPx() } }
                             val tsTouchSlopPx = remember(tsDensity) { with(tsDensity) { 10.dp.toPx() } }
                             val tsRevealPxState = remember { mutableFloatStateOf(0f) }
+                            val stableTsRevealPxProvider = remember(tsRevealPxState) { { tsRevealPxState.floatValue } }
                             var tsSpringJob by remember { mutableStateOf<Job?>(null) }
                             LaunchedEffect(cascadeId) {
                                 tsSpringJob?.cancel()
@@ -888,12 +1027,39 @@ internal fun ColumnScope.ChatScreenMessageArea(host: ChatScreenUiHost) {
                                         }
                                     ) { sharedMsg ->
                                         val sharedTS = sharedTSMap[sharedMsg.id]
+                                        val sharedLeadingCIs = if (sharedMsg.id == leadingCIAnchorMessageId) leadingCIRuns else emptyList()
+                                        val sharedAttachedCIs = ciRunsByMessageId[sharedMsg.id].orEmpty()
                                         Column(modifier = Modifier.fillMaxWidth().alpha(0.82f)) {
+                                            if (sharedLeadingCIs.isNotEmpty()) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(top = 4.dp, bottom = 6.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    sharedLeadingCIs.forEach { ciRun ->
+                                                        MessageTimestampSwipeRow(
+                                                            revealPxProvider = stableTsRevealPxProvider,
+                                                            maxRevealPx = tsMaxRevealPx,
+                                                            timeText = com.antigravity.mobile.data.model.MessageTimestampFormatter.railTimeLabel(ciRun.startedAt ?: ciRun.updatedAt),
+                                                            durationText = null
+                                                        ) {
+                                                            CIWorkflowCard(
+                                                                run = ciRun,
+                                                                onRefresh = { viewModel.refreshCIRun(ciRun) },
+                                                                onToggleWatch = { enabled -> viewModel.toggleCIWatch(ciRun, enabled = enabled) },
+                                                                onToggleAutoWatchRepo = { autoWatch -> viewModel.toggleCIWatch(ciRun, autoWatchRepo = autoWatch) },
+                                                                onHide = { viewModel.hideCIRun(ciRun) }
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
                                             sharedTS?.divider?.let { divText ->
                                                 MessageTimeDividerPill(text = divText)
                                             }
                                             MessageTimestampSwipeRow(
-                                                revealPxProvider = { tsRevealPxState.floatValue },
+                                                revealPxProvider = stableTsRevealPxProvider,
                                                 maxRevealPx = tsMaxRevealPx,
                                                 timeText = sharedTS?.railTime,
                                                 durationText = sharedTS?.railDuration
@@ -922,6 +1088,31 @@ internal fun ColumnScope.ChatScreenMessageArea(host: ChatScreenUiHost) {
                                                     shareContextProvider = stableShareContextProvider
                                                 )
                                             }
+                                            if (sharedAttachedCIs.isNotEmpty()) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(top = 6.dp, bottom = 2.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    sharedAttachedCIs.forEach { ciRun ->
+                                                        MessageTimestampSwipeRow(
+                                                            revealPxProvider = stableTsRevealPxProvider,
+                                                            maxRevealPx = tsMaxRevealPx,
+                                                            timeText = com.antigravity.mobile.data.model.MessageTimestampFormatter.railTimeLabel(ciRun.startedAt ?: ciRun.updatedAt),
+                                                            durationText = null
+                                                        ) {
+                                                            CIWorkflowCard(
+                                                                run = ciRun,
+                                                                onRefresh = { viewModel.refreshCIRun(ciRun) },
+                                                                onToggleWatch = { enabled -> viewModel.toggleCIWatch(ciRun, enabled = enabled) },
+                                                                onToggleAutoWatchRepo = { autoWatch -> viewModel.toggleCIWatch(ciRun, autoWatchRepo = autoWatch) },
+                                                                onHide = { viewModel.hideCIRun(ciRun) }
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                     item(key = "branch_fork_divider", contentType = "branch_fork_divider") {
@@ -945,17 +1136,71 @@ internal fun ColumnScope.ChatScreenMessageArea(host: ChatScreenUiHost) {
                                     }
                                 ) { rawMsg ->
                                     val groupedSubagents = subagentGroupByHeadId[rawMsg.id]
+                                    val leadingCIsForRow = if (rawMsg.id == leadingCIAnchorMessageId) leadingCIRuns else emptyList()
+                                    val attachedCIsForRow = ciRunsByMessageId[rawMsg.id].orEmpty()
                                     if (groupedSubagents != null) {
-                                        MessageTimestampSwipeRow(
-                                            revealPxProvider = { tsRevealPxState.floatValue },
-                                            maxRevealPx = tsMaxRevealPx,
-                                            timeText = null,
-                                            durationText = null
-                                        ) {
-                                            SubagentGroupInlineCard(
-                                                items = groupedSubagents,
-                                                onClick = openSubagent
-                                            )
+                                        Column(modifier = Modifier.fillMaxWidth()) {
+                                            if (leadingCIsForRow.isNotEmpty()) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(top = 4.dp, bottom = 6.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    leadingCIsForRow.forEach { ciRun ->
+                                                        MessageTimestampSwipeRow(
+                                                            revealPxProvider = stableTsRevealPxProvider,
+                                                            maxRevealPx = tsMaxRevealPx,
+                                                            timeText = com.antigravity.mobile.data.model.MessageTimestampFormatter.railTimeLabel(ciRun.startedAt ?: ciRun.updatedAt),
+                                                            durationText = null
+                                                        ) {
+                                                            CIWorkflowCard(
+                                                                run = ciRun,
+                                                                onRefresh = { viewModel.refreshCIRun(ciRun) },
+                                                                onToggleWatch = { enabled -> viewModel.toggleCIWatch(ciRun, enabled = enabled) },
+                                                                onToggleAutoWatchRepo = { autoWatch -> viewModel.toggleCIWatch(ciRun, autoWatchRepo = autoWatch) },
+                                                                onHide = { viewModel.hideCIRun(ciRun) }
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            MessageTimestampSwipeRow(
+                                                revealPxProvider = stableTsRevealPxProvider,
+                                                maxRevealPx = tsMaxRevealPx,
+                                                timeText = null,
+                                                durationText = null
+                                            ) {
+                                                SubagentGroupInlineCard(
+                                                    items = groupedSubagents,
+                                                    onClick = openSubagent
+                                                )
+                                            }
+                                            if (attachedCIsForRow.isNotEmpty()) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(top = 6.dp, bottom = 2.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    attachedCIsForRow.forEach { ciRun ->
+                                                        MessageTimestampSwipeRow(
+                                                            revealPxProvider = stableTsRevealPxProvider,
+                                                            maxRevealPx = tsMaxRevealPx,
+                                                            timeText = com.antigravity.mobile.data.model.MessageTimestampFormatter.railTimeLabel(ciRun.startedAt ?: ciRun.updatedAt),
+                                                            durationText = null
+                                                        ) {
+                                                            CIWorkflowCard(
+                                                                run = ciRun,
+                                                                onRefresh = { viewModel.refreshCIRun(ciRun) },
+                                                                onToggleWatch = { enabled -> viewModel.toggleCIWatch(ciRun, enabled = enabled) },
+                                                                onToggleAutoWatchRepo = { autoWatch -> viewModel.toggleCIWatch(ciRun, autoWatchRepo = autoWatch) },
+                                                                onHide = { viewModel.hideCIRun(ciRun) }
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                         return@items
                                     }
@@ -996,6 +1241,7 @@ internal fun ColumnScope.ChatScreenMessageArea(host: ChatScreenUiHost) {
                                     }
                                     val attachedSides = sideQuestionsByMessageId[rawMsg.id].orEmpty()
                                     val allowInsertParent = branchOrigin != null && branchOrigin.isSideQuestion && branchOrigin.parentCascadeId.isNotBlank() && rawMsg.isAgent
+                                    val allowPromoteStandalone = lastBranchAgentMessageId != null && rawMsg.id == lastBranchAgentMessageId
                                     val tsInfo = branchTSMap[rawMsg.id]
                                     val railTime = tsInfo?.railTime
                                     val railDuration = if (!isLastAgentStreaming) tsInfo?.railDuration else null
@@ -1019,6 +1265,31 @@ internal fun ColumnScope.ChatScreenMessageArea(host: ChatScreenUiHost) {
                                                 }
                                             )
                                     ) {
+                                        if (leadingCIsForRow.isNotEmpty()) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 4.dp, bottom = 6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                leadingCIsForRow.forEach { ciRun ->
+                                                    MessageTimestampSwipeRow(
+                                                        revealPxProvider = stableTsRevealPxProvider,
+                                                        maxRevealPx = tsMaxRevealPx,
+                                                        timeText = com.antigravity.mobile.data.model.MessageTimestampFormatter.railTimeLabel(ciRun.startedAt ?: ciRun.updatedAt),
+                                                        durationText = null
+                                                    ) {
+                                                        CIWorkflowCard(
+                                                            run = ciRun,
+                                                            onRefresh = { viewModel.refreshCIRun(ciRun) },
+                                                            onToggleWatch = { enabled -> viewModel.toggleCIWatch(ciRun, enabled = enabled) },
+                                                            onToggleAutoWatchRepo = { autoWatch -> viewModel.toggleCIWatch(ciRun, autoWatchRepo = autoWatch) },
+                                                            onHide = { viewModel.hideCIRun(ciRun) }
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                         tsInfo?.divider?.let { divText ->
                                             MessageTimeDividerPill(text = divText)
                                         }
@@ -1031,7 +1302,7 @@ internal fun ColumnScope.ChatScreenMessageArea(host: ChatScreenUiHost) {
                                             GuestShareStartDivider(share = shareForDivider)
                                         }
                                         MessageTimestampSwipeRow(
-                                            revealPxProvider = { tsRevealPxState.floatValue },
+                                            revealPxProvider = stableTsRevealPxProvider,
                                             maxRevealPx = tsMaxRevealPx,
                                             timeText = railTime,
                                             durationText = railDuration
@@ -1056,6 +1327,9 @@ internal fun ColumnScope.ChatScreenMessageArea(host: ChatScreenUiHost) {
                                                 onQuoteClick = stableOnQuoteClick,
                                                 onSideQuestionQuoteClick = stableOnSideQuestionQuoteClick,
                                                 onInsertToParentClick = if (allowInsertParent) stableOnInsertToParent else null,
+                                                onPromoteToStandaloneClick = if (allowPromoteStandalone) stableOnPromoteSideQuestion else null,
+                                                isPromoteDisabled = allowPromoteStandalone && isSidePromoteDisabled,
+                                                isPromotingSideQuestion = allowPromoteStandalone && uiState.isPromotingSideQuestion,
                                                 onCompactClick = stableOnCompactClick,
                                                 onStartNewSessionClick = onStartNewSession,
                                                 onUndoClick = stableOnUndoClick,
@@ -1064,9 +1338,34 @@ internal fun ColumnScope.ChatScreenMessageArea(host: ChatScreenUiHost) {
                                                 shareContextProvider = stableShareContextProvider
                                             )
                                         }
+                                        if (attachedCIsForRow.isNotEmpty()) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 6.dp, bottom = 2.dp),
+                                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                attachedCIsForRow.forEach { ciRun ->
+                                                    MessageTimestampSwipeRow(
+                                                        revealPxProvider = stableTsRevealPxProvider,
+                                                        maxRevealPx = tsMaxRevealPx,
+                                                        timeText = com.antigravity.mobile.data.model.MessageTimestampFormatter.railTimeLabel(ciRun.startedAt ?: ciRun.updatedAt),
+                                                        durationText = null
+                                                    ) {
+                                                        CIWorkflowCard(
+                                                            run = ciRun,
+                                                            onRefresh = { viewModel.refreshCIRun(ciRun) },
+                                                            onToggleWatch = { enabled -> viewModel.toggleCIWatch(ciRun, enabled = enabled) },
+                                                            onToggleAutoWatchRepo = { autoWatch -> viewModel.toggleCIWatch(ciRun, autoWatchRepo = autoWatch) },
+                                                            onHide = { viewModel.hideCIRun(ciRun) }
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                         if (attachedSides.isNotEmpty()) {
                                             MessageTimestampSwipeRow(
-                                                revealPxProvider = { tsRevealPxState.floatValue },
+                                                revealPxProvider = stableTsRevealPxProvider,
                                                 maxRevealPx = tsMaxRevealPx,
                                                 timeText = null,
                                                 durationText = null
@@ -1103,7 +1402,7 @@ internal fun ColumnScope.ChatScreenMessageArea(host: ChatScreenUiHost) {
                                 if (shouldShowThinkingBubble) {
                                     item(key = "agent_thinking_bubble", contentType = "agent_thinking_bubble") {
                                         MessageTimestampSwipeRow(
-                                            revealPxProvider = { tsRevealPxState.floatValue },
+                                            revealPxProvider = stableTsRevealPxProvider,
                                             maxRevealPx = tsMaxRevealPx,
                                             offsetFactor = 28f / 58f,
                                             timeText = null,
@@ -1439,6 +1738,12 @@ internal fun ColumnScope.ChatScreenMessageArea(host: ChatScreenUiHost) {
                     val overviewDeliverables = remember(uiState.messages, isOverviewHubExpanded) {
                         if (isOverviewHubExpanded) extractOverviewDeliverables(uiState.messages) else emptyList()
                     }
+                    val overviewSidecarLinks = remember(uiState.messages, isOverviewHubExpanded) {
+                        if (isOverviewHubExpanded) SidecarUrlHelper.extractOverviewSidecarLinks(uiState.messages) else emptyList()
+                    }
+                    val overviewDevPreviewLinks = remember(uiState.messages, uiState.runningTasks, isOverviewHubExpanded) {
+                        if (isOverviewHubExpanded) DevPreviewUrlHelper.extractOverviewDevPreviewLinks(uiState.messages, uiState.runningTasks) else emptyList()
+                    }
                     ChatActivityFloatingHub(
                         isExpanded = isOverviewHubExpanded,
                         onExpandedChange = { expanded ->
@@ -1454,6 +1759,16 @@ internal fun ColumnScope.ChatScreenMessageArea(host: ChatScreenUiHost) {
                         sideQuestions = uiState.sideQuestions,
                         pendingInteraction = uiState.pendingInteraction,
                         deliverables = overviewDeliverables,
+                        sidecarLinks = overviewSidecarLinks,
+                        onOpenSidecarLink = { item ->
+                            isOverviewHubExpanded = false
+                            handleFileOrLinkClick(item.url, item.label)
+                        },
+                        devPreviewLinks = overviewDevPreviewLinks,
+                        onOpenDevPreview = { item ->
+                            isOverviewHubExpanded = false
+                            handleFileOrLinkClick(item.url, item.title)
+                        },
                         isSwarmActive = uiState.swarmBrief?.active == true,
                         swarmWorkingCount = uiState.swarmBrief?.workingCount ?: 0,
                         swarmTotalCount = uiState.swarmBrief?.totalMembers ?: 0,

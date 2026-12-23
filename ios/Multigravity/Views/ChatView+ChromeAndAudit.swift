@@ -440,6 +440,65 @@ struct ContextAuditSheetView: View {
         return String(localized: "\(hours) 小时 \(rem) 分钟", locale: AppUILanguage.westernDigitLocale)
     }
 
+    private static func formatCountdown(_ seconds: Int) -> String {
+        let clamped = max(0, seconds)
+        return String(format: "%d:%02d", clamped / 60, clamped % 60)
+    }
+
+    private static func formatCooledElapsed(_ seconds: Int) -> String {
+        let mins = max(1, seconds / 60)
+        if mins < 60 {
+            return String(localized: "\(mins)m 前", locale: AppUILanguage.westernDigitLocale)
+        }
+        let h = mins / 60
+        let rem = mins % 60
+        if rem == 0 {
+            return String(localized: "\(h)h 前", locale: AppUILanguage.westernDigitLocale)
+        }
+        return String(localized: "\(h)h \(rem)m 前", locale: AppUILanguage.westernDigitLocale)
+    }
+
+    @ViewBuilder
+    private func cacheWarmPill(now: Date) -> some View {
+        if let state = meter.promptCacheWarmState(isRunning: isRunning, now: now) {
+            let (icon, label, tint): (String, String, Color) = {
+                switch state {
+                case .warm(let rem):
+                    return (
+                        "flame.fill",
+                        String(localized: "缓存温热 · 剩余 \(Self.formatCountdown(rem))", locale: AppUILanguage.westernDigitLocale),
+                        .green
+                    )
+                case .cooling(let rem):
+                    return (
+                        "flame",
+                        String(localized: "即将冷却 · 剩余 \(Self.formatCountdown(rem))", locale: AppUILanguage.westernDigitLocale),
+                        .orange
+                    )
+                case .cooled(let elapsed):
+                    return (
+                        "snowflake",
+                        String(localized: "缓存已冷却 · \(Self.formatCooledElapsed(elapsed))", locale: AppUILanguage.westernDigitLocale),
+                        .secondary
+                    )
+                }
+            }()
+            HStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 9.5, weight: .semibold))
+                Text(label)
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
+            .foregroundColor(tint)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(tint == .secondary ? Color(uiColor: .tertiarySystemFill) : tint.opacity(0.13))
+            .clipShape(Capsule())
+        }
+    }
+
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 16) {
@@ -501,9 +560,15 @@ struct ContextAuditSheetView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("最近一步 Token 构成")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(.secondary)
+                    HStack(spacing: 6) {
+                        Text("最近一步 Token 构成")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(.secondary)
+                        Spacer(minLength: 4)
+                        TimelineView(.periodic(from: .now, by: 1.0)) { timeline in
+                            cacheWarmPill(now: timeline.date)
+                        }
+                    }
                     HStack {
                         auditCell(String(localized: "Input"), AccountQuotaSheet.formatTokensCompact(meter.inputTokens ?? 0))
                         Spacer()
@@ -884,9 +949,13 @@ struct ChatTopBarOverviewLabelView: View {
 /// Clamps the principal toolbar item's measured & placed width to `maxWidth` even when UIKit
 /// re-measures `UIKitBarItemHost` with an `.unspecified` (`nil`) or `.infinity` width proposal
 /// (e.g. after a cancelled interactive swipe-back, foreground resume, or dynamic title/subtitle
-/// intrinsic-size invalidation on iOS 26/27). Prevents long single-line titles from reporting an
-/// unclamped `idealWidth` that overflows behind the trailing bar button and off the screen edge,
-/// while still filling finite bar-slot proposals so short titles stay centered.
+/// intrinsic-size invalidation on iOS 26/27). Always reports the full clamped slot width `cap`
+/// on `.unspecified` proposals too so UIKit reserves the entire symmetric center slot instead of
+/// shrinking `UIKitBarItemHost` to a narrow title width (which shifts short/medium titles toward
+/// the leading edge whenever UIKit leading-aligns the title region or pins `UIKitBarItemHost` at
+/// `x = 0` inside a wider wrapper). Zero-width probes still return `0` for compression, while
+/// `maxWidth` caps `.unspecified` / `.infinity` probes so long titles never overflow behind the
+/// trailing bar button or off-screen.
 struct ClampedPrincipalLayout: Layout {
     let maxWidth: CGFloat
 
@@ -908,13 +977,7 @@ struct ClampedPrincipalLayout: Layout {
             return CGSize(width: cap, height: proposal.height ?? 0)
         }
         let childSize = child.sizeThatFits(ProposedViewSize(width: cap, height: proposal.height))
-        let width: CGFloat
-        if proposal.width == nil {
-            width = min(childSize.width, cap)
-        } else {
-            width = cap
-        }
-        return CGSize(width: width, height: childSize.height)
+        return CGSize(width: cap, height: childSize.height)
     }
 
     func placeSubviews(
@@ -934,6 +997,22 @@ struct ClampedPrincipalLayout: Layout {
     }
 }
 
+/// Explicitly requests centered inline toolbar title alignment on iOS 27.2+ so
+/// `ToolbarTitleAlignment.automatic` never falls back to leading alignment on `ChatView`.
+struct CenterToolbarTitleIfAvailable: ViewModifier {
+    func body(content: Content) -> some View {
+        #if compiler(>=6.4.4)
+        if #available(iOS 27.2, *) {
+            content.toolbarTitleAlignment(.center)
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}
+
 /// 独立观察 `scrollHUD.currentVisibleTurnIndex` 的顶部导航栏标题组件，
 /// 避免滚动切换可见轮次时触发 `ChatView.body` 与整条消息列表重新求值。
 struct ChatToolbarPrincipalView: View {
@@ -943,6 +1022,7 @@ struct ChatToolbarPrincipalView: View {
     let isOverviewHubExpanded: Bool
     let onOpenNavigator: () -> Void
     let onOpenContextAudit: () -> Void
+    @Environment(\.isSplitDetail) private var isSplitDetail
     @State private var settings = AppSettings.shared
 
     private var hasCompactTrailingBadge: Bool {
@@ -953,24 +1033,37 @@ struct ChatToolbarPrincipalView: View {
     }
 
     private var maxPrincipalWidth: CGFloat {
-        let baseWidth = containerWidth > 0 ? containerWidth : Self.initialFallbackContainerWidth()
-        // Reserve room for leading back/sidebar (~72pt) and trailing button (~72pt normal,
-        // ~104pt when compact live task badge pill is shown) so unclamped UIKit `.principal`
-        // re-measurement on iOS 26/27 can never run under the trailing control.
-        let horizontalReserve: CGFloat = hasCompactTrailingBadge ? 176 : 144
+        let baseWidth = containerWidth > 0
+            ? containerWidth
+            : Self.initialFallbackContainerWidth(isSplitDetail: isSplitDetail)
+        // On Plus/Pro Max widths (>= 428pt) UIKit uses 20pt horizontal bar margins (vs 16pt on
+        // narrower phones), and the trailing Menu primaryAction glass pill (~48pt) is wider than
+        // the leading back pill (~44pt). Reserving symmetric clearance for the wider trailing side
+        // (160pt on >= 428pt, 152pt on < 428pt) keeps the full-slot principal view centered at
+        // true screen midX without colliding with the trailing control; when the compact live task
+        // badge is shown, reserve extra clearance for the wider pill.
+        let edgeMargin: CGFloat = baseWidth >= 428 ? 20 : 16
+        let horizontalReserve: CGFloat = hasCompactTrailingBadge
+            ? (edgeMargin * 2 + 148)
+            : (edgeMargin * 2 + 120)
         return max(120, floor(baseWidth - horizontalReserve))
     }
 
     @MainActor
-    private static func initialFallbackContainerWidth() -> CGFloat {
+    private static func initialFallbackContainerWidth(isSplitDetail: Bool) -> CGFloat {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let window = scenes
             .first(where: { $0.activationState == .foregroundActive })?
             .windows.first(where: \.isKeyWindow)
             ?? scenes.flatMap(\.windows).first(where: \.isKeyWindow)
+            ?? scenes.flatMap(\.windows).first
         guard let window else { return 390 }
         let usable = window.bounds.width - window.safeAreaInsets.left - window.safeAreaInsets.right
-        return usable > 0 ? usable.rounded() : 390
+        guard usable > 0 else { return 390 }
+        if isSplitDetail, usable >= 700 {
+            return floor(usable * 0.62)
+        }
+        return usable.rounded()
     }
 
     var body: some View {

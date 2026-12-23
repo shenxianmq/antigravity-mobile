@@ -124,10 +124,16 @@ internal fun isInlinePreviewableExtension(ext: String): Boolean {
     }
 }
 
-private val ARCHIVE_DELIVERY_EXTS = setOf("zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz")
+private val ARCHIVE_DELIVERY_EXTS = setOf("zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst", "lz4", "cab")
+private val INSTALLER_DELIVERY_EXTS = setOf(
+    "apk", "xapk", "apks", "apkm", "aab", "ipa",
+    "dmg", "pkg", "exe", "msi", "deb", "rpm", "appimage",
+    "jar", "war", "vsix", "crx", "xpi"
+)
+private val DISK_IMAGE_DELIVERY_EXTS = setOf("iso", "img")
+private val EBOOK_DELIVERY_EXTS = setOf("epub", "mobi", "azw3", "fb2", "djvu", "cbz", "cbr")
 private val CAD_DELIVERY_EXTS = setOf("dwg", "dxf")
-private val MODEL_3D_DELIVERY_EXTS = setOf("stl", "step", "stp", "iges", "igs", "fbx", "glb", "gltf", "obj", "blend")
-private val FULL_BLEED_SQUARE_SVG_ICONS = setOf("file_icon_cad_dwg", "file_icon_cad_dxf", "file_icon_wechat")
+private val MODEL_3D_DELIVERY_EXTS = setOf("stl", "step", "stp", "iges", "igs", "fbx", "glb", "gltf", "obj", "blend", "3mf", "usdz")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -381,7 +387,7 @@ private fun SvgDocumentViewer(file: File, colors: AppColors) {
     ) {
         SubcomposeAsyncImage(
             model = svgRequest,
-            contentDescription = "SVG Preview",
+            contentDescription = "SVG 预览".loc,
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Fit,
             loading = {
@@ -433,7 +439,7 @@ private fun ImageDocumentViewer(file: File, colors: AppColors) {
     ) {
         SubcomposeAsyncImage(
             model = imageRequest,
-            contentDescription = "Image Preview",
+            contentDescription = "图片预览".loc,
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Fit,
             loading = {
@@ -1883,17 +1889,32 @@ private fun PdfDocumentViewer(file: File, colors: AppColors) {
         isLoading = true
         errorMessage = null
         withContext(Dispatchers.IO) {
+            var openedFd: ParcelFileDescriptor? = null
+            var createdHolder: LazyPdfHolder? = null
+            var handedOff = false
             try {
                 val fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                openedFd = fd
                 val renderer = PdfRenderer(fd)
                 val h = LazyPdfHolder(fd, renderer)
+                createdHolder = h
+                openedFd = null
                 withContext(Dispatchers.Main) {
                     holder = h
+                    handedOff = true
                     isLoading = false
                 }
             } catch (ce: CancellationException) {
+                if (!handedOff) {
+                    createdHolder?.close()
+                    runCatching { openedFd?.close() }
+                }
                 throw ce
             } catch (t: Throwable) {
+                if (!handedOff) {
+                    createdHolder?.close()
+                    runCatching { openedFd?.close() }
+                }
                 DiagnosticLogStore.recordError("DocumentPreviewSheet", "Failed to open PDF preview", t)
                 withContext(Dispatchers.Main) {
                     errorMessage = t.localizedMessage ?: "无法解析 PDF".loc
@@ -2234,6 +2255,27 @@ private fun resolveUnpreviewablePresentation(ext: String, colors: AppColors): Un
             accentColor = if (colors.isDark) Color(0xFF4ADE80) else Color(0xFF16A34A),
             caption = "手机端暂不支持直接预览此格式，可直接一键转发或用其他应用打开。".loc
         )
+        lower in INSTALLER_DELIVERY_EXTS -> UnpreviewableFilePresentation(
+            formatLabel = "%s 安装包".loc(upper),
+            accentColor = when (lower) {
+                "apk", "xapk", "apks", "apkm", "aab" -> if (colors.isDark) Color(0xFF4ADE80) else Color(0xFF16A34A)
+                "ipa", "vsix", "crx", "xpi" -> if (colors.isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
+                "exe", "msi" -> if (colors.isDark) Color(0xFF38BDF8) else Color(0xFF0369A1)
+                "deb", "rpm", "appimage", "jar", "war" -> if (colors.isDark) Color(0xFFFB923C) else Color(0xFFEA580C)
+                else -> if (colors.isDark) Color(0xFF94A3B8) else Color(0xFF475569)
+            },
+            caption = "手机端暂不支持直接预览此格式，可直接一键转发或用其他应用打开。".loc
+        )
+        lower in DISK_IMAGE_DELIVERY_EXTS -> UnpreviewableFilePresentation(
+            formatLabel = "%s 磁盘镜像".loc(upper),
+            accentColor = if (colors.isDark) Color(0xFF94A3B8) else Color(0xFF334155),
+            caption = "手机端暂不支持直接预览此格式，可直接一键转发或用其他应用打开。".loc
+        )
+        lower in EBOOK_DELIVERY_EXTS -> UnpreviewableFilePresentation(
+            formatLabel = "%s 电子书".loc(upper),
+            accentColor = if (colors.isDark) Color(0xFF2DD4BF) else Color(0xFF0F766E),
+            caption = "手机端暂不支持直接预览此格式，可直接一键转发或用其他应用打开。".loc
+        )
         lower in MODEL_3D_DELIVERY_EXTS -> UnpreviewableFilePresentation(
             formatLabel = "3D 模型".loc,
             accentColor = if (colors.isDark) Color(0xFF38BDF8) else Color(0xFF0284C7),
@@ -2241,7 +2283,11 @@ private fun resolveUnpreviewablePresentation(ext: String, colors: AppColors): Un
         )
         else -> UnpreviewableFilePresentation(
             formatLabel = if (upper.isNotEmpty()) "%s 文件".loc(upper) else "文件".loc,
-            accentColor = colors.accentIndigo,
+            accentColor = if (lower.isNotEmpty()) {
+                com.antigravity.mobile.data.service.FileIconResolver.resolve("f.$lower").color
+            } else {
+                colors.accentIndigo
+            },
             caption = "手机端暂不支持直接预览此格式，可直接一键转发或用其他应用打开。".loc
         )
     }
@@ -2267,7 +2313,7 @@ private fun UnpreviewableFileBadge(
     val iconName = remember(fileName) {
         com.antigravity.mobile.data.service.FileIconResolver.resolveIcon(fileName)
     }
-    if (iconName != null && iconName in FULL_BLEED_SQUARE_SVG_ICONS) {
+    if (iconName != null && com.antigravity.mobile.data.service.FileIconResolver.isFullBleedSquareIcon(iconName)) {
         FileIconSvgView(
             iconName = iconName,
             modifier = Modifier
@@ -2387,7 +2433,7 @@ private fun CompactFileDeliverySheetContent(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = shownName,
+                    text = "\u2066$shownName\u2069",
                     color = colors.textPrimary,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -2404,21 +2450,25 @@ private fun CompactFileDeliverySheetContent(
                         color = presentation.accentColor,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     Text(text = "·", color = colors.textMuted, fontSize = 12.sp)
                     Text(
-                        text = sizeStr,
+                        text = "\u2066$sizeStr\u2069",
                         color = colors.textSecondary,
                         fontSize = 12.sp,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false
                     )
                     Text(text = "·", color = colors.textMuted, fontSize = 12.sp)
                     Text(
                         text = "已就绪".loc,
                         color = colors.accentGreen,
                         fontSize = 12.sp,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -2436,6 +2486,7 @@ private fun CompactFileDeliverySheetContent(
         Spacer(modifier = Modifier.height(16.dp))
 
         // Primary CTA: One-tap Forward / Share
+        val primaryCtaLabel = if (hasWeChat) "一键转发到微信".loc else "一键转发 / 分享原文件".loc
         Button(
             onClick = {
                 haptic.medium()
@@ -2448,7 +2499,7 @@ private fun CompactFileDeliverySheetContent(
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(50.dp)
+                .heightIn(min = 50.dp)
         ) {
             Icon(
                 imageVector = Icons.Default.Share,
@@ -2457,10 +2508,12 @@ private fun CompactFileDeliverySheetContent(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = if (hasWeChat) "一键转发到微信".loc else "一键转发 / 分享原文件".loc,
-                fontSize = 15.sp,
+                text = primaryCtaLabel,
+                fontSize = if (primaryCtaLabel.length > 26) 13.5.sp else 15.sp,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 1
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
             )
         }
 
@@ -2482,10 +2535,10 @@ private fun CompactFileDeliverySheetContent(
                     containerColor = colors.surfaceVariant.copy(alpha = 0.45f),
                     contentColor = colors.textPrimary
                 ),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp)
+                    .heightIn(min = 44.dp)
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.OpenInNew,
@@ -2495,9 +2548,11 @@ private fun CompactFileDeliverySheetContent(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = "第三方应用打开".loc,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    fontSize = 12.5.sp,
+                    lineHeight = 15.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
                 )
             }
 
@@ -2514,10 +2569,10 @@ private fun CompactFileDeliverySheetContent(
                     containerColor = colors.surfaceVariant.copy(alpha = 0.45f),
                     contentColor = colors.textPrimary
                 ),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp)
+                    .heightIn(min = 44.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.FileDownload,
@@ -2527,9 +2582,11 @@ private fun CompactFileDeliverySheetContent(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = "保存到下载".loc,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    fontSize = 12.5.sp,
+                    lineHeight = 15.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
                 )
             }
         }
@@ -2633,7 +2690,7 @@ private fun OfficeDocumentFallback(
                 contentColor = if (onRetry != null) colors.textPrimary else Color.White
             ),
             shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth(0.78f).height(46.dp)
+            modifier = Modifier.fillMaxWidth(0.78f).heightIn(min = 46.dp)
         ) {
             Icon(
                 imageVector = Icons.Default.Share,
@@ -2644,7 +2701,10 @@ private fun OfficeDocumentFallback(
             Text(
                 text = if (hasWeChat) "一键转发到微信".loc else "一键转发 / 分享原文件".loc,
                 fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
             )
         }
 
@@ -2661,8 +2721,8 @@ private fun OfficeDocumentFallback(
                 },
                 shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(0.7.dp, colors.border),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                modifier = Modifier.weight(1f)
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).heightIn(min = 44.dp)
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.OpenInNew,
@@ -2670,7 +2730,14 @@ private fun OfficeDocumentFallback(
                     modifier = Modifier.size(15.dp)
                 )
                 Spacer(modifier = Modifier.width(5.dp))
-                Text(text = "第三方应用打开".loc, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = "第三方应用打开".loc,
+                    fontSize = 12.sp,
+                    lineHeight = 14.5.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
             }
 
             OutlinedButton(
@@ -2682,8 +2749,8 @@ private fun OfficeDocumentFallback(
                 },
                 shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(0.7.dp, colors.border),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                modifier = Modifier.weight(1f)
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.weight(1f).heightIn(min = 44.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.FileDownload,
@@ -2691,7 +2758,14 @@ private fun OfficeDocumentFallback(
                     modifier = Modifier.size(15.dp)
                 )
                 Spacer(modifier = Modifier.width(5.dp))
-                Text(text = "保存到下载".loc, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = "保存到下载".loc,
+                    fontSize = 12.sp,
+                    lineHeight = 14.5.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
             }
         }
     }
@@ -2706,7 +2780,10 @@ private fun openInExternalApp(context: Context, file: File, displayTitle: String
             "${context.packageName}.fileprovider",
             openFile
         )
-        val mimeType = getMimeType(openFile)
+        val mimeType = com.antigravity.mobile.data.service.FlavorFileOpenPolicy.externalOpenMimeType(
+            openFile.extension,
+            getMimeType(openFile)
+        )
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, mimeType)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -2789,8 +2866,11 @@ suspend fun saveFileToDownloads(context: Context, file: File, displayName: Strin
         try {
             val mimeType = getMimeType(file)
             // MediaStore rejects wildcard "*/*" on some Android Q+ builds and appends ".txt" if an unknown
-            // extension is paired with "text/plain"; use "application/octet-stream" to preserve exact extensions like .conf.
-            val mediaStoreMimeType = if (mimeType == "*/*") "application/octet-stream" else mimeType
+            // extension is paired with "text/plain"; FlavorFileOpenPolicy also enforces Play/Direct APK rules.
+            val mediaStoreMimeType = com.antigravity.mobile.data.service.FlavorFileOpenPolicy.mediaStoreMimeType(
+                file.extension,
+                mimeType
+            )
             val isImage = mimeType.startsWith("image/")
             val isVideo = mimeType.startsWith("video/")
             val resolver = context.contentResolver
@@ -2926,7 +3006,40 @@ private fun getMimeType(file: File): String {
         "7z" -> "application/x-7z-compressed"
         "tar" -> "application/x-tar"
         "gz", "tgz" -> "application/gzip"
+        "bz2" -> "application/x-bzip2"
+        "xz" -> "application/x-xz"
+        "zst" -> "application/zstd"
+        "dmg" -> "application/x-apple-diskimage"
+        "pkg" -> "application/x-newton-compatible-pkg"
+        "exe" -> "application/vnd.microsoft.portable-executable"
+        "msi" -> "application/x-msi"
+        "deb" -> "application/vnd.debian.binary-package"
+        "rpm" -> "application/x-rpm"
+        "iso", "img" -> "application/x-iso9660-image"
+        "jar", "war" -> "application/java-archive"
         "epub" -> "application/epub+zip"
+        "rtf" -> "application/rtf"
+        "odt" -> "application/vnd.oasis.opendocument.text"
+        "ods" -> "application/vnd.oasis.opendocument.spreadsheet"
+        "odp" -> "application/vnd.oasis.opendocument.presentation"
+        "dwg" -> "image/vnd.dwg"
+        "dxf" -> "image/vnd.dxf"
+        "ttf" -> "font/ttf"
+        "otf" -> "font/otf"
+        "woff" -> "font/woff"
+        "woff2" -> "font/woff2"
+        "cer", "crt" -> "application/pkix-cert"
+        "pcap", "pcapng" -> "application/vnd.tcpdump.pcap"
+        "mp3" -> "audio/mpeg"
+        "m4a" -> "audio/mp4"
+        "wav" -> "audio/wav"
+        "aac" -> "audio/aac"
+        "flac" -> "audio/flac"
+        "ogg", "oga" -> "audio/ogg"
+        "opus" -> "audio/opus"
+        "amr" -> "audio/amr"
+        "caf" -> "audio/x-caf"
+        "wma" -> "audio/x-ms-wma"
         else -> "*/*"
     }
 }

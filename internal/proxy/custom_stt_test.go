@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"antigravity-mobile/internal/i18n"
 	"github.com/gorilla/websocket"
 )
 
@@ -994,6 +995,7 @@ func TestDictationRefineDeepSeekThinkingDisabledAndContext(t *testing.T) {
 			Enabled: true,
 			Ready:   true,
 			BaseURL: srv.URL + "/v1",
+			Mode:    DictationRefineModeCustom,
 			Model:   "deepseek-flash",
 		},
 	}
@@ -1006,5 +1008,204 @@ func TestDictationRefineDeepSeekThinkingDisabledAndContext(t *testing.T) {
 	}
 	if !strings.Contains(seenUser, "<context>\n看一下 MGY 的官方仓库\n</context>") {
 		t.Fatalf("expected prevContext wrapped in <context>, got: %s", seenUser)
+	}
+}
+
+func TestDictationRefineConnection_Terminology20Langs(t *testing.T) {
+	t.Setenv("MGY_AI_ASSIST_PREFS_PATH", filepath.Join(t.TempDir(), "ai_assist_prefs.json"))
+	p := &Proxy{}
+	wantSub := map[string]string{
+		i18n.LangDe: "Sprachkorrektur-Modell",
+		i18n.LangFr: "d'affinage vocal",
+		i18n.LangEs: "refinamiento de voz",
+		i18n.LangId: "penyempurnaan ucapan",
+		i18n.LangPl: "korekty mowy",
+		i18n.LangMs: "penghalusan pertuturan",
+		i18n.LangHe: "יש לבדוק",
+	}
+	for lang, sub := range wantSub {
+		_, _, err := p.TestDictationRefineConnectionForLang(context.Background(), "", lang)
+		if err == nil {
+			t.Fatalf("lang=%s: expected incomplete config error, got nil", lang)
+		}
+		if !strings.Contains(err.Error(), sub) {
+			t.Errorf("lang=%s: err = %q, want substring %q", lang, err.Error(), sub)
+		}
+	}
+}
+
+func TestCustomDictationRefine_TemperatureLockedFallbackAndCache(t *testing.T) {
+	t.Setenv("MGY_AI_ASSIST_PREFS_PATH", filepath.Join(t.TempDir(), "ai_assist_prefs.json"))
+	t.Setenv("MGY_STT_BASE_URL", "")
+	t.Setenv("MGY_STT_API_KEY", "")
+
+	var mu sync.Mutex
+	var tempSeen []bool
+	refineSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]interface{}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_, hasTemp := body["temperature"]
+		mu.Lock()
+		tempSeen = append(tempSeen, hasTemp)
+		mu.Unlock()
+		if hasTemp {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"invalid temperature: only 1 is allowed for this model"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"帮我看一下 Multigravity 的代码提交记录。"}}]}`))
+	}))
+	defer refineSrv.Close()
+
+	baseURL := refineSrv.URL + "/v1"
+	const model = "kimi-k2.5-refine"
+	fbKey := thinkingFallbackCacheKey(DictationRefineKeySlot, baseURL, model)
+	t.Cleanup(func() {
+		customTemperatureOmitFallback.Delete(fbKey)
+		customThinkingParamFallback.Delete(fbKey)
+	})
+
+	p := &Proxy{}
+	cfg := customDictationRefineConfig{
+		Enabled:     true,
+		Ready:       true,
+		Mode:        DictationRefineModeCustom,
+		BaseURL:     baseURL,
+		Model:       model,
+		APIKey:      "sk-refine-test-12345678",
+		DisplayName: model,
+	}
+
+	out1, err := p.callDictationRefineLLM(t.Context(), cfg, "Multigravity", "呃 那个 帮我看一下 multigravity 的代码提交记录", "", true, "127.0.0.1:58900", "zh-CN")
+	if err != nil || out1 != "帮我看一下 Multigravity 的代码提交记录。" {
+		t.Fatalf("first refine failed: out=%q err=%v", out1, err)
+	}
+	out2, err := p.callDictationRefineLLM(t.Context(), cfg, "Multigravity", "呃 那个 帮我看一下 multigravity 的代码提交记录", "", true, "127.0.0.1:58900", "zh-CN")
+	if err != nil || out2 != "帮我看一下 Multigravity 的代码提交记录。" {
+		t.Fatalf("second cached refine failed: out=%q err=%v", out2, err)
+	}
+
+	mu.Lock()
+	gotTemps := append([]bool(nil), tempSeen...)
+	mu.Unlock()
+	if len(gotTemps) != 3 || !gotTemps[0] || gotTemps[1] || gotTemps[2] {
+		t.Fatalf("expected dictation refine temperature sequence [true false false], got %v", gotTemps)
+	}
+}
+
+func TestDictationRefineInheritMultiProtocolWithSegmentContext(t *testing.T) {
+	t.Setenv("MGY_AI_ASSIST_PREFS_PATH", filepath.Join(t.TempDir(), "ai_assist_prefs.json"))
+	t.Setenv("MGY_STT_BASE_URL", "")
+	t.Setenv("MGY_STT_API_KEY", "")
+
+	// 1. Verify cleanRefinedDictationOutput strips <think>, <transcript>, and outer quotes.
+	cleaned := cleanRefinedDictationOutput("<think>check grammar</think>\n<transcript>\"帮我看一下提交记录。\"</transcript>")
+	if cleaned != "帮我看一下提交记录。" {
+		t.Fatalf("cleanRefinedDictationOutput = %q", cleaned)
+	}
+
+	// 2. Verify inherit mode works with unified AI Assist (e.g., Built-in / Gemini / Anthropic via CallLSModelResponse hook).
+	var sttCalls atomic.Int32
+	sttSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := sttCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			_, _ = w.Write([]byte(`{"text":"呃 那个 第一段先看看"}`))
+		} else {
+			_, _ = w.Write([]byte(`{"text":"multigravity 的构建日志"}`))
+		}
+	}))
+	defer sttSrv.Close()
+
+	var refineCalls atomic.Int32
+	var lastRefinePrompt atomic.Value
+	p := &Proxy{
+		lsModelResponseHook: func(ctx context.Context, prompt, modelEnum string) (string, error) {
+			if refineCalls.Add(1) == 1 {
+				return "第一段先看看，", nil
+			}
+			lastRefinePrompt.Store(prompt)
+			return "Multigravity 的构建日志。", nil
+		},
+	}
+
+	saveBody, _ := json.Marshal(map[string]interface{}{
+		"engineMode":                "builtin",
+		"dictationEngineMode":       "openai_stt",
+		"dictationBaseUrl":          sttSrv.URL + "/v1",
+		"dictationModel":            "SenseVoiceSmall",
+		"dictationPrompt":           "Multigravity",
+		"dictationRefineEnabled":    true,
+		"dictationRefineEngineMode": "",
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/gateway/ai-assist/prefs", bytes.NewReader(saveBody))
+	req.Host = "127.0.0.1:58900"
+	p.HandleAIAssistPrefs(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save inherit prefs HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	var st AIAssistStatusResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if !st.DictationRefineAvailable {
+		t.Fatalf("expected inherit refine available with builtin AI Assist")
+	}
+
+	wsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.HandleAudioDictate(w, r)
+	}))
+	defer wsSrv.Close()
+	wsURL := "ws" + strings.TrimPrefix(wsSrv.URL, "http") + "/gateway/audio/dictate?cascadeId=test-refine&mimeType=audio/pcm;rate=16000"
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial dictate ws: %v", err)
+	}
+	defer conn.Close()
+
+	if err := conn.WriteMessage(websocket.BinaryMessage, synthSpeechPCM16(16000, 1300, 0.25)); err != nil {
+		t.Fatalf("write speech 1: %v", err)
+	}
+	if err := conn.WriteMessage(websocket.BinaryMessage, make([]byte, 16000*2*1600/1000)); err != nil {
+		t.Fatalf("write silence: %v", err)
+	}
+	if err := conn.WriteMessage(websocket.BinaryMessage, synthSpeechPCM16(16000, 400, 0.25)); err != nil {
+		t.Fatalf("write speech 2: %v", err)
+	}
+	if err := conn.WriteJSON(map[string]string{"type": "end"}); err != nil {
+		t.Fatalf("write end: %v", err)
+	}
+
+	var segments []string
+	var gotComplete bool
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		_, data, err := conn.ReadMessage()
+		if err != nil {
+			break
+		}
+		var frame map[string]interface{}
+		if json.Unmarshal(data, &frame) != nil {
+			continue
+		}
+		if frame["type"] == "complete" {
+			gotComplete = true
+			break
+		}
+		if frame["isFinal"] == true {
+			segments = append(segments, frame["text"].(string))
+		}
+	}
+	if !gotComplete {
+		t.Fatalf("expected complete frame")
+	}
+	if len(segments) != 2 || refineCalls.Load() != 2 {
+		t.Fatalf("expected two polished segments, got %v calls=%d", segments, refineCalls.Load())
+	}
+	if lp, _ := lastRefinePrompt.Load().(string); !strings.Contains(lp, "<transcript>") || !strings.Contains(lp, "<context>\n第一段先看看") || !strings.Contains(lp, "构建日志") {
+		t.Fatalf("expected second segment with previous context, got %q", lp)
 	}
 }

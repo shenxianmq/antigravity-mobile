@@ -3,6 +3,7 @@ package config
 import (
 	"bufio"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -372,6 +373,21 @@ func syncLoadedDotEnvUpdates(updates map[string]string) {
 	}
 }
 
+func syncLoadedDotEnvRemovals(keys []string) {
+	if len(keys) == 0 {
+		return
+	}
+	scope := currentDotEnvScope()
+	dotEnvMu.Lock()
+	defer dotEnvMu.Unlock()
+	if !dotEnvState.loaded || dotEnvState.scope != scope || len(dotEnvState.values) == 0 {
+		return
+	}
+	for _, k := range keys {
+		delete(dotEnvState.values, k)
+	}
+}
+
 // isLegacyUnprefixedPushEnvKey reports whether key is a legacy unprefixed external push
 // channel variable name. These keys are accepted ONLY when explicitly declared inside a
 // trusted Multigravity .env file (loaded via LoadDotEnv) and are kept out of os.Environ
@@ -558,7 +574,7 @@ func parseEnvFile(filename string, loadedValues map[string]string) {
 // that is eligible for automatic failover to DefaultPushRelayFallbackURL.
 func isOfficialPushRelayURL(u string) bool {
 	norm := strings.ToLower(strings.TrimRight(strings.TrimSpace(u), "/"))
-	return norm == "https://push.multigravity.app" || norm == "https://push.jiuge.space"
+	return norm == "https://push.multigravity.app"
 }
 
 func resolvePushRelayFallbackURL(primaryURL string, envKeys ...string) string {
@@ -1169,6 +1185,28 @@ func GetForceE2EE() bool {
 	return envBoolAny("MGY_FORCE_E2EE", "MULTIGRAVITY_FORCE_E2EE")
 }
 
+// GetShareBaseURL returns the optional explicit public origin for guest share links
+// (MGY_SHARE_BASE_URL or MULTIGRAVITY_SHARE_BASE_URL), normalized to "scheme://host[:port]".
+// Only valid http/https URLs without userinfo are accepted.
+func GetShareBaseURL() string {
+	for _, key := range []string{"MGY_SHARE_BASE_URL", "MULTIGRAVITY_SHARE_BASE_URL"} {
+		raw := strings.TrimSpace(os.Getenv(key))
+		if raw == "" {
+			continue
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.User != nil || strings.TrimSpace(u.Hostname()) == "" {
+			continue
+		}
+		scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+		if scheme != "http" && scheme != "https" {
+			continue
+		}
+		return scheme + "://" + u.Host
+	}
+	return ""
+}
+
 // GetTrustedProxyCIDRs returns the optional comma/whitespace-separated list of proxy/connector
 // IPs or CIDRs (e.g. a split-host LAN cloudflared or reverse proxy) whose forwarding headers
 // (CF-Connecting-IP/CF-Ray, X-Forwarded-For, X-Real-IP) may be trusted by ExtractClientIP.
@@ -1305,6 +1343,25 @@ func GetAllowRemoteLaunch() bool {
 		}
 	}
 	return true
+}
+
+// GetAllowRemoteStop reports whether paired clients may trigger POST /gateway/upstream/stop
+// to gracefully quit the local Antigravity Desktop / CLI upstream. Defaults to false (opt-in);
+// set MGY_ALLOW_REMOTE_STOP=1 (or true/yes/on) to enable remote graceful stopping.
+func GetAllowRemoteStop() bool {
+	for _, key := range []string{"MGY_ALLOW_REMOTE_STOP", "MULTIGRAVITY_ALLOW_REMOTE_STOP"} {
+		raw := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+		if raw == "" {
+			continue
+		}
+		switch raw {
+		case "0", "false", "no", "off":
+			return false
+		case "1", "true", "yes", "on":
+			return true
+		}
+	}
+	return false
 }
 
 // GetAutoLaunchUpstream returns the opt-in automatic upstream launch policy when an active

@@ -3,6 +3,12 @@ import Observation
 import UIKit
 import SwiftUI
 
+public enum SendDeliveryOverride: Sendable, Equatable {
+    case automatic
+    case queue
+    case immediate
+}
+
 extension ChatViewModel {
     // MARK: - Queued Messages Synchronization
     
@@ -626,7 +632,8 @@ extension ChatViewModel {
         contextItems: [ContextMentionItem]? = nil,
         clearsDraft: Bool = false,
         overrideClientMessageId: String? = nil,
-        forceImmediate: Bool = false
+        forceImmediate: Bool = false,
+        deliveryOverride: SendDeliveryOverride = .automatic
     ) async -> Bool {
         guard !isSending else { return false }
         let isDraftSend = clearsDraft || customText == nil
@@ -702,10 +709,22 @@ extension ChatViewModel {
         // Capture whether the conversation was already running or had queued items before sending,
         // so immediate delivery mode explicitly tags NEXT_INVOCATION (1) matching Antigravity Desktop.
         let wasBusyOrQueuedBeforeSend = self.isActivelyRunning || !self.queuedMessages.isEmpty
+        let effectiveDeliveryOverride: SendDeliveryOverride = forceImmediate ? .immediate : deliveryOverride
+        let shouldEnqueueThisSend: Bool = {
+            guard !self.cascadeId.isEmpty else { return false }
+            switch effectiveDeliveryOverride {
+            case .immediate:
+                return false
+            case .queue:
+                return wasBusyOrQueuedBeforeSend
+            case .automatic:
+                return self.shouldQueueNewMessage
+            }
+        }()
 
-        // Queue whenever the agent/background tasks are running OR earlier items are already waiting in queue,
-        // preventing a newer message from ever jumping ahead of older queued items!
-        if !forceImmediate && self.shouldQueueNewMessage && !self.cascadeId.isEmpty {
+        // Queue whenever the agent/background tasks are running OR earlier items are already waiting in queue
+        // (or when explicitly forced via long-press/shortcut while busy), preventing unintended jumps.
+        if shouldEnqueueThisSend {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             let targetCascadeId = self.cascadeId
             let targetDraftKey = self.draftKey
@@ -1087,7 +1106,7 @@ extension ChatViewModel {
                     await self.checkAndRefreshTitle()
                 }
             } else {
-                let directDeliveryStrategy: Int? = (forceImmediate || (self.isImmediateDeliveryStrategy && wasBusyOrQueuedBeforeSend)) ? 1 : nil
+                let directDeliveryStrategy: Int? = (effectiveDeliveryOverride == .immediate || (self.isImmediateDeliveryStrategy && wasBusyOrQueuedBeforeSend)) ? 1 : nil
                 try await apiClient.sendMessage(
                     cascadeId: cascadeId,
                     text: text,

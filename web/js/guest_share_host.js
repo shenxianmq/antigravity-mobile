@@ -9,6 +9,16 @@
   let countdownTimer = null;
   let copyFeedbackTimer = null;
   let stylesInjected = false;
+  let refreshSeq = 0;
+  let lastBarRenderSig = "";
+  let lastActionButtonsHideState = null;
+
+  function stopCountdownLoop() {
+    if (countdownTimer) {
+      clearInterval(countdownTimer);
+      countdownTimer = null;
+    }
+  }
 
   function ensureStyles() {
     if (stylesInjected) return;
@@ -17,11 +27,15 @@
     style.id = "mgy-guest-share-styles";
     style.textContent = `
       .mgy-share-bar {
-        display: flex; align-items: center; gap: 6px;
-        margin: 6px 12px 2px; padding: 6px 9px; border-radius: 13px;
+        display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+        margin: calc(var(--navbar-height, 56px) + var(--safe-top, 0px) + 6px) 12px 2px;
+        padding: 6px 9px; border-radius: 13px;
         background: var(--bg-secondary, rgba(28, 30, 38, 0.92));
         border: 1px solid rgba(94, 92, 230, 0.42);
-        flex-shrink: 0; z-index: 6;
+        flex-shrink: 0; z-index: 6; max-width: calc(100% - 24px);
+      }
+      #view-chat:has(> .mgy-share-bar:not(.hidden)) .messages-container {
+        padding-top: 10px;
       }
       .mgy-share-bar.is-auto { border-color: rgba(245, 158, 11, 0.50); }
       .mgy-share-bar.is-turbo { border-color: rgba(239, 68, 68, 0.55); }
@@ -29,12 +43,14 @@
       .mgy-share-bar.is-exp { border-color: rgba(245, 158, 11, 0.50); }
       .mgy-share-seg {
         display: inline-flex; align-items: center; gap: 2px; padding: 2px;
-        border-radius: 9px; background: rgba(128, 128, 128, 0.14); flex-shrink: 0;
+        border-radius: 9px; background: rgba(128, 128, 128, 0.14);
+        flex-shrink: 1; min-width: 0; max-width: 100%;
       }
       .mgy-share-seg-btn {
         border: none; background: transparent; color: var(--text-secondary, #9ca3af);
-        font-size: 12px; font-weight: 500; padding: 4px 8px; border-radius: 7px;
-        cursor: pointer; white-space: nowrap; line-height: 1.2;
+        font-size: 12px; font-weight: 500; padding: 4px 7px; border-radius: 7px;
+        cursor: pointer; white-space: nowrap; line-height: 1.25;
+        overflow: hidden; text-overflow: ellipsis; max-width: 168px;
       }
       .mgy-share-seg-btn.active-approval { background: #5e5ce6; color: #ffffff; font-weight: 600; }
       .mgy-share-seg-btn.active-auto { background: #d97706; color: #ffffff; font-weight: 600; }
@@ -42,7 +58,7 @@
       .mgy-share-seg-btn.active-ro { background: #0d9488; color: #ffffff; font-weight: 600; }
       .mgy-share-ttl {
         font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text-secondary, #9ca3af);
-        white-space: nowrap; padding: 0 2px;
+        white-space: nowrap; padding: 0 2px; direction: ltr; unicode-bidi: isolate; flex-shrink: 0;
       }
       .mgy-share-exp-pill {
         font-size: 12px; font-weight: 600; padding: 5px 9px; border-radius: 9px;
@@ -51,8 +67,8 @@
       }
       .mgy-share-spacer { flex: 1; min-width: 2px; }
       .mgy-share-act-btn {
-        height: 30px; padding: 0 10px; border-radius: 9px;
-        font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap; flex-shrink: 0;
+        min-height: 30px; padding: 4px 9px; border-radius: 9px;
+        font-size: 12px; font-weight: 600; line-height: 1.2; cursor: pointer; white-space: nowrap; flex-shrink: 0;
         display: inline-flex; align-items: center; justify-content: center;
       }
       .mgy-share-btn-copy {
@@ -65,13 +81,13 @@
         background: rgba(239, 68, 68, 0.18); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.40);
       }
       .mgy-share-anchor-divider {
-        display: flex; align-items: center; gap: 8px; margin: 10px 14px 6px;
+        display: flex; align-items: center; gap: 8px; margin: 10px 14px 6px; max-width: calc(100% - 28px);
       }
-      .mgy-share-anchor-line { flex: 1; height: 1px; background: rgba(94, 92, 230, 0.34); }
+      .mgy-share-anchor-line { flex: 1; min-width: 12px; height: 1px; background: rgba(94, 92, 230, 0.34); }
       .mgy-share-anchor-pill {
         font-size: 11px; font-weight: 500; padding: 3px 10px; border-radius: 999px;
         background: rgba(94, 92, 230, 0.14); color: #8b98ff; border: 1px solid rgba(94, 92, 230, 0.34);
-        white-space: nowrap;
+        max-width: 82%; text-align: center; line-height: 1.35;
       }
       .mgy-share-anchor-divider.is-ro .mgy-share-anchor-line { background: rgba(20, 184, 166, 0.34); }
       .mgy-share-anchor-divider.is-ro .mgy-share-anchor-pill { background: rgba(20, 184, 166, 0.14); color: #2dd4bf; border-color: rgba(20, 184, 166, 0.34); }
@@ -87,14 +103,16 @@
         width: 100%; max-width: 368px; border-radius: 20px; padding: 18px;
         background: var(--bg-secondary, #1c1e26); color: var(--text-primary, #f3f4f6);
         border: 1px solid rgba(255, 255, 255, 0.12); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
-        display: flex; flex-direction: column; gap: 14px;
+        display: flex; flex-direction: column; gap: 14px; text-align: start;
       }
       .mgy-share-modal h3 { margin: 0; font-size: 16.5px; font-weight: 700; }
       .mgy-share-modal-sub { font-size: 12.5px; color: var(--text-secondary, #9ca3af); margin-top: 2px; }
-      .mgy-share-dur-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+      .mgy-share-dur-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
       .mgy-share-dur-btn {
-        height: 36px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.12);
-        background: rgba(255, 255, 255, 0.06); color: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer;
+        min-height: 36px; height: auto; padding: 6px 6px; border-radius: 10px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: rgba(255, 255, 255, 0.06); color: inherit;
+        font-size: 12px; font-weight: 500; line-height: 1.25; cursor: pointer;
       }
       .mgy-share-dur-btn.selected { background: #5e5ce6; border-color: #818cf8; color: #ffffff; font-weight: 600; }
       .mgy-share-notice-box {
@@ -104,9 +122,10 @@
       }
       .mgy-share-notice-warn { color: #fbbf24; font-weight: 600; }
       .mgy-share-notice-muted { color: var(--text-secondary, #9ca3af); }
-      .mgy-share-modal-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+      .mgy-share-modal-actions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
       .mgy-share-modal-btn {
-        height: 42px; border-radius: 12px; border: none; font-size: 14px; font-weight: 600; cursor: pointer;
+        min-height: 42px; height: auto; padding: 8px 10px; border-radius: 12px; border: none;
+        font-size: 13.5px; font-weight: 600; line-height: 1.25; cursor: pointer;
       }
       .mgy-share-modal-btn.cancel { background: rgba(255, 255, 255, 0.10); color: inherit; }
       .mgy-share-modal-btn.primary { background: #5e5ce6; color: #ffffff; }
@@ -160,14 +179,23 @@
   function syncAnchorDivider() {
     const stream = document.getElementById("messages-stream");
     if (!stream) return;
-    const old = stream.querySelector(".mgy-share-anchor-divider");
-    if (old) old.remove();
-    if (!currentShare || currentShare.cascadeId !== (typeof activeCascadeId === "string" ? activeCascadeId : "")) return;
+    const old = document.getElementById("mgy-share-anchor-divider") || stream.querySelector(".mgy-share-anchor-divider");
+    if (!currentShare || currentShare.cascadeId !== (typeof activeCascadeId === "string" ? activeCascadeId : "")) {
+      if (old) old.remove();
+      return;
+    }
 
-    const targetRow = stream.querySelector(`.message-row[data-step-index="${currentShare.fromStepIndex}"]`);
-    if (!targetRow || !targetRow.parentNode) return;
+    const stepIdx = Math.trunc(Number(currentShare.fromStepIndex));
+    if (!Number.isFinite(stepIdx) || stepIdx < 0) {
+      if (old) old.remove();
+      return;
+    }
+    const targetRow = stream.querySelector(`.message-row[data-step-index="${stepIdx}"]`);
+    if (!targetRow || !targetRow.parentNode) {
+      if (old) old.remove();
+      return;
+    }
 
-    const div = document.createElement("div");
     let cls = "mgy-share-anchor-divider";
     let text = tr("以下内容公网分享中 · 此前已隐藏");
     if (currentShare.status === "expired") {
@@ -182,20 +210,54 @@
         ? tr("以下内容 Turbo 协作中 · 此前已隐藏")
         : tr("以下内容 Auto 协作中 · 此前已隐藏");
     }
+
+    if (old && old.id === "mgy-share-anchor-divider" && old.nextSibling === targetRow && old.className === cls) {
+      const pill = old.querySelector(".mgy-share-anchor-pill");
+      if (pill && pill.textContent === text) return;
+    }
+    if (old) old.remove();
+
+    const div = document.createElement("div");
+    div.id = "mgy-share-anchor-divider";
     div.className = cls;
     div.innerHTML = `<span class="mgy-share-anchor-line"></span><span class="mgy-share-anchor-pill">${esc(text)}</span><span class="mgy-share-anchor-line"></span>`;
     targetRow.parentNode.insertBefore(div, targetRow);
   }
 
+  function syncGuestShareActionButtons(activeCid, force) {
+    const stream = document.getElementById("messages-stream");
+    if (!stream || typeof stream.querySelectorAll !== "function") return;
+    const cid = typeof activeCid === "string"
+      ? activeCid
+      : (typeof activeCascadeId === "string" ? activeCascadeId : "");
+    const hide = Boolean(currentShare && currentShare.cascadeId === cid && currentShare.status === "active");
+    const stateKey = `${cid}|${hide ? "1" : "0"}`;
+    if (!force && lastActionButtonsHideState === stateKey) return;
+    lastActionButtonsHideState = stateKey;
+    stream.querySelectorAll('.msg-action-btn[data-msg-action="guest-share"]').forEach((btn) => {
+      btn.classList.toggle("hidden", hide);
+    });
+  }
+
   function renderBar() {
     ensureStyles();
-    const bar = getOrCreateBar();
-    if (!bar) return;
     const activeCid = typeof activeCascadeId === "string" ? activeCascadeId : "";
+    const bar = getOrCreateBar();
+    if (!bar) {
+      syncGuestShareActionButtons(activeCid);
+      return;
+    }
     if (!currentShare || currentShare.cascadeId !== activeCid || currentShare.status === "revoked") {
-      bar.classList.add("hidden");
-      bar.innerHTML = "";
+      if (!currentShare || currentShare.status !== "active") {
+        stopCountdownLoop();
+      }
+      if (lastBarRenderSig !== "" || !bar.classList.contains("hidden")) {
+        lastBarRenderSig = "";
+        bar.classList.add("hidden");
+        bar.innerHTML = "";
+      }
       syncAnchorDivider();
+      syncGuestShareActionButtons(activeCid);
       return;
     }
 
@@ -203,6 +265,18 @@
     const isExp = sh.status === "expired";
     const isRo = sh.mode === "readonly";
     const perm = sh.permissionMode || "strict";
+    if (isExp) {
+      stopCountdownLoop();
+    }
+    const activeLang = window.I18n?.getLanguage?.() || "zh-CN";
+    const barSig = `${activeLang}|${activeCid}|${sh.shareId}|${sh.status}|${sh.mode}|${perm}|${sh.fromStepIndex}`;
+    if (barSig === lastBarRenderSig && !bar.classList.contains("hidden")) {
+      const ttlEl = document.getElementById("mgy-share-ttl");
+      if (ttlEl) ttlEl.textContent = formatTTL(sh.remainingSeconds);
+      syncAnchorDivider();
+      return;
+    }
+    lastBarRenderSig = barSig;
 
     bar.className = "mgy-share-bar" + (
       isExp ? " is-exp" : isRo ? " is-ro" : perm === "turbo" ? " is-turbo" : perm === "auto" ? " is-auto" : ""
@@ -218,7 +292,7 @@
     } else {
       const leftLabel = isRo
         ? (perm === "turbo" ? "⚡ Turbo" : perm === "auto" ? "✨ Auto" : "🛡️ " + tr("审批"))
-        : (perm === "turbo" ? "⚡ Turbo" + tr("协作") : perm === "auto" ? "✨ Auto" + tr("协作") : "🛡️ " + tr("审批协作"));
+        : (perm === "turbo" ? "⚡ " + tr("Turbo 协作") : perm === "auto" ? "✨ " + tr("Auto 协作") : "🛡️ " + tr("审批协作"));
       const leftCls = isRo ? "" : (perm === "turbo" ? " active-turbo" : perm === "auto" ? " active-auto" : " active-approval");
       const rightLabel = isRo ? "👁 " + tr("仅围观") : tr("围观");
       const rightCls = isRo ? " active-ro" : "";
@@ -263,18 +337,23 @@
     };
 
     syncAnchorDivider();
+    syncGuestShareActionButtons(activeCid);
   }
 
   function startCountdownLoop() {
     if (countdownTimer) return;
     countdownTimer = setInterval(() => {
-      if (!currentShare || currentShare.status !== "active") return;
+      if (!currentShare || currentShare.status !== "active") {
+        stopCountdownLoop();
+        return;
+      }
       if (currentShare.remainingSeconds > 0) {
         currentShare.remainingSeconds -= 1;
         const el = document.getElementById("mgy-share-ttl");
         if (el) el.textContent = formatTTL(currentShare.remainingSeconds);
         if (currentShare.remainingSeconds === 0) {
           currentShare.status = "expired";
+          stopCountdownLoop();
           renderBar();
         }
       }
@@ -282,60 +361,76 @@
   }
 
   async function patchShareMode(shareId, mode, extraBody) {
-    const res = await fetch(`/api/v1/shares/${encodeURIComponent(shareId)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(Object.assign({ mode }, extraBody || {})),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.status === 409 && data.error === "elevated_permission_confirmation_required") {
-      // B3: Re-enabling collaborate while in Auto/Turbo requires explicit confirmation or strict fallback.
-      const perm = data.permission_mode || "auto";
-      const ok = await showElevatedRiskConfirm(perm, true);
-      if (ok === "confirm") {
-        return patchShareMode(shareId, "collaborate", { confirm_elevated_permission: true });
+    try {
+      const res = await fetch(`/api/v1/shares/${encodeURIComponent(shareId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(Object.assign({ mode }, extraBody || {})),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 409 && data.error === "elevated_permission_confirmation_required") {
+        // B3: Re-enabling collaborate while in Auto/Turbo requires explicit confirmation or strict fallback.
+        const perm = data.permission_mode || "auto";
+        const ok = await showElevatedRiskConfirm(perm, true);
+        if (ok === "confirm") {
+          return patchShareMode(shareId, "collaborate", { confirm_elevated_permission: true });
+        }
+        if (ok === "strict") {
+          return patchShareMode(shareId, "collaborate", { fallback_to_strict: true });
+        }
+        return;
       }
-      if (ok === "strict") {
-        return patchShareMode(shareId, "collaborate", { fallback_to_strict: true });
+      if (!res.ok) {
+        showToast?.(data.error || tr("更新分享权限失败"));
+        return;
       }
-      return;
+      currentShare = normalizeShare(data);
+      if (currentShare && currentShare.status === "active") startCountdownLoop();
+      else stopCountdownLoop();
+      renderBar();
+      showToast?.(mode === "readonly" ? tr("已切换为仅围观模式") : tr("已切换为协作模式"));
+    } catch (_) {
+      showToast?.(tr("网络异常，更新分享权限失败"));
     }
-    if (!res.ok) {
-      showToast?.(data.error || tr("更新分享权限失败"));
-      return;
-    }
-    currentShare = normalizeShare(data);
-    renderBar();
-    showToast?.(mode === "readonly" ? tr("已切换为仅围观模式") : tr("已切换为协作模式"));
   }
 
   async function renewShare(shareId) {
-    const res = await fetch(`/api/v1/shares/${encodeURIComponent(shareId)}/renew`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ttl_seconds: 7200 }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      showToast?.(data.error || tr("延续分享失败"));
-      return;
+    try {
+      const res = await fetch(`/api/v1/shares/${encodeURIComponent(shareId)}/renew`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ttl_seconds: 7200 }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast?.(data.error || tr("延续分享失败"));
+        return;
+      }
+      currentShare = normalizeShare(data);
+      if (currentShare && currentShare.status === "active") startCountdownLoop();
+      renderBar();
+      showToast?.(data.reset_to_strict
+        ? tr("已延续 2 小时，并安全切回「请求审批」模式")
+        : tr("已一键延续 2 小时（原链接自动恢复）"));
+    } catch (_) {
+      showToast?.(tr("网络异常，延续分享失败"));
     }
-    currentShare = normalizeShare(data);
-    renderBar();
-    showToast?.(data.reset_to_strict
-      ? tr("已延续 2 小时，并安全切回「请求审批」模式")
-      : tr("已一键延续 2 小时（原链接自动恢复）"));
   }
 
   async function revokeShare(shareId) {
-    const res = await fetch(`/api/v1/shares/${encodeURIComponent(shareId)}`, { method: "DELETE" });
-    if (!res.ok) {
-      showToast?.(tr("撤销分享失败"));
-      return;
+    try {
+      const res = await fetch(`/api/v1/shares/${encodeURIComponent(shareId)}`, { method: "DELETE" });
+      if (!res.ok) {
+        showToast?.(tr("撤销分享失败"));
+        return;
+      }
+      currentShare = null;
+      stopCountdownLoop();
+      renderBar();
+      showToast?.(tr("已撤销公网分享并恢复原会话权限"));
+    } catch (_) {
+      showToast?.(tr("网络异常，撤销分享失败"));
     }
-    currentShare = null;
-    renderBar();
-    showToast?.(tr("已撤销公网分享并恢复原会话权限"));
   }
 
   function showElevatedRiskConfirm(targetMode, offerStrictFallback) {
@@ -380,6 +475,7 @@
   function openCreateModal(cascadeId, fromStepIndex, fromTurnNumber) {
     ensureStyles();
     if (!cascadeId) return;
+    if (currentShare && currentShare.cascadeId === cascadeId && currentShare.status === "active") return;
     let selectedTTL = 7200; // Default 2h
     const overlay = document.createElement("div");
     overlay.className = "mgy-share-modal-overlay";
@@ -393,7 +489,7 @@
           <div class="mgy-share-modal-sub">${esc(subText)}</div>
         </div>
         <div>
-          <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:8px;">
+          <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:4px 10px;font-size:12px;margin-bottom:8px;">
             <strong>${esc(tr("授权有效时长"))}</strong>
             <span class="mgy-share-notice-muted">${esc(tr("到期自动暂停 · 可一键延续"))}</span>
           </div>
@@ -484,25 +580,63 @@
     },
     onStreamUpdate(payload) {
       if (!payload || !payload.cascadeId) return;
+      const activeCid = typeof activeCascadeId === "string" ? activeCascadeId : "";
+      if (activeCid && payload.cascadeId !== activeCid) return;
       if (payload.guestShare) {
         currentShare = normalizeShare(payload.guestShare);
-        startCountdownLoop();
+        if (currentShare && currentShare.status === "active") startCountdownLoop();
+        else stopCountdownLoop();
       } else if (currentShare && currentShare.cascadeId === payload.cascadeId) {
         currentShare = null;
+        stopCountdownLoop();
       }
       renderBar();
     },
     async refreshForCascade(cid) {
-      if (!cid) { currentShare = null; renderBar(); return; }
+      const reqSeq = ++refreshSeq;
+      if (!cid) {
+        currentShare = null;
+        stopCountdownLoop();
+        renderBar();
+        return;
+      }
       try {
         const res = await fetch(`/api/v1/shares?cascade_id=${encodeURIComponent(cid)}`);
         if (!res.ok) return;
         const data = await res.json();
+        if (reqSeq !== refreshSeq) return;
+        if (typeof activeCascadeId === "string" && activeCascadeId !== cid) return;
         currentShare = data && data.share ? normalizeShare(data.share) : null;
-        if (currentShare) startCountdownLoop();
+        if (currentShare && currentShare.status === "active") startCountdownLoop();
+        else stopCountdownLoop();
         renderBar();
       } catch (_) {}
     },
+    reset() {
+      refreshSeq++;
+      currentShare = null;
+      lastBarRenderSig = "";
+      lastActionButtonsHideState = null;
+      stopCountdownLoop();
+      if (copyFeedbackTimer) {
+        clearTimeout(copyFeedbackTimer);
+        copyFeedbackTimer = null;
+      }
+      const bar = document.getElementById("mgy-guest-share-bar");
+      if (bar) {
+        bar.classList.add("hidden");
+        bar.innerHTML = "";
+      }
+      const old = document.getElementById("mgy-share-anchor-divider");
+      if (old) old.remove();
+    },
     syncAnchorDivider,
   };
+
+  if (typeof window.addEventListener === "function") {
+    window.addEventListener("mgy:languagechange", () => {
+      lastBarRenderSig = "";
+      renderBar();
+    });
+  }
 })();

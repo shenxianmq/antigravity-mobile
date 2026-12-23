@@ -294,6 +294,8 @@ const MESSAGE_ACTION_IGNORE = "a, button, summary, details, input, textarea, sel
 function messageRowText(row) {
   const scheduledBody = row.querySelector(".scheduled-task-body");
   if (scheduledBody) return (scheduledBody.textContent || "").trim();
+  const userText = row.querySelector(".user-message-text");
+  if (userText) return (userText.innerText || userText.textContent || "").trim();
   const body = row.querySelector(".agent-message-body") || row.querySelector(".bubble");
   return body ? body.innerText.trim() : "";
 }
@@ -517,6 +519,15 @@ function renderAgentBodyMarkdown(bodyEl, markdown) {
   }
 }
 
+function syncGuestShareActionButton(row) {
+  if (!row || !row.classList?.contains("user")) return;
+  const btn = row.querySelector?.('.msg-action-btn[data-msg-action="guest-share"]');
+  if (!btn || !btn.classList) return;
+  const cid = typeof activeCascadeId === "string" ? activeCascadeId : "";
+  const hide = Boolean(cid && window.GuestShareHost?.hasActiveShare?.(cid));
+  btn.classList.toggle("hidden", hide);
+}
+
 function syncTranslateReplyActionButton(row) {
   if (!row || row.classList.contains("user")) return;
   const btn = row.querySelector('.msg-action-btn[data-msg-action="translate-reply"]');
@@ -669,9 +680,14 @@ function initMessageActions() {
           title: convTitle && convTitle !== "会话详情" && convTitle !== "Conversation Details" ? convTitle : "",
         });
       } else if (action === "guest-share" && row) {
+        if (typeof activeCascadeId === "string" && window.GuestShareHost?.hasActiveShare?.(activeCascadeId)) {
+          row.classList.remove("actions-open");
+          return;
+        }
         const stepIdx = parseInt(row.getAttribute("data-step-index") || "0", 10) || 0;
+        const outlineTurn = window.MgyTurnOutline?.getTurnNumberForStep?.(activeCascadeId, stepIdx) || 0;
         const userRows = Array.from(stream.querySelectorAll(".message-row.user"));
-        const turnNum = Math.max(1, userRows.indexOf(row) + 1);
+        const turnNum = outlineTurn > 0 ? outlineTurn : Math.max(1, userRows.indexOf(row) + 1);
         closeMessageActions();
         window.GuestShareHost?.openCreateModal?.(activeCascadeId, stepIdx, turnNum);
       } else if (action === "fork" && row) {
@@ -705,6 +721,33 @@ function initMessageActions() {
       return;
     }
 
+    const longPromptToggle = e.target.closest?.('[data-action="toggle-long-prompt"]');
+    if (longPromptToggle) {
+      e.preventDefault();
+      e.stopPropagation();
+      const longBubble = longPromptToggle.closest(".long-prompt-bubble");
+      if (longBubble) {
+        const expanded = longBubble.classList.toggle("expanded");
+        longBubble.setAttribute("aria-expanded", expanded ? "true" : "false");
+        longPromptToggle.setAttribute("aria-expanded", expanded ? "true" : "false");
+        const trFn = typeof t === "function" ? t : (s) => s;
+        longPromptToggle.setAttribute("aria-label", expanded ? trFn("折叠提示词") : trFn("展开提示词"));
+        const labelEl = longPromptToggle.querySelector(".long-prompt-toggle-label");
+        if (labelEl) {
+          labelEl.textContent = expanded ? trFn("收起") : trFn("展开全文");
+        }
+        if (typeof triggerHaptic === "function") triggerHaptic("light");
+        if (!expanded && typeof longBubble.getBoundingClientRect === "function" && typeof stream.getBoundingClientRect === "function") {
+          const bRect = longBubble.getBoundingClientRect();
+          const sRect = stream.getBoundingClientRect();
+          if (bRect.top < sRect.top) {
+            longBubble.scrollIntoView?.({ block: "nearest" });
+          }
+        }
+      }
+      return;
+    }
+
     const bubble = e.target.closest(".bubble");
     if (!bubble) {
       closeMessageActions();
@@ -723,6 +766,7 @@ function initMessageActions() {
       const row = bubble.closest(".message-row");
       if (row && row.querySelector(".msg-actions")) {
         closeMessageActions(row);
+        if (expanded) syncGuestShareActionButton(row);
         row.classList.toggle("actions-open", expanded);
         if (expanded) ensureMessageActionsVisible(stream, row);
       }
@@ -737,13 +781,22 @@ function initMessageActions() {
     if (!row || !row.querySelector(".msg-actions")) return;
     const willOpen = !row.classList.contains("actions-open");
     closeMessageActions(row);
-    if (willOpen) syncTranslateReplyActionButton(row);
+    if (willOpen) {
+      syncTranslateReplyActionButton(row);
+      syncGuestShareActionButton(row);
+    }
     row.classList.toggle("actions-open", willOpen);
     if (willOpen) ensureMessageActionsVisible(stream, row);
   });
 
   stream.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" && e.key !== " ") return;
+    const longPromptToggle = e.target.closest?.('[data-action="toggle-long-prompt"]');
+    if (longPromptToggle) {
+      e.preventDefault();
+      longPromptToggle.click();
+      return;
+    }
     const bubble = e.target.closest?.(".scheduled-task-bubble, .voice-call-bubble");
     if (!bubble) return;
     e.preventDefault();
@@ -755,6 +808,7 @@ function initMessageActions() {
     const row = bubble.closest(".message-row");
     if (row && row.querySelector(".msg-actions")) {
       closeMessageActions(row);
+      if (expanded) syncGuestShareActionButton(row);
       row.classList.toggle("actions-open", expanded);
       if (expanded) ensureMessageActionsVisible(stream, row);
     }
@@ -782,7 +836,9 @@ function buildMessageActionsHtml(kind) {
   html += `<button type="button" class="msg-action-btn" data-msg-action="copy">${icon.copy}<span>${tr("复制")}</span></button>`;
   html += `<button type="button" class="msg-action-btn" data-msg-action="select-text">${icon.selectText}<span>${tr("选择文本")}</span></button>`;
   if (kind === "user") {
-    html += `<button type="button" class="msg-action-btn" data-msg-action="guest-share">${icon.shareLink}<span>${tr("从此分享")}</span></button>`;
+    const cid = typeof activeCascadeId === "string" ? activeCascadeId : "";
+    const hideGuestShare = Boolean(cid && window.GuestShareHost?.hasActiveShare?.(cid));
+    html += `<button type="button" class="msg-action-btn${hideGuestShare ? " hidden" : ""}" data-msg-action="guest-share">${icon.shareLink}<span>${tr("从此分享")}</span></button>`;
   }
   html += `<button type="button" class="msg-action-btn" data-msg-action="btw">${icon.btw}<span>${tr("旁路提问")}</span></button>`;
   if (kind === "user") {

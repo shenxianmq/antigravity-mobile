@@ -12,13 +12,15 @@ public enum AIAssistEngineMode: String, CaseIterable, Codable, Equatable, Sendab
     case deepl = "deepl"
     case deeplx = "deeplx"
     case libretranslate = "libretranslate"
+    case youdao = "youdao"
+    case openaiMT = "openai_mt"
 
     /// Primary AI Assist engines (excludes translation-only machine engines).
     public static let primaryCases: [AIAssistEngineMode] = [.openai, .gemini, .anthropic, .builtin]
 
     public var isTranslationOnly: Bool {
         switch self {
-        case .bingTranslate, .googleTranslate, .deepl, .deeplx, .libretranslate:
+        case .bingTranslate, .googleTranslate, .deepl, .deeplx, .libretranslate, .youdao, .openaiMT:
             return true
         case .openai, .gemini, .anthropic, .builtin:
             return false
@@ -49,6 +51,10 @@ public enum AIAssistEngineMode: String, CaseIterable, Codable, Equatable, Sendab
             return .deeplx
         case "libretranslate":
             return .libretranslate
+        case "youdao", "youdao_translate":
+            return .youdao
+        case "openai_mt", "openai-mt":
+            return .openaiMT
         default:
             return .openai
         }
@@ -74,12 +80,16 @@ public enum AIAssistEngineMode: String, CaseIterable, Codable, Equatable, Sendab
             return "DeepLX"
         case .libretranslate:
             return "LibreTranslate"
+        case .youdao:
+            return String(localized: "有道智云")
+        case .openaiMT:
+            return String(localized: "OpenAI 兼容翻译模型")
         }
     }
 
     public var defaultBaseURLPlaceholder: String {
         switch self {
-        case .builtin, .bingTranslate, .googleTranslate, .deeplx:
+        case .builtin, .bingTranslate, .googleTranslate, .deeplx, .openaiMT:
             return ""
         case .gemini:
             return "https://generativelanguage.googleapis.com"
@@ -91,6 +101,8 @@ public enum AIAssistEngineMode: String, CaseIterable, Codable, Equatable, Sendab
             return "https://api.deepl.com"
         case .libretranslate:
             return "https://libretranslate.com"
+        case .youdao:
+            return "https://openapi.youdao.com"
         }
     }
 
@@ -104,7 +116,7 @@ public enum AIAssistEngineMode: String, CaseIterable, Codable, Equatable, Sendab
             return "gpt-6-luna"
         case .anthropic:
             return "claude-haiku-5-5"
-        case .bingTranslate, .googleTranslate, .deepl, .deeplx, .libretranslate:
+        case .bingTranslate, .googleTranslate, .deepl, .deeplx, .libretranslate, .youdao, .openaiMT:
             return ""
         }
     }
@@ -129,12 +141,20 @@ public struct AIAssistPrefsPayload: Codable, Equatable, Sendable {
     public var postCompactRehydrateEnabled: Bool
     public var postCompactRehydrateScope: String?
     public var postCompactRehydratePaths: [String]?
+    public var autoCompactMode: String?
+    public var autoCompactThresholdPercent: Int?
+    public var autoCompactThresholdTokens: Int64?
+    public var autoCompactSettleSec: Int?
+    public var autoCompactIdleEnabled: Bool?
+    public var autoCompactIdleMinutes: Int?
+    public var autoCompactIdleMinTokens: Int64?
     public var engineMode: String?
     public var customBaseUrl: String?
     public var customModel: String?
     public var translateEngineMode: String?
     public var translateCustomBaseUrl: String?
     public var translateCustomModel: String?
+    public var translationProtocol: String?
     public var nextPromptEngineMode: String?
     public var nextPromptCustomBaseUrl: String?
     public var nextPromptCustomModel: String?
@@ -163,12 +183,20 @@ public struct AIAssistPrefsPayload: Codable, Equatable, Sendable {
         postCompactRehydrateEnabled: false,
         postCompactRehydrateScope: nil,
         postCompactRehydratePaths: nil,
+        autoCompactMode: "off",
+        autoCompactThresholdPercent: 75,
+        autoCompactThresholdTokens: 200000,
+        autoCompactSettleSec: 90,
+        autoCompactIdleEnabled: false,
+        autoCompactIdleMinutes: 15,
+        autoCompactIdleMinTokens: 120000,
         engineMode: nil,
         customBaseUrl: nil,
         customModel: nil,
         translateEngineMode: nil,
         translateCustomBaseUrl: nil,
         translateCustomModel: nil,
+        translationProtocol: nil,
         nextPromptEngineMode: nil,
         nextPromptCustomBaseUrl: nil,
         nextPromptCustomModel: nil,
@@ -198,12 +226,20 @@ public struct AIAssistPrefsPayload: Codable, Equatable, Sendable {
         postCompactRehydrateEnabled: Bool = false,
         postCompactRehydrateScope: String? = nil,
         postCompactRehydratePaths: [String]? = nil,
+        autoCompactMode: String? = "off",
+        autoCompactThresholdPercent: Int? = 75,
+        autoCompactThresholdTokens: Int64? = 200000,
+        autoCompactSettleSec: Int? = 90,
+        autoCompactIdleEnabled: Bool? = false,
+        autoCompactIdleMinutes: Int? = 15,
+        autoCompactIdleMinTokens: Int64? = 120000,
         engineMode: String? = nil,
         customBaseUrl: String? = nil,
         customModel: String? = nil,
         translateEngineMode: String? = nil,
         translateCustomBaseUrl: String? = nil,
         translateCustomModel: String? = nil,
+        translationProtocol: String? = nil,
         nextPromptEngineMode: String? = nil,
         nextPromptCustomBaseUrl: String? = nil,
         nextPromptCustomModel: String? = nil,
@@ -231,12 +267,20 @@ public struct AIAssistPrefsPayload: Codable, Equatable, Sendable {
         self.postCompactRehydrateEnabled = postCompactRehydrateEnabled
         self.postCompactRehydrateScope = postCompactRehydrateScope
         self.postCompactRehydratePaths = postCompactRehydratePaths
+        self.autoCompactMode = autoCompactMode
+        self.autoCompactThresholdPercent = autoCompactThresholdPercent
+        self.autoCompactThresholdTokens = autoCompactThresholdTokens
+        self.autoCompactSettleSec = autoCompactSettleSec
+        self.autoCompactIdleEnabled = autoCompactIdleEnabled
+        self.autoCompactIdleMinutes = autoCompactIdleMinutes
+        self.autoCompactIdleMinTokens = autoCompactIdleMinTokens
         self.engineMode = engineMode
         self.customBaseUrl = customBaseUrl
         self.customModel = customModel
         self.translateEngineMode = translateEngineMode
         self.translateCustomBaseUrl = translateCustomBaseUrl
         self.translateCustomModel = translateCustomModel
+        self.translationProtocol = translationProtocol
         self.nextPromptEngineMode = nextPromptEngineMode
         self.nextPromptCustomBaseUrl = nextPromptCustomBaseUrl
         self.nextPromptCustomModel = nextPromptCustomModel
@@ -258,8 +302,10 @@ public struct AIAssistPrefsPayload: Codable, Equatable, Sendable {
         case stepPlanTranslateEnabled, focusTranslateEnabled, stepDetailTranslateEnabled, swarmTranslateEnabled, voiceSummaryTranslateEnabled
         case nextPromptEnabled, postCompactRehydrateEnabled
         case postCompactRehydrateScope, postCompactRehydratePaths
+        case autoCompactMode, autoCompactThresholdPercent, autoCompactThresholdTokens
+        case autoCompactSettleSec, autoCompactIdleEnabled, autoCompactIdleMinutes, autoCompactIdleMinTokens
         case engineMode, customBaseUrl, customModel
-        case translateEngineMode, translateCustomBaseUrl, translateCustomModel
+        case translateEngineMode, translateCustomBaseUrl, translateCustomModel, translationProtocol
         case nextPromptEngineMode, nextPromptCustomBaseUrl, nextPromptCustomModel
         case dictationEngineMode, dictationBaseUrl, dictationModel, dictationLanguage
         case dictationPrompt, dictationRefineEnabled, dictationRefineEngineMode, dictationRefineBaseUrl, dictationRefineModel
@@ -281,12 +327,20 @@ public struct AIAssistPrefsPayload: Codable, Equatable, Sendable {
         self.postCompactRehydrateEnabled = try c.decodeIfPresent(Bool.self, forKey: .postCompactRehydrateEnabled) ?? false
         self.postCompactRehydrateScope = try c.decodeIfPresent(String.self, forKey: .postCompactRehydrateScope)
         self.postCompactRehydratePaths = try c.decodeIfPresent([String].self, forKey: .postCompactRehydratePaths)
+        self.autoCompactMode = try c.decodeIfPresent(String.self, forKey: .autoCompactMode)
+        self.autoCompactThresholdPercent = try c.decodeIfPresent(Int.self, forKey: .autoCompactThresholdPercent)
+        self.autoCompactThresholdTokens = try c.decodeIfPresent(Int64.self, forKey: .autoCompactThresholdTokens)
+        self.autoCompactSettleSec = try c.decodeIfPresent(Int.self, forKey: .autoCompactSettleSec)
+        self.autoCompactIdleEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoCompactIdleEnabled)
+        self.autoCompactIdleMinutes = try c.decodeIfPresent(Int.self, forKey: .autoCompactIdleMinutes)
+        self.autoCompactIdleMinTokens = try c.decodeIfPresent(Int64.self, forKey: .autoCompactIdleMinTokens)
         self.engineMode = try c.decodeIfPresent(String.self, forKey: .engineMode)
         self.customBaseUrl = try c.decodeIfPresent(String.self, forKey: .customBaseUrl)
         self.customModel = try c.decodeIfPresent(String.self, forKey: .customModel)
         self.translateEngineMode = try c.decodeIfPresent(String.self, forKey: .translateEngineMode)
         self.translateCustomBaseUrl = try c.decodeIfPresent(String.self, forKey: .translateCustomBaseUrl)
         self.translateCustomModel = try c.decodeIfPresent(String.self, forKey: .translateCustomModel)
+        self.translationProtocol = try c.decodeIfPresent(String.self, forKey: .translationProtocol)
         self.nextPromptEngineMode = try c.decodeIfPresent(String.self, forKey: .nextPromptEngineMode)
         self.nextPromptCustomBaseUrl = try c.decodeIfPresent(String.self, forKey: .nextPromptCustomBaseUrl)
         self.nextPromptCustomModel = try c.decodeIfPresent(String.self, forKey: .nextPromptCustomModel)
@@ -327,6 +381,47 @@ public struct AIAssistPrefsPayload: Codable, Equatable, Sendable {
         postCompactRehydratePaths ?? []
     }
 
+    public var normalizedAutoCompactMode: String {
+        switch (autoCompactMode ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "notify": return "notify"
+        case "auto": return "auto"
+        default: return "off"
+        }
+    }
+
+    public var isAutoCompactActive: Bool {
+        normalizedAutoCompactMode != "off"
+    }
+
+    public var effectiveAutoCompactThresholdPercent: Int {
+        let v = autoCompactThresholdPercent ?? 75
+        return v > 0 ? min(max(v, 50), 90) : 75
+    }
+
+    public var effectiveAutoCompactThresholdTokens: Int64 {
+        guard let v = autoCompactThresholdTokens else { return 200000 }
+        return v <= 0 ? 0 : min(max(v, 50000), 1_000_000)
+    }
+
+    public var effectiveAutoCompactSettleSec: Int {
+        let v = autoCompactSettleSec ?? 90
+        return v > 0 ? min(max(v, 60), 300) : 90
+    }
+
+    public var effectiveAutoCompactIdleEnabled: Bool {
+        autoCompactIdleEnabled ?? false
+    }
+
+    public var effectiveAutoCompactIdleMinutes: Int {
+        let v = autoCompactIdleMinutes ?? 15
+        return v > 0 ? min(max(v, 10), 60) : 15
+    }
+
+    public var effectiveAutoCompactIdleMinTokens: Int64 {
+        let v = autoCompactIdleMinTokens ?? 120000
+        return v > 0 ? min(max(v, 50000), 500000) : 120000
+    }
+
     public var resolvedEngineMode: AIAssistEngineMode {
         AIAssistEngineMode.from(engineMode)
     }
@@ -358,10 +453,12 @@ public struct AIAssistProviderSpec: Codable, Equatable, Identifiable, Sendable {
     public let defaultBaseUrl: String?
     public let defaultModel: String?
     public let keyPlaceholder: String?
+    public let credentialFormat: String?
     public let recommendedModels: [String]?
     public let endpointPresets: [AIAssistEndpointPreset]?
     public let supportsModelFetch: Bool?
     public let requiresApiKey: Bool?
+    public let category: String?
     public let translationOnly: Bool?
     public let usesModel: Bool?
     public let usesBaseUrl: Bool?
@@ -374,10 +471,12 @@ public struct AIAssistProviderSpec: Codable, Equatable, Identifiable, Sendable {
         defaultBaseUrl: String?,
         defaultModel: String?,
         keyPlaceholder: String?,
+        credentialFormat: String? = nil,
         recommendedModels: [String]?,
         endpointPresets: [AIAssistEndpointPreset]?,
         supportsModelFetch: Bool?,
         requiresApiKey: Bool?,
+        category: String? = nil,
         translationOnly: Bool? = nil,
         usesModel: Bool? = nil,
         usesBaseUrl: Bool? = nil,
@@ -389,10 +488,12 @@ public struct AIAssistProviderSpec: Codable, Equatable, Identifiable, Sendable {
         self.defaultBaseUrl = defaultBaseUrl
         self.defaultModel = defaultModel
         self.keyPlaceholder = keyPlaceholder
+        self.credentialFormat = credentialFormat
         self.recommendedModels = recommendedModels
         self.endpointPresets = endpointPresets
         self.supportsModelFetch = supportsModelFetch
         self.requiresApiKey = requiresApiKey
+        self.category = category
         self.translationOnly = translationOnly
         self.usesModel = usesModel
         self.usesBaseUrl = usesBaseUrl
@@ -409,9 +510,24 @@ public struct AIAssistProviderSpec: Codable, Equatable, Identifiable, Sendable {
         return AIAssistEngineMode.from(normalizedID).isTranslationOnly
     }
 
+    public var effectiveCategory: String {
+        let c = (category ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !c.isEmpty { return c }
+        switch normalizedID {
+        case "bing_translate", "google_translate":
+            return "machine_free"
+        case "deepl", "deeplx", "libretranslate", "youdao", "youdao_translate":
+            return "machine_api"
+        case "openai_mt", "openai-mt":
+            return "dedicated_mt"
+        default:
+            return isTranslationOnly ? "machine_api" : "llm"
+        }
+    }
+
     public var effectiveUsesModel: Bool {
         if let usesModel { return usesModel }
-        return normalizedID != "builtin" && !isTranslationOnly
+        return normalizedID != "builtin" && (!isTranslationOnly || normalizedID == "openai_mt" || normalizedID == "openai-mt")
     }
 
     public var effectiveUsesBaseUrl: Bool {
@@ -426,7 +542,12 @@ public struct AIAssistProviderSpec: Codable, Equatable, Identifiable, Sendable {
 
     public var effectiveRequiresApiKey: Bool {
         if let requiresApiKey { return requiresApiKey }
-        return effectiveAcceptsApiKey && normalizedID != "deeplx" && normalizedID != "libretranslate"
+        return effectiveAcceptsApiKey && normalizedID != "deeplx" && normalizedID != "libretranslate" && normalizedID != "openai_mt" && normalizedID != "openai-mt"
+    }
+
+    public var usesKeyPairCredentials: Bool {
+        let fmt = (credentialFormat ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return fmt == "app_key_secret" || normalizedID == "youdao" || normalizedID == "youdao_translate"
     }
 }
 
@@ -443,16 +564,25 @@ public struct AIAssistRemoteModelItem: Codable, Equatable, Identifiable, Sendabl
 public struct AIAssistEngineProfile: Codable, Equatable, Sendable {
     public let baseUrl: String?
     public let model: String?
+    public let protocolMode: String?
 
-    public init(baseUrl: String? = nil, model: String? = nil) {
+    enum CodingKeys: String, CodingKey {
+        case baseUrl
+        case model
+        case protocolMode = "protocol"
+    }
+
+    public init(baseUrl: String? = nil, model: String? = nil, protocolMode: String? = nil) {
         self.baseUrl = baseUrl
         self.model = model
+        self.protocolMode = protocolMode
     }
 
     public var hasAnyValue: Bool {
         let u = (baseUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let m = (model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return !u.isEmpty || !m.isEmpty
+        let p = (protocolMode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return !u.isEmpty || !m.isEmpty || !p.isEmpty
     }
 }
 
@@ -744,6 +874,53 @@ public enum AppUILanguage: String, Equatable, Sendable {
 
     public var isRTL: Bool {
         self == .ar || self == .he
+    }
+
+    /// Direct URL to the localized GitHub README matching this UI language.
+    /// English defaults to the repository landing README; all other locales open their dedicated `README_<LOCALE>.md`.
+    public var githubReadmeURLString: String {
+        switch self {
+        case .en:
+            return "https://github.com/GHSaiMo/antigravity-mobile#readme"
+        case .zhHans:
+            return "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_ZH.md"
+        case .zhHant:
+            return "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_ZH_HANT.md"
+        case .ja:
+            return "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_JA.md"
+        case .tr:
+            return "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_TR.md"
+        case .vi:
+            return "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_VI.md"
+        case .ko:
+            return "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_KO.md"
+        case .ptBR:
+            return "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_PT_BR.md"
+        case .ru:
+            return "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_RU.md"
+        case .es:
+            return "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_ES.md"
+        case .de:
+            return "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_DE.md"
+        case .fr:
+            return "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_FR.md"
+        case .id:
+            return "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_ID.md"
+        case .th:
+            return "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_TH.md"
+        case .it:
+            return "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_IT.md"
+        case .pl:
+            return "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_PL.md"
+        case .ar:
+            return "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_AR.md"
+        case .uk:
+            return "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_UK.md"
+        case .he:
+            return "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_HE.md"
+        case .ms:
+            return "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_MS.md"
+        }
     }
 
     /// Returns a `Locale` enforcing Western Arabic numerals (`0-9`) when an RTL locale (`ar` / `he`) is active

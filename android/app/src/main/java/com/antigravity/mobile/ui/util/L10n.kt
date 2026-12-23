@@ -249,12 +249,12 @@ object L10n {
     private fun normalizePref(pref: String): String {
         val clean = pref.trim().replace('_', '-').lowercase(Locale.ROOT)
         return when {
-            clean in setOf("en", "en-us", "en-gb") -> "en"
-            clean in setOf("ja", "ja-jp") -> "ja"
-            clean in setOf("tr", "tr-tr", "tr-cy") -> "tr"
-            clean in setOf("vi", "vi-vn", "vn") -> "vi"
-            clean in setOf("ko", "ko-kr", "kr") -> "ko"
-            clean in setOf("pt", "pt-br", "pt-pt") -> "pt-BR"
+            clean == "en" || clean.startsWith("en-") -> "en"
+            clean == "ja" || clean.startsWith("ja-") -> "ja"
+            clean == "tr" || clean.startsWith("tr-") -> "tr"
+            clean == "vi" || clean.startsWith("vi-") || clean == "vn" -> "vi"
+            clean == "ko" || clean.startsWith("ko-") || clean == "kr" -> "ko"
+            clean == "pt" || clean.startsWith("pt-") -> "pt-BR"
             clean == "ru" || clean.startsWith("ru-") -> "ru"
             clean == "es" || clean.startsWith("es-") -> "es"
             clean == "de" || clean.startsWith("de-") -> "de"
@@ -267,8 +267,10 @@ object L10n {
             clean == "uk" || clean.startsWith("uk-") || clean == "ukr" || clean == "ukrainian" || clean == "українська" -> "uk"
             clean == "he" || clean.startsWith("he-") || clean == "iw" || clean.startsWith("iw-") || clean == "heb" || clean == "hebrew" || clean == "עברית" -> "he"
             clean == "ms" || clean.startsWith("ms-") || clean == "msa" || clean == "may" || clean == "zsm" || clean == "malay" || clean == "bahasa melayu" -> "ms"
-            clean in setOf("zh-hant", "zh-tw", "zh-hk", "zh-mo", "hant", "traditional") -> "zh-Hant"
-            clean in setOf("zh", "zh-hans", "zh-cn", "zh-sg") -> "zh"
+            clean in setOf("zh-hant", "zh-tw", "zh-hk", "zh-mo", "hant", "traditional") ||
+                clean.startsWith("zh-hant-") || clean.startsWith("zh-tw-") ||
+                clean.startsWith("zh-hk-") || clean.startsWith("zh-mo-") -> "zh-Hant"
+            clean == "zh" || clean.startsWith("zh-") -> "zh"
             else -> "system"
         }
     }
@@ -1016,6 +1018,33 @@ object L10n {
         } else {
             translated
         }
+    }
+
+    /**
+     * 返回与当前应用语言对应的 GitHub 部署指南 README 链接：
+     * 英文指向仓库默认首页 `#readme`，其余 19 语种直达各自本地化 `README_<LOCALE>.md`。
+     */
+    fun githubReadmeUrl(lang: AppLang = currentLang): String = when (lang) {
+        AppLang.EN -> "https://github.com/GHSaiMo/antigravity-mobile#readme"
+        AppLang.ZH -> "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_ZH.md"
+        AppLang.ZH_HANT -> "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_ZH_HANT.md"
+        AppLang.JA -> "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_JA.md"
+        AppLang.TR -> "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_TR.md"
+        AppLang.VI -> "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_VI.md"
+        AppLang.KO -> "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_KO.md"
+        AppLang.PT_BR -> "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_PT_BR.md"
+        AppLang.RU -> "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_RU.md"
+        AppLang.ES -> "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_ES.md"
+        AppLang.DE -> "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_DE.md"
+        AppLang.FR -> "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_FR.md"
+        AppLang.ID -> "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_ID.md"
+        AppLang.TH -> "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_TH.md"
+        AppLang.IT -> "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_IT.md"
+        AppLang.PL -> "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_PL.md"
+        AppLang.AR -> "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_AR.md"
+        AppLang.UK -> "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_UK.md"
+        AppLang.HE -> "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_HE.md"
+        AppLang.MS -> "https://github.com/GHSaiMo/antigravity-mobile/blob/main/README_MS.md"
     }
 }
 

@@ -10,7 +10,6 @@ public final class DiscoveryTooltipStore {
     public static let shared = DiscoveryTooltipStore()
 
     private static let firstLaunchKey = "antigravity.app_first_launch_at"
-    private static let workspaceFilterSeenKey = "has_seen_workspace_filter_tooltip"
     private static let chatToolsPermissionSeenKey = "has_seen_chat_tools_permission_tooltip"
     private static let modelLongPressSeenKey = "has_seen_model_long_press_tooltip"
     private static let favoriteModelsSeenKey = "has_seen_favorite_models_tooltip"
@@ -18,7 +17,6 @@ public final class DiscoveryTooltipStore {
     /// Wait 24 hours after first launch before surfacing hidden-gesture discovery tooltips.
     public static let maturityInterval: TimeInterval = 24 * 60 * 60
 
-    public private(set) var hasShownHomeTipThisSession: Bool = false
     public private(set) var hasShownChatTipThisSession: Bool = false
 
     private let defaults: UserDefaults
@@ -44,10 +42,6 @@ public final class DiscoveryTooltipStore {
         now.timeIntervalSince(firstLaunchDate) >= Self.maturityInterval
     }
 
-    public var hasSeenWorkspaceFilterTooltip: Bool {
-        defaults.bool(forKey: Self.workspaceFilterSeenKey)
-    }
-
     public var hasSeenChatToolsPermissionTooltip: Bool {
         defaults.bool(forKey: Self.chatToolsPermissionSeenKey)
     }
@@ -60,16 +54,8 @@ public final class DiscoveryTooltipStore {
         defaults.bool(forKey: Self.favoriteModelsSeenKey)
     }
 
-    public func markHomeTipShownThisSession() {
-        hasShownHomeTipThisSession = true
-    }
-
     public func markChatTipShownThisSession() {
         hasShownChatTipThisSession = true
-    }
-
-    public func markWorkspaceFilterUsed() {
-        defaults.set(true, forKey: Self.workspaceFilterSeenKey)
     }
 
     public func markChatToolsPermissionUsed() {
@@ -82,20 +68,6 @@ public final class DiscoveryTooltipStore {
 
     public func markFavoriteModelsSettingUsed() {
         defaults.set(true, forKey: Self.favoriteModelsSeenKey)
-    }
-
-    /// Eligible on Home after 24h when user has never clicked workspace filter and has multiple workspaces/sessions.
-    public func canShowWorkspaceFilterTip(
-        distinctWorkspaceCount: Int,
-        conversationCount: Int,
-        now: Date = Date()
-    ) -> Bool {
-        guard isEligibleAfterOneDay(now: now),
-              !hasSeenWorkspaceFilterTooltip,
-              !hasShownHomeTipThisSession else {
-            return false
-        }
-        return distinctWorkspaceCount >= 2 || conversationCount >= 3
     }
 
     /// Eligible in Chat after 24h when the user has never opened/customized favorite models in Settings.

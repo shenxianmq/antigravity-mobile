@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"antigravity-mobile/internal/auth"
+	"antigravity-mobile/internal/cockpit"
 	"antigravity-mobile/internal/inspector"
 	"antigravity-mobile/internal/localtls"
 	"antigravity-mobile/internal/updater"
@@ -61,6 +62,9 @@ type GatewayStatus struct {
 	CanLaunchUpstream     bool                    `json:"can_launch_upstream,omitempty"`
 	LaunchTarget          string                  `json:"launch_target,omitempty"`
 	LaunchState           string                  `json:"launch_state,omitempty"`
+	CanStopUpstream       bool                    `json:"can_stop_upstream,omitempty"`
+	StopTarget            string                  `json:"stop_target,omitempty"`
+	StopState             string                  `json:"stop_state,omitempty"`
 	ActiveStreamCascadeID string                  `json:"active_stream_cascade_id,omitempty"`
 	ActiveStreamTitle     string                  `json:"active_stream_title,omitempty"`
 	Timestamp             time.Time               `json:"timestamp"`
@@ -217,8 +221,9 @@ type Proxy struct {
 	desktopRemoteUpdate        desktopRemoteUpdateState
 	desktopRemoteUpdateCheckFn func(ctx context.Context, curVer string, force bool) (string, error)
 
-	slashCache slashCommandCache
-	compat     compatState
+	slashCache  slashCommandCache
+	compat      compatState
+	autoCompact autoCompactTracker
 
 	// allTrajectories shares one GetAllCascadeTrajectories response across Watcher, list polls and lookups.
 	allTrajectories allTrajectoriesSnapshot
@@ -262,8 +267,8 @@ type Proxy struct {
 	guestRevokeSessions   func(deviceID string)
 	guestBaseURLForReq    func(r *http.Request) string
 	guestRelayWebDisabled bool
-	deviceStreamsMu  sync.RWMutex
-	deviceStreams    map[string]map[string]int // deviceID -> cascadeID -> active WS stream count
+	deviceStreamsMu       sync.RWMutex
+	deviceStreams         map[string]map[string]int // deviceID -> cascadeID -> active WS stream count
 
 	streamListenersMu sync.Mutex
 	streamListeners   map[string][]chan struct{}
@@ -344,8 +349,8 @@ type Proxy struct {
 	cascadeMoveSubsMu sync.Mutex
 	cascadeMoveSubs   map[chan cascadeMoveEvent]struct{}
 	wsConnsMu         sync.Mutex
-	wsConns       map[*websocket.Conn]struct{}
-	wsConnDevices map[*websocket.Conn]string
+	wsConns           map[*websocket.Conn]struct{}
+	wsConnDevices     map[*websocket.Conn]string
 
 	// Active /voice/ws sessions indexed by cascadeID for fallback task completion reporting
 	voiceSessions voiceSessionRegistry
@@ -389,6 +394,7 @@ type Proxy struct {
 	builtinPrimaryRejected atomic.Bool
 	lsModelResponseHook    func(ctx context.Context, prompt, modelEnum string) (string, error)
 	titleWriteHook         func(ctx context.Context, cascadeID, title string) error
+	ciActions              githubActionsState
 }
 
 const activeUserStatusTTL = 30 * time.Second
@@ -584,6 +590,8 @@ func NewProxy(insp inspector.UpstreamDiscoverer) *Proxy {
 		queueStopCh:          make(chan struct{}),
 	}
 	p.events.rev = uint64(time.Now().UnixNano()&0xfffffff) + 1
+	p.events.accountEpoch = cockpit.CurrentAccountEpoch()
+	p.events.syncedCockpitEpoch = true
 	if scoped, ok := insp.(interface{ TargetScope() inspector.TargetScope }); ok {
 		p.dataDirScope = scoped.TargetScope()
 	}
@@ -921,6 +929,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.HandleUpstreamLaunch(w, r)
 		return
 	}
+	if r.URL.Path == "/gateway/upstream/stop" {
+		p.HandleUpstreamStop(w, r)
+		return
+	}
 	if r.URL.Path == "/gateway/cascade/messages" {
 		p.handleCascadeMessages(w, r)
 		return
@@ -1200,6 +1212,12 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, "/gateway/sidecar-ui/"):
 		p.HandleSidecarUI(w, r)
 		return
+	case r.URL.Path == "/gateway/dev-preview/ports":
+		p.HandleDevPreviewPorts(w, r)
+		return
+	case strings.HasPrefix(r.URL.Path, "/gateway/dev-preview/"):
+		p.HandleDevPreviewProxy(w, r)
+		return
 	case r.URL.Path == "/gateway/automations/create",
 		r.URL.Path == "/gateway/automations/delete":
 		p.HandleAutomationCreateDelete(w, r)
@@ -1214,6 +1232,12 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case r.URL.Path == "/gateway/github/pull-requests":
 		p.HandleGitHubPullRequests(w, r)
+		return
+	case r.URL.Path == "/gateway/github/actions/runs":
+		p.HandleGitHubActionsRuns(w, r)
+		return
+	case r.URL.Path == "/gateway/github/actions/watch":
+		p.HandleGitHubActionsWatch(w, r)
 		return
 	case r.URL.Path == "/gateway/btw/start",
 		r.URL.Path == "/gateway/btw/reply",
@@ -1240,6 +1264,8 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case r.URL.Path == "/gateway/ai-assist/next-prompt/inject":
 		p.HandleAIAssistNextPromptInject(w, r)
+	case r.URL.Path == "/gateway/auto-compact/trigger":
+		p.HandleAutoCompactTrigger(w, r)
 		return
 	case r.URL.Path == "/gateway/conversation-order":
 		p.HandleConversationOrder(w, r)
@@ -1258,6 +1284,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case r.URL.Path == "/gateway/queue-mode/dispatch":
 		p.HandleQueueModeDispatch(w, r)
+		return
+	case r.URL.Path == "/gateway/voice/settings":
+		p.HandleVoiceSettings(w, r)
 		return
 	case strings.HasPrefix(r.URL.Path, "/api/v1/attachments/"):
 		p.HandleAttachmentRead(w, r)
@@ -1540,8 +1569,19 @@ func (p *Proxy) buildStatusPayload(r *http.Request) GatewayStatus {
 	canLaunchUpstream := false
 	launchTarget := ""
 	launchState := ""
+	canStopUpstream := false
+	stopTarget := ""
+	stopState := ""
 	if cur != nil && cur.IsHealthy {
 		status = "connected"
+		stopCap := p.inspectUpstreamStopCapability(cur, true)
+		if stopCap.CanStop {
+			canStopUpstream = true
+			stopTarget = stopCap.Target
+			if stopCap.State != "" && stopCap.State != "idle" {
+				stopState = stopCap.State
+			}
+		}
 	} else {
 		upstreamReason = p.upstreamFailureReason()
 		capInfo := p.inspectUpstreamLaunchCapability(true)
@@ -1588,6 +1628,9 @@ func (p *Proxy) buildStatusPayload(r *http.Request) GatewayStatus {
 		CanLaunchUpstream:     canLaunchUpstream,
 		LaunchTarget:          launchTarget,
 		LaunchState:           launchState,
+		CanStopUpstream:       canStopUpstream,
+		StopTarget:            stopTarget,
+		StopState:             stopState,
 		ActiveStreamCascadeID: activeID,
 		ActiveStreamTitle:     activeTitle,
 		Timestamp:             time.Now(),
@@ -1718,14 +1761,12 @@ func (p *Proxy) handleRescan(w http.ResponseWriter, r *http.Request) {
 		if curPort == 0 {
 			p.updateUpstream(*info)
 		} else if !sameInst {
-			ResetHistoricalSyncState()
 			prt, tok := info.Port, info.CSRFToken
-			safeGo("proxy.statusSyncHistorical", func() {
-				if curPort, _ := p.ActiveUpstream(); curPort != prt {
-					return
-				}
-				_ = p.SyncHistoricalTrajectories(prt, tok)
-			})
+			if p.resetHistoricalSyncStateIfActive(prt, tok) {
+				safeGo("proxy.statusSyncHistorical", func() {
+					_ = p.syncHistoricalTrajectories(prt, tok, true)
+				})
+			}
 		}
 	} else {
 		upstreamReason = p.upstreamFailureReason()

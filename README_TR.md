@@ -1,7 +1,9 @@
 # Multigravity 📱✨
 
 <p align="center">
-  <a href="README.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <a href="README_EN.md">English</a> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a> &nbsp;|&nbsp; <b>Türkçe</b> &nbsp;|&nbsp; <a href="README_VI.md">Tiếng Việt</a> &nbsp;|&nbsp; <a href="README_KO.md">한국어</a> &nbsp;|&nbsp; <a href="README_PT_BR.md">Português (BR)</a> &nbsp;|&nbsp; <a href="README_RU.md">Русский</a> &nbsp;|&nbsp; <a href="README_ES.md">Español</a> &nbsp;|&nbsp; <a href="README_DE.md">Deutsch</a> &nbsp;|&nbsp; <a href="README_FR.md">Français</a> &nbsp;|&nbsp; <a href="README_ID.md">Bahasa Indonesia</a> &nbsp;|&nbsp; <a href="README_TH.md">ไทย</a> &nbsp;|&nbsp; <a href="README_IT.md">Italiano</a> &nbsp;|&nbsp; <a href="README_PL.md">Polski</a> &nbsp;|&nbsp; <a href="README_AR.md">العربية</a> &nbsp;|&nbsp; <a href="README_UK.md">Українська</a> &nbsp;|&nbsp; <a href="README_HE.md">עברית</a> &nbsp;|&nbsp; <a href="README_MS.md">Bahasa Melayu</a>
+  <a href="README.md">English</a> &nbsp;|&nbsp; <a href="README_ZH.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a>
+  <br />
+  <sub><b>Türkçe</b> &nbsp;|&nbsp; <a href="README_VI.md">Tiếng Việt</a> &nbsp;|&nbsp; <a href="README_KO.md">한국어</a> &nbsp;|&nbsp; <a href="README_PT_BR.md">Português (BR)</a> &nbsp;|&nbsp; <a href="README_RU.md">Русский</a> &nbsp;|&nbsp; <a href="README_ES.md">Español</a> &nbsp;|&nbsp; <a href="README_DE.md">Deutsch</a> &nbsp;|&nbsp; <a href="README_FR.md">Français</a> &nbsp;|&nbsp; <a href="README_ID.md">Bahasa Indonesia</a> &nbsp;|&nbsp; <a href="README_TH.md">ไทย</a> &nbsp;|&nbsp; <a href="README_IT.md">Italiano</a> &nbsp;|&nbsp; <a href="README_PL.md">Polski</a> &nbsp;|&nbsp; <a href="README_AR.md">العربية</a> &nbsp;|&nbsp; <a href="README_UK.md">Українська</a> &nbsp;|&nbsp; <a href="README_HE.md">עברית</a> &nbsp;|&nbsp; <a href="README_MS.md">Bahasa Melayu</a></sub>
 </p>
 
 
@@ -31,13 +33,13 @@
 </p>
 
 <p align="center">
-  🌐 <b>Web Sitesi</b>: <a href="https://multigravity.app/tr.html">multigravity.app/tr.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">iOS için İndir</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">Herkese Açık Beta</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">Son Sürüm v1.3.7</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">Beta Kanalı</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">WeChat Grubu</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">Destek Ol</a>
+  🌐 <b>Web Sitesi</b>: <a href="https://multigravity.app/tr.html">multigravity.app/tr.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">iOS için İndir</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">Herkese Açık Beta</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">Son Sürüm v1.3.8</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">Beta Kanalı</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">WeChat Grubu</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">Destek Ol</a>
 </p>
 
 > 🎉 **iOS için Multigravity artık Apple App Store'da resmi olarak yayında!**  
 > Manuel derleme veya kendi kendine imzalama gerektirmez. Doğrudan **[App Store](https://apps.apple.com/app/id6835508934)** üzerinden indirin (ABD dahil 174 ülke ve bölgede kullanılabilir; kurulum gerektirmeyen dahili **çevrimdışı Demo Modu** içerir) veya en yeni önizleme sürümleri için **[TestFlight Herkese Açık Beta](https://testflight.apple.com/join/YM7f4aSK)** programına katılın.
 
-https://github.com/user-attachments/assets/7d85bf25-4ec9-4f4e-896e-d8b48c816ea6
+https://github.com/user-attachments/assets/11b8d378-68ec-4d39-9136-050e8f330487
 
 ---
 
@@ -86,7 +88,7 @@ irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mob
 
 ### 2. Mobil / Web İstemcisini Kurun veya Açın
 - **iOS**: 🎉 Apple App Store'da resmi olarak yayında! Tek dokunuşla **[App Store](https://apps.apple.com/app/id6835508934)** üzerinden yükleyin (yerel **20 dilde arayüz: Türkçe / English / 简体中文 / 繁體中文 / 日本語 / Tiếng Việt / 한국어 / Português (BR) / Русский / Español / Deutsch / Français / Bahasa Indonesia / ไทย / Italiano / Polski / العربية / Українська / עברית / Bahasa Melayu**), **[TestFlight Herkese Açık Beta](https://testflight.apple.com/join/YM7f4aSK)** programına katılın ya da **[Beta Kanalı](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)** üzerinden en güncel `Multigravity-*-unsigned.ipa` dosyasını sideload edin (imzasız IPA yalnızca Beta kanalında yayınlanır; kararlı iOS App Store üzerindedir; kaynak koddan derlemek için bkz. [iOS Yerel Derleme ve Cihaz Hata Ayıklama Rehberi](docs/ios_build_guide_tr.md)).
-- **Android**: [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) sayfasından `Multigravity-v1.3.7.apk` dosyasını doğrudan indirin (özel release anahtar depomuzla imzalıdır; **Ayarlar → Hakkında → Sürüm** altında SHA-256 doğrulamalı uygulama içi güncellemeleri ve [Obtainium](https://github.com/ImranR98/Obtainium) takibini destekler; mevcut `v1.2.7`–`v1.3.6` kullanıcıları doğrudan üzerine kurabilir, `v1.2.6` ve öncesi kullanıcıların tek seferlik eski sürümü kaldırması gerekir).
+- **Android**: [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) sayfasından `Multigravity-v1.3.8.apk` dosyasını doğrudan indirin (özel release anahtar depomuzla imzalıdır; **Ayarlar → Hakkında → Sürüm** altında SHA-256 doğrulamalı uygulama içi güncellemeleri ve [Obtainium](https://github.com/ImranR98/Obtainium) takibini destekler; mevcut `v1.2.7`–`v1.3.7` kullanıcıları doğrudan üzerine kurabilir, `v1.2.6` ve öncesi kullanıcıların tek seferlik eski sürümü kaldırması gerekir).
 - **PC Masaüstü Web / Mobil PWA**: Uygulama kurulumu gerekmez. `mgy` konsolunda gösterilen kalıcı özel alt alan adınızı (`https://<8hex>.multigravity.app`) açarak PC'de tam **Masaüstü Çalışma Alanını (PWA olmayan)** kullanabilir veya mobil PWA'yı (`/?view=pwa`) Ana Ekranınıza ekleyebilirsiniz — tamamen E2EE korumalıdır ve yeniden eşleştirme gerekmeden düğüm değişikliklerini otomatik izler.
 - **🧪 Sürekli Beta Kanalı (Ön İzleme / Sideload)**: En güncel ön izleme gateway ikilileri, aynı anahtarla imzalı Android Beta APK ve **imzasız iOS IPA** için kalıcı **[GitHub Beta Channel](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)** sayfasını kullanın. Masaüstünde `mgy update --beta` ile Beta kanalını izleyebilir, kararlı sürüm kullanıcılarını etkilemeden `mgy update` ile her zaman kararlı sürüme dönebilirsiniz.
 
@@ -201,7 +203,7 @@ Mobil İstemciler (iOS / Android / PWA) ──[LAN / Tailscale / Sıfır Bilgi E
 mgy                  # Gateway'i ön planda başlatır ve eşleştirme QR kodunu yazdırır (Türkçe için: mgy --lang tr)
 mgy service install  # Yerel otomatik başlayan arka plan servisini kaydeder (Windows Task Scheduler / macOS launchd / Linux systemd)
 mgy service status   # Servis durumunu ve günlükleri inceler (start / stop / restart / logs -f / uninstall destekler)
-mgy update           # mgy gateway güncellemelerini denetler ve uygular (belirli sürüm destekler, örn. mgy update v1.3.7)
+mgy update           # mgy gateway güncellemelerini denetler ve uygular (belirli sürüm destekler, örn. mgy update v1.3.8)
 mgy pair             # Yeni eşleştirme QR kodu üretir (-copy / -uri / 6 karakterli Hub kodu için -hub destekler)
 mgy hub              # Çoklu makine Hub'ını başlatır (LAN üzerindeki mgy makinelerini otomatik tarar; -headless destekler)
 mgy hub pair <ad>    # Keşfedilen bir LAN mgy makinesini 6 karakterli onay koduyla eşleştirir
@@ -246,20 +248,20 @@ make test           # Go birim ve entegrasyon testlerini çalıştırır
 
 ## ⚖️ Karşılaştırma: Google Antigravity'yi Mobilde Kullanma Yolları
 
-| Özellik | Resmi Remote Control (Web PWA) | Uzak Masaüstü (RDP / RustDesk / VNC) | Üçüncü Taraf Çoklu Ajan Sarmalayıcıları | **Multigravity (Yerel Mobil Yardımcı)** |
+| Özellik | Resmî Antigravity Mobile ve Web | Uzak Masaüstü (RDP / RustDesk / VNC) | Üçüncü Taraf Çoklu Ajan Sarmalayıcılar | **Multigravity (Yerel Açık Kaynak Eşlikçi · MIT)** |
 | :--- | :--- | :--- | :--- | :--- |
-| **Yerel iOS / iPadOS / Android Uygulaması** | Yalnızca tarayıcı / Web PWA | Genel ekran akışı görüntüleyicisi | Ayrı sarmalayıcı arayüzü (değişken) | **Yerel SwiftUI (App Store) + Jetpack Compose (Android)** |
-| **Resmi Yerel Antigravity Çalışma Ortamını Korur** | Evet | Evet (tam masaüstü GUI üzerinden) | Çalışma ortamını / MCP / Skill'leri değiştirir veya sarmalar | **Evet — yerel `mgy` Go gateway'i doğrudan resmi Antigravity ile konuşur** |
-| **Kilit Ekranı Onayları ve Dynamic Island** | Tarayıcı bildirimi (iOS'ta kısıtlı) | Yok (ekran görüntüleyiciyi açmak gerekir) | Sınırlı / platforma göre değişken | **Yerel APNs kilit ekranı Onayla/Reddet, Dynamic Island ve Live Activity** |
-| **5s / Haftalık Kota, Önbellek İsabeti ve Token Denetimi** | Temel durum | Yalnızca masaüstü ekranında | Genellikle Antigravity kota senkronizasyonu yok | **5 havuzlu 5s/7g göstergeler, iOS Widget'ları, 20 haftalık ısı haritası ve önbellek düşüş uyarıları** |
-| **macOS / Linux / Kurumsal / GCP Makinelerde Çalışır** | Bulut dağıtımı ve kurum politikasına bağlı | Açık uzak masaüstü sunucusu gerektirir | Sağlayıcı API / ACP desteğine bağlı | **Evet — LAN, Tailscale, Cloudflare veya E2EE relay üzerinden kendi kendine barındırılan yerel gateway** |
-| **Sıfır Bilgi Şifreleme ve Telemetri** | Bulut barındırmalı oturum aktarımı | Relay sunucusuna bağlı | Üretici arka ucuna bağlı | **Uçtan uca şifreli (`mgy-e2ee-v1`), sıfır takip, MIT açık kaynak** |
-| **Maliyet ve Çevrimdışı Önizleme** | Ücretsiz (Google AI planıyla) | Ücretsiz / Ücretli | Ücretsiz / Abonelik | **%100 Ücretsiz ve MIT, ödeme duvarı yok, dahili çevrimdışı iOS Demo Modu** |
+| **OS, Cihaz ve Bölge Desteği** | iOS 26+ / Android 14+ şartı (Android Wi-Fi tablet yok); EEA, Birleşik Krallık, İsviçre ve Gemini Enterprise hariç | Genel ekran akış görüntüleyici | Ayrı sarmalayıcı arayüz (değişken) | **iOS 17+ / iPad / iPhone Duo (App Store), Android 8.0+ (telefon ve tablet, imzalı APK) ve Web; EEA/UK/Enterprise dâhil dünya genelinde çalışır** |
+| **Dil Desteği ve AI Yardımı** | Yalnızca İngilizce arayüz | Masaüstü arayüzünü yansıtır | Sağlayıcıya göre değişir | **20 yerel arayüz ve bildirim dili (Türkçe dâhil) + yerleşik AI Assist tembel çeviri ve sonraki istem önerileri** |
+| **Kilit Ekranı Onayı ve Dynamic Island** | Gizlenmiş standart bildirimler; Dynamic Island, Canlı Etkinlik veya ana ekran widget'ı yok | Yok (ekran görüntüleyiciyi açmak gerekir) | Sınırlı / platforma göre değişir | **Yerel APNs kilit ekranı İzin Ver/Reddet, Dynamic Island canlı adımlar, Canlı Etkinlikler, CarPlay ve bağımsız watchOS (`v1.3.9 Beta`)** |
+| **5s / 7g Kota, Önbellek ve Çoklu Hesap** | 5s/haftalık kota widget'ı, token ısı haritası veya çoklu hesap geçişi yok | Yalnızca masaüstü ekranı | Genellikle Antigravity kota senkronizasyonu eksik | **5 havuzlu 5s/7g göstergeler, iOS/Android ana ekran widget'ları, 20 haftalık ısı haritası, Bağlam Dağılımı ve çoklu hesap geçişi** |
+| **İleri Düzey Çalışma Tezgâhı** | PTY terminali, Git Commit/Push, Fork/Geri Alma, Live Voice, `/btw` yan sohbet ve ses/video/ZIP yükleme yok | Tam masaüstü GUI (yakınlaştırma gerekir) | Harness / MCP / yetenekleri değiştirir veya sarar | **PTY terminali, Git Commit & Push, Geri Alma/Fork, tam çift yönlü sesli görüşme, `/btw` çekmecesi, Otomasyonlar, 200MB medya/ZIP ve `/swarm` Hive** |
+| **Mimari, Bulut vs Yerel ve Gizlilik** | Kapalı kaynak Google bulut rölesi ve WebRTC; bilgisayar kapalıyken çalışan bulut Remote Agents içerir (Workspace varsayılan kapalı) | Açık grafik oturumu ve sağlayıcı rölesi gerekir | Haricî sağlayıcı API / arka ucuna bağlı | **Kendi barındırılan ConnectRPC (macOS/Linux/NAS/Windows) + OAuth jetonlarını açmadan E2EE (`mgy-e2ee-v1`); PC hesap değişiminde tekrar giriş gerekmez, LAN/Tailscale/IPv6/Docker `mgy-relay` (`v1.3.9 Beta`) ve Hub** |
+| **Lisans, Maliyet ve Çevrimdışı Önizleme** | Ücretsiz (Google Hesabı ile); kapalı kaynak | Ücretsiz / Ücretli | Ücretsiz / Abonelik | **%100 Ücretsiz ve MIT açık kaynak, sıfır telemetri, ödeme duvarı yok, 5 sn yerleşik çevrimdışı Demo Modu** |
 
-## ❓ Sıkça Sorulan Sorular
+## ❓ SSS
 
-- **Google Antigravity için yerel bir iOS veya Android mobil uygulaması var mı?**  
-  Google, Antigravity için resmi bir web tabanlı Remote Control (PWA) deneyimi sunar. **Multigravity** (`GHSaiMo/antigravity-mobile`), uzak masaüstü ekranını yakınlaştırmakla uğraşmadan yerel mobil performans, kilit ekranı APNs komut onayları, Dynamic Island ilerleme takibi, Ana/Kilit Ekranı kota widget'ları ve tam `/swarm` izleme isteyen geliştiriciler için özel olarak geliştirilmiş bağımsız, MIT lisanslı açık kaynak **yerel iOS (App Store) ve Android yardımcı uygulamasıdır**.
+- **Google resmî Antigravity Mobile uygulamasını yayınladı — neden Multigravity seçilmeli (veya birlikte kullanılmalı)?**  
+  Google, Aralık 2026'da resmî **Antigravity Mobile** (`iOS 26+` / `Android 14+`) uygulamasını yayınladı; bilgisayar kapalıyken Google bulutundaki **Remote Agents** için harika bir seçenek. **Multigravity** (`GHSaiMo/antigravity-mobile`, [multigravity.app/tr.html](https://multigravity.app/tr.html)) onunla çakışmadan birlikte çalışan **%100 ücretsiz, MIT açık kaynaklı, yerel öncelikli gelişmiş mobil çalışma tezgâhıdır**. Özellikle **EEA / Birleşik Krallık / İsviçre, Gemini Enterprise veya uzaktan erişimi kapalı Workspace hesapları**; **iOS 17–25, Android 8–13, Android tabletler veya Google Play olmadan doğrudan APK kurulumu**; **Türkçe dâhil 20 yerel dil ve AI çeviri**; **Dynamic Island tek dokunuşla onay, Canlı Etkinlikler ve iOS/Android 5s/7g kota widget'ları**; mobilde **PTY terminali, Git Commit & Push, geri alma, çift yönlü ses, `/btw` ve 200MB medya/ZIP yükleme**; ayrıca LAN/Tailscale/IPv6/kendi röleniz üzerinde **sıfır bilgili E2EE** isteyenler için idealdir. *(Not: Mağazalardaki aynı adlı "Antigravity" drone uygulamaları ilgisizdir.)*
 - **Multigravity'nin `multigravity-pro` veya T3 Code gibi üçüncü taraf sarmalayıcılardan farkı nedir?**  
   Multigravity yalnızca resmi yerel Antigravity IDE/CLI kurulumunuz için bir **mobil ve uzak yardımcıdır** (CLI ikilisi `mgy`, resmi site [multigravity.app](https://multigravity.app/)) — bir masaüstü çoklu profil başlatıcısı (`multigravity-pro`) veya üçüncü taraf kodlama çalışma ortamı **değildir**. Her model çağrısını, Skill'i, MCP sunucusunu ve `/swarm` çalışanını kendi makinenizdeki resmi yerel Antigravity örneği yerel olarak yürütür.
 - **Multigravity kaynak kodumu veya Google hesap kimlik bilgilerimi üçüncü taraf bir buluta yükler mi?**  
@@ -291,11 +293,19 @@ Hata bildirimleri, özellik istekleri, tartışmalar ve sürüm duyuruları içi
 <a id="wechat-group"></a>
 ### 💬 WeChat Kullanıcı Grubu
 
-**mgy WeChat Kullanıcı Grubuna** davet edilmek için aşağıdaki QR kodu WeChat ile tarayıp arkadaş ekleyin ve arkadaşlık isteği notuna **`mgy`** yazın:
+**mgy WeChat Kullanıcı Grubuna** davet edilmek için önce aşağıdaki QR kodu WeChat ile tarayıp arkadaş ekleyin ve istek notuna **`mgy`** yazın. Bu hesap eklenemezse aşağıdaki yedek QR kodu açın:
 
 <p align="center">
-  <img src="images/wechat_group.jpg" alt="mgy WeChat Arkadaş QR Kodu (gruba katılmak için mgy yazın)" width="260" />
+  <img src="images/wechat_group.jpg" alt="Multigravity WeChat Kullanıcı Grubu QR Kodu (gruba katılmak için mgy yazın)" width="260" />
 </p>
+
+<details>
+  <summary>Eklenemiyor mu? Yedek WeChat QR kodunu göster</summary>
+  <p align="center">
+    <img src="images/wechat_group_backup.jpg" alt="Multigravity Yedek WeChat QR Kodu (gruba katılmak için mgy yazın)" width="260" /><br/>
+    <sub>Yukarıdaki hesap eklenemezse bu yedek QR kodu tarayın ve istek notuna <b>mgy</b> yazın.</sub>
+  </p>
+</details>
 
 ---
 

@@ -441,6 +441,7 @@ type ContextMeterItem struct {
 	RequestedModel         string                   `json:"requestedModel,omitempty"`
 	ResponseModel          string                   `json:"responseModel,omitempty"`
 	LastActivityAt         string                   `json:"lastActivityAt,omitempty"`
+	LastModelCallAt        string                   `json:"lastModelCallAt,omitempty"`
 	SessionSteps               int                      `json:"sessionSteps,omitempty"`
 	SessionInputTokens         int64                    `json:"sessionInputTokens,omitempty"`
 	SessionOutputTokens        int64                    `json:"sessionOutputTokens,omitempty"`
@@ -575,6 +576,7 @@ type CascadeMessagesResponse struct {
 	ErrorDismissed       bool                `json:"errorDismissed,omitempty"`
 	InteractionDismissed bool                `json:"interactionDismissed,omitempty"`
 	AttentionDismissed   bool                `json:"attentionDismissed,omitempty"`
+	AttentionRev         int64               `json:"attentionRev,omitempty"`
 	ProceedArtifactURI   string              `json:"proceedArtifactUri,omitempty"`
 	PendingInteraction *PendingInteraction    `json:"pendingInteraction,omitempty"`
 	Swarm              *SwarmBrief            `json:"swarm,omitempty"`
@@ -588,6 +590,7 @@ type CascadeMessagesResponse struct {
 	LiveTextTranslations map[string]string      `json:"liveTextTranslations,omitempty"`
 	IsScheduledTask      bool                   `json:"isScheduledTask,omitempty"`
 	IsCloud              bool                   `json:"isCloud,omitempty"`
+	CIRuns               []CIRunItem            `json:"ciRuns,omitempty"`
 }
 
 type TrajectoryMediaItem struct {
@@ -1361,6 +1364,7 @@ type TrajectoryDetails struct {
 	ErrorDismissed       bool                `json:"errorDismissed,omitempty"`
 	InteractionDismissed bool                `json:"interactionDismissed,omitempty"`
 	AttentionDismissed   bool                `json:"attentionDismissed,omitempty"`
+	AttentionRev         int64               `json:"attentionRev,omitempty"`
 	ProceedArtifactURI   string              `json:"proceedArtifactUri,omitempty"`
 	PendingInteraction *PendingInteraction  `json:"pendingInteraction,omitempty"`
 	ContextMeter            *ContextMeterItem   `json:"contextMeter,omitempty"`

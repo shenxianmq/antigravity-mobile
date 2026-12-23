@@ -119,11 +119,17 @@ extension ChatView {
                 ErrorTroubleshootSheet(
                     rawError: err,
                     onRetry: {
-                        viewModel.errorMessage = nil
-                        Task { await viewModel.loadMessages() }
+                        if viewModel.failedDocumentDownload != nil {
+                            showErrorTroubleshootSheet = false
+                            viewModel.retryFailedDocumentDownload()
+                        } else {
+                            viewModel.errorMessage = nil
+                            Task { await viewModel.loadMessages() }
+                        }
                     },
                     onStartNewSession: {
                         viewModel.errorMessage = nil
+                        viewModel.failedDocumentDownload = nil
                         NotificationCenter.default.post(
                             name: .startNewSessionForWorkspace,
                             object: viewModel.workspaceName
@@ -165,6 +171,7 @@ extension ChatView {
         .sheet(item: $selectedSubagentDetail) { sa in
             SubagentDetailSheet(
                 subagent: sa,
+                rootConversationId: viewModel.rootBrowserCascadeId,
                 onStopSubagent: { item in
                     await viewModel.stopSubagent(item)
                 },
@@ -541,6 +548,9 @@ extension ChatView {
             scrollHUD.bottomPinner?.scheduleReadingAlignment()
             captureLiveBookmarkIfNeeded()
         }
+        if !hasExpandedInitialMessageWindow {
+            expandInitialMessageWindowIfNeeded()
+        }
         if let heldWindow {
             refillMessageWindowIfNeeded(heldWindow)
         }
@@ -798,6 +808,11 @@ extension ChatView {
             .onChange(of: targetScrollTurnId) { _, targetId in
                 guard let requested = targetId else { return }
                 targetScrollTurnId = nil
+                if !hasExpandedInitialMessageWindow {
+                    initialWindowExpandTask?.cancel()
+                    initialWindowExpandTask = nil
+                    hasExpandedInitialMessageWindow = true
+                }
                 let targetId = renderedRowID(for: requested)
                 scrollHUD.cancelScrollHealAndJumpTasks()
                 if targetId != "BOTTOM_ANCHOR", viewModel.branchOrigin?.isSideQuestion == true,
@@ -849,13 +864,96 @@ extension ChatView {
         // A short unread reply or keyboard resize can resume following from
         // UIKit. An old focus must never hold subsequent replies off screen.
         let followsTail = hasInitiallyAligned && scrollHUD.isAutoFollowing
+        let effectiveCenterId: String? = {
+            if followsTail { return nil }
+            if let focusMessageId { return focusMessageId }
+            if !hasInitiallyAligned && entryIsUnread,
+               let unreadAgentId = viewModel.latestAgentMessageId(in: rows) {
+                return unreadAgentId
+            }
+            return nil
+        }()
+        let useBootstrapBudget = !hasExpandedInitialMessageWindow
         return ChatMessageWindow(
-            rows, centeredOn: followsTail ? nil : focusMessageId,
+            rows,
+            centeredOn: effectiveCenterId,
             retaining: followsTail ? nil : scrollHUD.readingAnchor?.messageId,
             thinking: shouldShowThinkingBubble
                 ? .init(focus: viewModel.activeFocus, startedAt: viewModel.activeFocusStartedAt)
-                : nil
+                : nil,
+            capacity: useBootstrapBudget ? ChatMessageWindow.bootstrapCapacity : ChatMessageWindow.capacity,
+            neighborByteBudget: useBootstrapBudget ? ChatMessageWindow.bootstrapNeighborByteBudget : ChatMessageWindow.neighborByteBudget
         )
+    }
+
+    func expandInitialMessageWindowIfNeeded(
+        deferOneFrameForSplit: Bool = false,
+        attempt: Int = 0
+    ) {
+        guard !hasExpandedInitialMessageWindow, !isPoppingBack else { return }
+        initialWindowExpandTask?.cancel()
+        initialWindowExpandTask = nil
+
+        let currentWindow = messageWindow
+        let willExpandRows = !(currentWindow.atStart && currentWindow.atEnd)
+
+        if willExpandRows {
+            let minBootstrapHold: CFTimeInterval = (isSplitDetail || deferOneFrameForSplit) ? 0.05 : 0.28
+            let appearedAt = scrollHUD.viewAppearTimestamp
+            let elapsed: CFTimeInterval = appearedAt > 0 ? max(0, CACurrentMediaTime() - appearedAt) : 0
+            let remainingHold = minBootstrapHold - elapsed
+            let bootstrapContentH = scrollHUD.underlyingScrollView?.contentSize.height ?? 0
+            let waitingForBootstrapLayout = !viewModel.messages.isEmpty && bootstrapContentH <= 1 && attempt < 6
+
+            if remainingHold > 0.005 || waitingForBootstrapLayout {
+                let delaySec = max(remainingHold, waitingForBootstrapLayout ? 0.08 : 0.016)
+                initialWindowExpandTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: UInt64(delaySec * 1_000_000_000))
+                    guard !Task.isCancelled else { return }
+                    expandInitialMessageWindowIfNeeded(
+                        deferOneFrameForSplit: false,
+                        attempt: waitingForBootstrapLayout ? attempt + 1 : attempt
+                    )
+                }
+                return
+            }
+        } else if deferOneFrameForSplit {
+            initialWindowExpandTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 32_000_000)
+                guard !Task.isCancelled else { return }
+                expandInitialMessageWindowIfNeeded(deferOneFrameForSplit: false, attempt: attempt)
+            }
+            return
+        }
+
+        let sv = scrollHUD.underlyingScrollView
+        let isScrollingNow = gestureWindow != nil
+            || scrollHUD.isUserDragging
+            || scrollHUD.isScrollMoving
+            || sv?.isTracking == true
+            || sv?.isDragging == true
+            || sv?.isDecelerating == true
+        if isScrollingNow {
+            return
+        }
+
+        if willExpandRows {
+            if scrollHUD.isAutoFollowing {
+                scrollHUD.rearmBottomEntrySettleIfUntouched(maxDuration: 0.45)
+                scrollHUD.bottomPinner?.armImmediateBottomSnapForWindowExpansion()
+            } else if scrollHUD.entryPhase != .anchoringTarget {
+                if scrollHUD.readingAnchor == nil,
+                   let bookmark = scrollHUD.peekLiveBookmark(for: visibleRenderedMessages) {
+                    scrollHUD.readingAnchor = ChatPendingAnchor(bookmark: bookmark)
+                }
+                if let anchorId = scrollHUD.readingAnchor?.messageId {
+                    focusMessageId = anchorId
+                }
+                scrollHUD.bottomPinner?.scheduleReadingAlignment()
+            }
+        }
+
+        hasExpandedInitialMessageWindow = true
     }
 
     /// Refill on idle, retaining the same on-screen row and offset. Never shift
@@ -890,6 +988,7 @@ extension ChatView {
         let highlightedId = highlightedTurnMessageId
         let branchOrigin = viewModel.branchOrigin
         let sideQuestionsMap = viewModel.cachedSideQuestionsByAnchorMessageId()
+        let ciPlacement = viewModel.cachedCIRunsTimelinePlacement()
 
         // 仅活跃的 /btw 旁路分支按时间顺序折叠共享前文；普通分叉或从旁路提升为独立会话后直接展示完整对话（对齐桌面客户端）。
         let collapsesSharedPrefix = branchOrigin?.isSideQuestion == true && (branchOrigin?.forkStepIndex ?? -1) >= 0
@@ -961,8 +1060,16 @@ extension ChatView {
                     if window.atStart && viewModel.hasMore && !viewModel.messages.contains(where: { $0.id == "step-0" || $0.effectiveStepIndex == 0 }) {
                         loadOlderMessagesButton(proxy: proxy)
                     }
-                    let sharedTSMap = viewModel.cachedTimestampDecorations(for: sharedPrefixMessages, sliceKey: "shared")
-                    ForEach(sharedPrefixMessages.filter { window.contains($0.id) }, id: \.stableRenderId) { message in
+                    if window.atStart && !ciPlacement.leadingRuns.isEmpty {
+                        leadingCIRunsSection(ciPlacement.leadingRuns)
+                    }
+                    let visibleSharedMessages = sharedPrefixMessages.filter { window.contains($0.id) }
+                    let sharedTSMap = viewModel.cachedTimestampDecorations(
+                        for: sharedPrefixMessages,
+                        visibleSlice: visibleSharedMessages[...],
+                        sliceKey: "shared"
+                    )
+                    ForEach(visibleSharedMessages, id: \.stableRenderId) { message in
                         let tsInfo = sharedTSMap[message.id]
                         messageRow(
                             message: message,
@@ -973,6 +1080,7 @@ extension ChatView {
                             firstUserMessageId: firstUserMessageId,
                             canRevert: false,
                             attachedSideQuestions: [],
+                            attachedCIRuns: ciPlacement.byMessageId[message.id] ?? [],
                             canInsertToParent: false,
                             timeDividerText: tsInfo?.divider,
                             previousTimestamp: tsInfo?.prevTimestamp,
@@ -994,9 +1102,19 @@ extension ChatView {
                     emptyStateView
                 }
 
-                let branchTSMap = viewModel.cachedTimestampDecorations(for: branchOnlyMessages, sliceKey: "branch")
-                ForEach(branchOnlyMessages.filter { window.contains($0.id) }, id: \.stableRenderId) { message in
+                let visibleBranchMessages = branchOnlyMessages.filter { window.contains($0.id) }
+                let branchTSMap = viewModel.cachedTimestampDecorations(
+                    for: branchOnlyMessages,
+                    visibleSlice: visibleBranchMessages[...],
+                    sliceKey: "branch"
+                )
+                let lastBranchAgentMessageId: String? = branchOnlyMessages.last(where: { msg in
+                    msg.isAgent && !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                })?.id
+                let isSidePromoteDisabled = viewModel.isRunning || viewModel.isAwaitingResponse || viewModel.isPromotingSideQuestion
+                ForEach(visibleBranchMessages, id: \.stableRenderId) { message in
                     let tsInfo = branchTSMap[message.id]
+                    let isLatestPromoteTarget = message.id == lastBranchAgentMessageId
                     messageRow(
                         message: message,
                         isLast: message.id == lastId,
@@ -1006,7 +1124,11 @@ extension ChatView {
                         firstUserMessageId: firstUserMessageId,
                         canRevert: canRevert,
                         attachedSideQuestions: sideQuestionsMap[message.id] ?? [],
+                        attachedCIRuns: ciPlacement.byMessageId[message.id] ?? [],
                         canInsertToParent: message.isAgent && !origin.parentCascadeId.isEmpty,
+                        canPromoteToStandalone: isLatestPromoteTarget,
+                        isPromoteDisabled: isLatestPromoteTarget && isSidePromoteDisabled,
+                        isPromotingToStandalone: isLatestPromoteTarget && viewModel.isPromotingSideQuestion,
                         timeDividerText: tsInfo?.divider,
                         previousTimestamp: tsInfo?.prevTimestamp,
                         proxy: proxy
@@ -1015,6 +1137,9 @@ extension ChatView {
             } else {
                 if window.atStart && viewModel.hasMore && !viewModel.messages.contains(where: { $0.id == "step-0" || $0.effectiveStepIndex == 0 }) {
                     loadOlderMessagesButton(proxy: proxy)
+                }
+                if window.atStart && !ciPlacement.leadingRuns.isEmpty {
+                    leadingCIRunsSection(ciPlacement.leadingRuns)
                 }
                 
                 if viewModel.messages.isEmpty && liveVoicePending == nil {
@@ -1042,15 +1167,25 @@ extension ChatView {
                 }
 
                 let subagentGrouping = viewModel.cachedConsecutiveSubagentGrouping()
-                let messageTSMap = viewModel.cachedTimestampDecorations(for: viewModel.messages, sliceKey: "main")
+                let messageTSMap = viewModel.cachedTimestampDecorations(
+                    for: viewModel.messages,
+                    visibleSlice: window.rows,
+                    sliceKey: "main"
+                )
                 ForEach(window.rows, id: \.stableRenderId) { message in
                     if let groupedSubs = subagentGrouping.groupByHeadId[message.id] {
-                        MessageTimestampSwipeOffsetContainer(
-                            revealState: scrollHUD.timestampReveal,
-                            offsetFactor: 1.0,
-                            content: SubagentGroupInlineCardView(items: groupedSubs)
-                                .padding(.horizontal, 12)
-                        )
+                        let attachedCIs = ciPlacement.byMessageId[message.id] ?? []
+                        VStack(alignment: .leading, spacing: 2) {
+                            MessageTimestampSwipeOffsetContainer(
+                                revealState: scrollHUD.timestampReveal,
+                                offsetFactor: 1.0,
+                                content: SubagentGroupInlineCardView(items: groupedSubs)
+                                    .padding(.horizontal, 12)
+                            )
+                            if !attachedCIs.isEmpty {
+                                inlineCIRunsSection(attachedCIs)
+                            }
+                        }
                             .background(
                                 ChatRowFrameProbe(messageId: message.id, scrollHUD: scrollHUD) { span in
                                     handlePendingAnchorSpan(span, for: message.id)
@@ -1067,6 +1202,7 @@ extension ChatView {
                             firstUserMessageId: firstUserMessageId,
                             canRevert: canRevert,
                             attachedSideQuestions: sideQuestionsMap[message.id] ?? [],
+                            attachedCIRuns: ciPlacement.byMessageId[message.id] ?? [],
                             canInsertToParent: false,
                             timeDividerText: tsInfo?.divider,
                             previousTimestamp: tsInfo?.prevTimestamp,
@@ -1089,7 +1225,7 @@ extension ChatView {
                 .padding(.horizontal, 12)
                 .id("LIVE_VOICE_CALL_BUBBLE")
             }
-            
+
             if let thinking = window.thinking {
                 MessageTimestampSwipeOffsetContainer(
                     revealState: scrollHUD.timestampReveal,
@@ -1120,6 +1256,48 @@ extension ChatView {
     }
 
     @ViewBuilder
+    private func leadingCIRunsSection(_ runs: [CIRunItem]) -> some View {
+        inlineCIRunsSection(runs)
+            .id("CI_WORKFLOW_RUNS_LEADING")
+    }
+
+    @ViewBuilder
+    private func inlineCIRunsSection(_ runs: [CIRunItem]) -> some View {
+        VStack(spacing: 10) {
+            ForEach(runs) { ciRun in
+                MessageTimestampSwipeRow(
+                    revealState: scrollHUD.timestampReveal,
+                    offsetFactor: 1.0,
+                    timeText: MessageTimestampFormatter.railTimeLabel(for: ciRun.startedAt ?? ciRun.updatedAt),
+                    durationText: nil
+                ) {
+                    CIWorkflowCardView(
+                        run: ciRun,
+                        onRefresh: {
+                            await viewModel.refreshCIRun(ciRun)
+                        },
+                        onToggleWatch: { enabled in
+                            await viewModel.toggleCIWatch(ciRun, enabled: enabled)
+                        },
+                        onToggleAutoWatchRepo: { autoWatch in
+                            await viewModel.toggleCIWatch(ciRun, autoWatchRepo: autoWatch)
+                        },
+                        onHide: {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                viewModel.hideCIRun(ciRun)
+                            }
+                        }
+                    )
+                    .equatable()
+                    .padding(.horizontal, 14)
+                }
+            }
+        }
+        .padding(.top, 6)
+        .padding(.bottom, 2)
+    }
+
+    @ViewBuilder
     func messageRow(
         message: ChatMessage,
         isLast: Bool,
@@ -1129,7 +1307,11 @@ extension ChatView {
         firstUserMessageId: String?,
         canRevert: Bool,
         attachedSideQuestions: [SideQuestionCardItem],
+        attachedCIRuns: [CIRunItem] = [],
         canInsertToParent: Bool,
+        canPromoteToStandalone: Bool = false,
+        isPromoteDisabled: Bool = false,
+        isPromotingToStandalone: Bool = false,
         timeDividerText: String?,
         previousTimestamp: String?,
         proxy: ScrollViewProxy
@@ -1143,7 +1325,11 @@ extension ChatView {
             isHighlighted: isHighlighted,
             canRevert: canRevert,
             attachedSideQuestions: attachedSideQuestions,
+            attachedCIRuns: attachedCIRuns,
             canInsertToParent: canInsertToParent,
+            canPromoteToStandalone: canPromoteToStandalone,
+            isPromoteDisabled: isPromoteDisabled,
+            isPromotingToStandalone: isPromotingToStandalone,
             timeDividerText: timeDividerText,
             previousTimestamp: previousTimestamp,
             scrollHUD: scrollHUD,
@@ -1184,6 +1370,9 @@ extension ChatView {
             onInsertToParent: { text in
                 viewModel.insertConclusionIntoParent(text: text)
             },
+            onPromoteToStandalone: {
+                showPromoteSideQuestionDialog = true
+            },
             makeShareContext: { shareContext(for: message) },
             onPreviewGallery: { gallery in
                 previewBubbleGallery = gallery
@@ -1198,13 +1387,37 @@ extension ChatView {
                 preserveScrollOnReturn = true
                 bubbleTextSelectionPresentation = presentation
             },
+            onQuoteSelection: { snippet in
+                preserveScrollOnReturn = true
+                viewModel.addQuote(snippet)
+                if viewModel.pendingInteraction == nil {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                        isInputFocused = true
+                    }
+                }
+            },
+            onSideQuestionSelection: { stepIdx, snippet in
+                preserveScrollOnReturn = true
+                btwSheetPresentation = BtwSheetPresentation(
+                    anchorStepIndex: stepIdx,
+                    anchorPreview: snippet,
+                    selectedQuote: snippet
+                )
+            },
             activeGuestShare: (message.isUser && viewModel.activeGuestShare?.fromStepIndex == message.effectiveStepIndex)
                 ? viewModel.activeGuestShare
                 : nil,
             liveSharePermissionMode: viewModel.effectiveConversationPermissionMode,
-            onShareFromHere: (!viewModel.isDraftConversation && !viewModel.isSubagentSession)
-                ? { msg in viewModel.presentGuestShareCreatePrompt(for: msg) }
-                : nil
+            canShareFromHere: viewModel.canShareFromMessage,
+            onShareFromHere: { msg in viewModel.presentGuestShareCreatePrompt(for: msg) },
+            onRefreshCIRun: { ciRun in await viewModel.refreshCIRun(ciRun) },
+            onToggleCIWatch: { ciRun, enabled in await viewModel.toggleCIWatch(ciRun, enabled: enabled) },
+            onToggleCIAutoWatchRepo: { ciRun, autoWatch in await viewModel.toggleCIWatch(ciRun, autoWatchRepo: autoWatch) },
+            onHideCIRun: { ciRun in
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    viewModel.hideCIRun(ciRun)
+                }
+            }
         )
         .equatable()
         .environment(\.chatReadingRow, ChatReadingRow(messageId: message.id, hud: scrollHUD))
@@ -1280,6 +1493,16 @@ extension ChatView {
                 return distA < distB
             }
             return a.minY > b.minY
+        }
+
+        // Fast path: before initial alignment or while pinned near bottom (without a locked outline turn),
+        // avoid eagerly materializing full `ConversationTurn` summaries solely to read the latest turn index.
+        if scrollHUD.lockedTurnIndex == nil && (!hasInitiallyAligned || scrollHUD.isNearBottom) {
+            let lastIdx = viewModel.turnsCount > 0 ? viewModel.latestTurnIndex : 1
+            if scrollHUD.currentVisibleTurnIndex != lastIdx {
+                scrollHUD.currentVisibleTurnIndex = lastIdx
+            }
+            return
         }
 
         let turns = viewModel.turns
@@ -1844,7 +2067,11 @@ private struct EquatableMessageRow: View, Equatable {
     let isHighlighted: Bool
     let canRevert: Bool
     let attachedSideQuestions: [SideQuestionCardItem]
+    let attachedCIRuns: [CIRunItem]
     let canInsertToParent: Bool
+    let canPromoteToStandalone: Bool
+    let isPromoteDisabled: Bool
+    let isPromotingToStandalone: Bool
     let timeDividerText: String?
     let previousTimestamp: String?
     let scrollHUD: ChatScrollHUDState
@@ -1860,14 +2087,22 @@ private struct EquatableMessageRow: View, Equatable {
     let onAskBtw: (Int?, String) -> Void
     let onOpenSideQuestion: (String) -> Void
     let onInsertToParent: (String) -> Void
+    let onPromoteToStandalone: () -> Void
     let makeShareContext: () -> ShareCardContext
     let onPreviewGallery: (ImageGalleryData) -> Void
     let onPreviewVideo: (DraftVideoPreviewItem) -> Void
     let onPresentShareCard: (BubbleShareCardPresentation) -> Void
     let onPresentTextSelection: (BubbleTextSelectionPresentation) -> Void
+    let onQuoteSelection: (String) -> Void
+    let onSideQuestionSelection: (Int?, String) -> Void
     let activeGuestShare: GuestShareState?
     let liveSharePermissionMode: String
-    let onShareFromHere: ((ChatMessage) -> Void)?
+    let canShareFromHere: Bool
+    let onShareFromHere: (ChatMessage) -> Void
+    let onRefreshCIRun: (CIRunItem) async -> Void
+    let onToggleCIWatch: (CIRunItem, Bool) async -> Void
+    let onToggleCIAutoWatchRepo: (CIRunItem, Bool) async -> Void
+    let onHideCIRun: (CIRunItem) -> Void
 
     static func == (lhs: EquatableMessageRow, rhs: EquatableMessageRow) -> Bool {
         lhs.message == rhs.message
@@ -1878,11 +2113,16 @@ private struct EquatableMessageRow: View, Equatable {
             && lhs.isHighlighted == rhs.isHighlighted
             && lhs.canRevert == rhs.canRevert
             && lhs.attachedSideQuestions == rhs.attachedSideQuestions
+            && lhs.attachedCIRuns == rhs.attachedCIRuns
             && lhs.canInsertToParent == rhs.canInsertToParent
+            && lhs.canPromoteToStandalone == rhs.canPromoteToStandalone
+            && lhs.isPromoteDisabled == rhs.isPromoteDisabled
+            && lhs.isPromotingToStandalone == rhs.isPromotingToStandalone
             && lhs.timeDividerText == rhs.timeDividerText
             && lhs.previousTimestamp == rhs.previousTimestamp
             && lhs.activeGuestShare == rhs.activeGuestShare
             && lhs.liveSharePermissionMode == rhs.liveSharePermissionMode
+            && lhs.canShareFromHere == rhs.canShareFromHere
     }
 
     var body: some View {
@@ -1904,12 +2144,17 @@ private struct EquatableMessageRow: View, Equatable {
                 onNarrate: onNarrate,
                 onAskBtw: onAskBtw,
                 onInsertToParent: canInsertToParent ? onInsertToParent : nil,
+                onPromoteToStandalone: canPromoteToStandalone ? onPromoteToStandalone : nil,
+                isPromoteDisabled: isPromoteDisabled,
+                isPromotingToStandalone: isPromotingToStandalone,
                 makeShareContext: makeShareContext,
                 onPreviewGallery: onPreviewGallery,
                 onPreviewVideo: onPreviewVideo,
                 onPresentShareCard: onPresentShareCard,
                 onPresentTextSelection: onPresentTextSelection,
-                onShareFromHere: onShareFromHere
+                onQuoteSelection: onQuoteSelection,
+                onSideQuestionSelection: onSideQuestionSelection,
+                onShareFromHere: canShareFromHere ? onShareFromHere : nil
             )
         }
         let showSwipeRail = (message.isUser || message.isAgent) && message.timestamp != nil
@@ -1963,6 +2208,30 @@ private struct EquatableMessageRow: View, Equatable {
                 } else {
                     bubble(message, false)
                 }
+            }
+            if !attachedCIRuns.isEmpty {
+                VStack(spacing: 10) {
+                    ForEach(attachedCIRuns) { ciRun in
+                        MessageTimestampSwipeRow(
+                            revealState: scrollHUD.timestampReveal,
+                            offsetFactor: 1.0,
+                            timeText: MessageTimestampFormatter.railTimeLabel(for: ciRun.startedAt ?? ciRun.updatedAt),
+                            durationText: nil
+                        ) {
+                            CIWorkflowCardView(
+                                run: ciRun,
+                                onRefresh: { await onRefreshCIRun(ciRun) },
+                                onToggleWatch: { enabled in await onToggleCIWatch(ciRun, enabled) },
+                                onToggleAutoWatchRepo: { autoWatch in await onToggleCIAutoWatchRepo(ciRun, autoWatch) },
+                                onHide: { onHideCIRun(ciRun) }
+                            )
+                            .equatable()
+                            .padding(.horizontal, 14)
+                        }
+                    }
+                }
+                .padding(.top, 6)
+                .padding(.bottom, 2)
             }
             if !attachedSideQuestions.isEmpty {
                 MessageTimestampSwipeOffsetContainer(

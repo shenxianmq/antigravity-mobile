@@ -34,7 +34,7 @@ extension ConversationListView {
                     pendingAddGatewayAfterSettings = true
                 },
                 onUpstreamLaunched: {
-                    Task { await viewModel.fetchConversations(isBackgroundPoll: false) }
+                    Task { await viewModel.fetchConversations(isBackgroundPoll: false, bypassETag: true) }
                 }
             )
             .presentationDragIndicator(.visible)
@@ -107,6 +107,28 @@ extension ConversationListView {
             )
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showSyncWarningTroubleshootSheet, onDismiss: {
+            syncWarningTroubleshootError = nil
+            if pendingOpenSettingsAfterSyncTroubleshoot {
+                pendingOpenSettingsAfterSyncTroubleshoot = false
+                showSettings = true
+            }
+        }) {
+            let resolvedRawErr = syncWarningTroubleshootError ?? viewModel.syncWarningRawError ?? ""
+            if !resolvedRawErr.isEmpty {
+                ErrorTroubleshootSheet(
+                    rawError: resolvedRawErr,
+                    onRetry: {
+                        Task { await viewModel.retrySync() }
+                    },
+                    onOpenSettings: {
+                        pendingOpenSettingsAfterSyncTroubleshoot = true
+                    }
+                )
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
         }
         .alert("重命名会话", isPresented: $showRenameAlert) {
             TextField("输入新标题", text: $renameText)
@@ -366,7 +388,6 @@ extension ConversationListView {
                     if lastReturnedConversationID != nil {
                         lastReturnedConversationID = nil
                     }
-                    dismissHomeDiscoveryTooltips()
                 } else if !oldPath.isEmpty {
                     if suppressNextReturnedHighlight {
                         suppressNextReturnedHighlight = false
@@ -378,21 +399,14 @@ extension ConversationListView {
                     if !hasBlockingModalPresented {
                         // 用户看完刚跑完的会话后心满意足返回列表页：顺势承接未过期的爽点窗口
                         AppReviewManager.shared.flushPendingPromptIfReady(delay: 0.9)
-                        scheduleHomeDiscoveryTooltipIfNeeded()
                     }
                 }
-            }
-        }
-        .onChange(of: viewModel.conversations.count) { _, newCount in
-            if newCount > 0 {
-                scheduleHomeDiscoveryTooltipIfNeeded()
             }
         }
         .onChange(of: hasBlockingModalPresented) { oldBlocked, isBlocked in
             PushNotificationManager.shared.hasBlockingModalPresented = isBlocked
             if isBlocked {
                 NavigationPopWorkaround.cancelActiveTransition()
-                dismissHomeDiscoveryTooltips()
             } else if oldBlocked && navigationPath.isEmpty {
                 // 额度/分享等 Sheet 关闭回到安静列表页时，顺势承接挂起的高爽点弹窗（如 Token 报告导出）
                 AppReviewManager.shared.flushPendingPromptIfReady(delay: 0.9) {
@@ -452,7 +466,8 @@ extension ConversationListView {
             dismissAllModals()
             let wsName = (notif.object as? String) ?? ""
             let cachedProjects = ProjectCacheManager.shared.loadProjects()
-            let project = cachedProjects.first(where: { !$0.isPureChat && ($0.name == wsName || $0.displayName == wsName) }) ?? ProjectItem.pureChat
+            let project = cachedProjects.first(where: { !$0.isPureChat && !$0.archived && ($0.name == wsName || $0.displayName == wsName) }) ?? ProjectItem.pureChat
+            settings.recordLastUsedQuickNewWorkspace(project)
             let session = CacheManager.shared.createLocalDraftSession(project: project)
             navigationPath = [session.toConversationItem()]
         }
@@ -536,6 +551,9 @@ extension ConversationListView {
         }
         .onChange(of: usesSplitLayout) { _, isSplit in
             NavigationPopWorkaround.cancelActiveTransition()
+            if quickNewChatPickerState.isPresented {
+                quickNewChatPickerState.dismiss()
+            }
             splitSearchFocusTask?.cancel()
             splitSearchFocusTask = nil
             pendingSplitSearchFocus = false
@@ -546,6 +564,26 @@ extension ConversationListView {
                 isSplitSearchFocused = false
             }
         }
+        .onChange(of: settings.showFloatingQuickNewChatButton) { _, isEnabled in
+            if !isEnabled && quickNewChatPickerState.isPresented {
+                quickNewChatPickerState.dismiss()
+            }
+        }
+        .onChange(of: isCompactSearchPresented) { _, presented in
+            if presented && quickNewChatPickerState.isPresented {
+                quickNewChatPickerState.dismiss()
+            }
+        }
+        .onChange(of: isSplitSearchFocused) { _, focused in
+            if focused && quickNewChatPickerState.isPresented {
+                quickNewChatPickerState.dismiss()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active && quickNewChatPickerState.isPresented {
+                quickNewChatPickerState.dismiss()
+            }
+        }
         .onChange(of: settings.showHomeStatusFilterBar) { _, newValue in
             if !newValue && viewModel.selectedStatusFilter != .all {
                 viewModel.selectedStatusFilter = .all
@@ -553,6 +591,15 @@ extension ConversationListView {
         }
         .onChange(of: settings.selectedQuotaBucket) { _, _ in
             viewModel.publishQuotaToWidget()
+        }
+        .onChange(of: viewModel.syncRetryFailureFeedback) { _, feedback in
+            guard let feedback else { return }
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            showCopyToast(
+                String(localized: "刷新失败：\(feedback.detail)"),
+                isWarning: true,
+                durationNs: 2_600_000_000
+            )
         }
         .sheet(isPresented: $shareInbox.showSheet, onDismiss: {
             if let item = pendingShareItem {

@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import SwiftUI
 import UIKit
 
@@ -136,6 +137,7 @@ public final class AppSettings {
     private let serverURLKey = "antigravity.server_url"
     private let primaryCloudURLKey = "antigravity.primary_cloud_url"
     private let lanServerURLKey = "antigravity.lan_server_url"
+    private let lanServerURLPinnedKey = "antigravity.lan_server_url_pinned"
     private let relayServerURLKey = "antigravity.relay_server_url"
     private let customServerURLKey = "antigravity.custom_server_url"
     private let activeServerURLKey = "antigravity.active_server_url"
@@ -157,8 +159,9 @@ public final class AppSettings {
     private let defaultOrchestratorModelKey = "antigravity.default_orchestrator_model"
     private let defaultNewSessionProviderKey = "antigravity.default_new_session_provider"
     private let enableVoiceModeKey = "antigravity.enable_voice_mode"
-    private let dictationHoldToTalkAutoSendKey = "antigravity.dictation_hold_to_talk_auto_send"
+    private let enableWeChatHoldToTalkKey = "antigravity.enable_wechat_hold_to_talk"
     private let suggestedReplyTapToSendKey = "antigravity.suggested_reply_tap_to_send"
+    private let dictationHoldToTalkAutoSendKey = "antigravity.dictation_hold_to_talk_auto_send"
     private let wechatVoiceBarActiveKey = "antigravity.wechat_voice_bar_active"
     private let voiceTroubleshootBubbleShownKey = "antigravity.voice_troubleshoot_bubble_shown"
     private let weeklyPaceCursorKey = "antigravity.weekly_pace_cursor"
@@ -166,6 +169,7 @@ public final class AppSettings {
     private let modelPickerQuotaEnabledKey = "antigravity.model_picker_quota_enabled"
     private let modelPickerQuotaWeeklyKey = "antigravity.model_picker_quota_weekly"
     private let themeModeKey = "antigravity.theme_mode"
+    private let userBubbleStyleKey = "antigravity.user_bubble_style"
     private let appLanguageKey = "antigravity.app_language"
     private let tabletDesktopWorkbenchEnabledKey = "antigravity.tablet_desktop_workbench_enabled"
     private let shareCardSkinKey = "antigravity.share_card_skin_id"
@@ -189,16 +193,24 @@ public final class AppSettings {
     private let cachedPermissionPresetKey = "antigravity.cached_permission_preset"
     private let showInputBarPermissionChipKey = "antigravity.show_input_bar_permission_chip"
     private let confirmBeforeStopKey = "antigravity.confirm_before_stop"
+    private let voiceNameKey = "antigravity.voice_name"
+    public static let defaultVoiceName = "Fola"
+    public static let defaultAvailableVoices = ["Arlo", "Cleo", "Finn", "Fola", "Gero", "Lora", "Neno", "Olin", "Tari"]
     private let showFloatingQuickNewChatButtonKey = "antigravity.show_floating_quick_new_chat_button"
     private let floatingQuickNewChatVerticalRatioKey = "antigravity.floating_quick_new_chat_vertical_ratio"
     private let floatingQuickNewChatOnLeadingEdgeKey = "antigravity.floating_quick_new_chat_on_leading_edge"
     private let showChatFloatingQuickActionsKey = "antigravity.show_chat_floating_quick_actions"
     private let chatFloatingQuickActionsVerticalRatioKey = "antigravity.chat_floating_quick_actions_vertical_ratio"
     private let quickNewChatTargetModeKey = "antigravity.quick_new_chat_target_mode"
+    private let quickNewChatWorkspaceURIByScopeKey = "antigravity.quick_new_chat_workspace_uri_by_scope"
+    private let quickNewChatWorkspaceNameByScopeKey = "antigravity.quick_new_chat_workspace_name_by_scope"
+    private let lastUsedQuickNewWorkspaceURIByScopeKey = "antigravity.last_used_quick_new_workspace_uri_by_scope"
+    private let lastUsedQuickNewWorkspaceNameByScopeKey = "antigravity.last_used_quick_new_workspace_name_by_scope"
     private let quickNewChatWorkspaceURIKey = "antigravity.quick_new_chat_workspace_uri"
     private let quickNewChatWorkspaceNameKey = "antigravity.quick_new_chat_workspace_name"
     private let lastUsedQuickNewWorkspaceURIKey = "antigravity.last_used_quick_new_workspace_uri"
     private let lastUsedQuickNewWorkspaceNameKey = "antigravity.last_used_quick_new_workspace_name"
+    private var isHydratingQuickNewChatScope: Bool = false
 
     /// Guard flag set during atomic gateway profile switches so intermediate property assignments
     /// do not recursively write back or trigger redundant route-change broadcasts.
@@ -331,27 +343,75 @@ public final class AppSettings {
         }
     }
 
+    private var activeQuickNewChatScopeKey: String {
+        if isDemoMode {
+            return "__demo__"
+        }
+        if let profileId = GatewayRuntimeState.shared.activeProfileId, !profileId.isEmpty {
+            return "profile:\(profileId)"
+        }
+        return "default"
+    }
+
+    private func saveQuickNewChatScopedValue(_ value: String, mapKey: String) {
+        guard !isHydratingQuickNewChatScope else { return }
+        let scope = activeQuickNewChatScopeKey
+        var map = (UserDefaults.standard.dictionary(forKey: mapKey) as? [String: String]) ?? [:]
+        if value.isEmpty {
+            map.removeValue(forKey: scope)
+        } else {
+            map[scope] = value
+        }
+        UserDefaults.standard.set(map, forKey: mapKey)
+    }
+
+    private func loadQuickNewChatScopedValue(mapKey: String, legacyKey: String, scope: String) -> String {
+        let defaults = UserDefaults.standard
+        if let map = defaults.dictionary(forKey: mapKey) as? [String: String],
+           let scoped = map[scope] {
+            return scoped
+        }
+        if scope == "__demo__" {
+            return ""
+        }
+        return defaults.string(forKey: legacyKey) ?? ""
+    }
+
+    public func hydrateQuickNewChatWorkspaceForActiveScope() {
+        isHydratingQuickNewChatScope = true
+        defer { isHydratingQuickNewChatScope = false }
+        let scope = activeQuickNewChatScopeKey
+        let nextURI = loadQuickNewChatScopedValue(mapKey: quickNewChatWorkspaceURIByScopeKey, legacyKey: quickNewChatWorkspaceURIKey, scope: scope)
+        let nextName = loadQuickNewChatScopedValue(mapKey: quickNewChatWorkspaceNameByScopeKey, legacyKey: quickNewChatWorkspaceNameKey, scope: scope)
+        let nextLastURI = loadQuickNewChatScopedValue(mapKey: lastUsedQuickNewWorkspaceURIByScopeKey, legacyKey: lastUsedQuickNewWorkspaceURIKey, scope: scope)
+        let nextLastName = loadQuickNewChatScopedValue(mapKey: lastUsedQuickNewWorkspaceNameByScopeKey, legacyKey: lastUsedQuickNewWorkspaceNameKey, scope: scope)
+        if quickNewChatWorkspaceURI != nextURI { quickNewChatWorkspaceURI = nextURI }
+        if quickNewChatWorkspaceName != nextName { quickNewChatWorkspaceName = nextName }
+        if lastUsedQuickNewWorkspaceURI != nextLastURI { lastUsedQuickNewWorkspaceURI = nextLastURI }
+        if lastUsedQuickNewWorkspaceName != nextLastName { lastUsedQuickNewWorkspaceName = nextLastName }
+    }
+
     public var quickNewChatWorkspaceURI: String {
         didSet {
-            UserDefaults.standard.set(quickNewChatWorkspaceURI, forKey: quickNewChatWorkspaceURIKey)
+            saveQuickNewChatScopedValue(quickNewChatWorkspaceURI, mapKey: quickNewChatWorkspaceURIByScopeKey)
         }
     }
 
     public var quickNewChatWorkspaceName: String {
         didSet {
-            UserDefaults.standard.set(quickNewChatWorkspaceName, forKey: quickNewChatWorkspaceNameKey)
+            saveQuickNewChatScopedValue(quickNewChatWorkspaceName, mapKey: quickNewChatWorkspaceNameByScopeKey)
         }
     }
 
     public var lastUsedQuickNewWorkspaceURI: String {
         didSet {
-            UserDefaults.standard.set(lastUsedQuickNewWorkspaceURI, forKey: lastUsedQuickNewWorkspaceURIKey)
+            saveQuickNewChatScopedValue(lastUsedQuickNewWorkspaceURI, mapKey: lastUsedQuickNewWorkspaceURIByScopeKey)
         }
     }
 
     public var lastUsedQuickNewWorkspaceName: String {
         didSet {
-            UserDefaults.standard.set(lastUsedQuickNewWorkspaceName, forKey: lastUsedQuickNewWorkspaceNameKey)
+            saveQuickNewChatScopedValue(lastUsedQuickNewWorkspaceName, mapKey: lastUsedQuickNewWorkspaceNameByScopeKey)
         }
     }
 
@@ -367,6 +427,7 @@ public final class AppSettings {
     }
 
     public func selectQuickNewChatDefaultWorkspace(_ project: ProjectItem) {
+        guard !project.isPureChat && !project.isSmartRoute && !project.isCloud && !project.archived else { return }
         let key = !project.uri.isEmpty ? project.uri : (project.rawId ?? "")
         quickNewChatWorkspaceURI = key
         quickNewChatWorkspaceName = project.name
@@ -374,7 +435,7 @@ public final class AppSettings {
     }
 
     public func recordLastUsedQuickNewWorkspace(_ project: ProjectItem) {
-        guard !project.isPureChat && !project.isSmartRoute && !project.isCloud else { return }
+        guard !project.isPureChat && !project.isSmartRoute && !project.isCloud && !project.archived else { return }
         let key = !project.uri.isEmpty ? project.uri : (project.rawId ?? "")
         if !key.isEmpty {
             lastUsedQuickNewWorkspaceURI = key
@@ -391,25 +452,35 @@ public final class AppSettings {
     ) -> ProjectItem? {
         let cleanKey = uriOrId.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let workspaceOnly = projects.filter { !$0.isPureChat && !$0.isSmartRoute && !$0.isCloud }
+        let workspaceOnly = projects.filter { !$0.isPureChat && !$0.isSmartRoute && !$0.isCloud && !$0.archived }
         if !cleanKey.isEmpty {
             if let exact = workspaceOnly.first(where: { $0.uri == cleanKey || $0.rawId == cleanKey || $0.id == cleanKey }) {
                 return exact
             }
         }
         if !cleanName.isEmpty {
-            if let byName = workspaceOnly.first(where: {
+            let nameMatches = workspaceOnly.filter {
                 $0.name.caseInsensitiveCompare(cleanName) == .orderedSame
                     || $0.displayName.caseInsensitiveCompare(cleanName) == .orderedSame
-            }) {
-                return byName
+            }
+            if nameMatches.count == 1, let uniqueMatch = nameMatches.first {
+                return uniqueMatch
             }
         }
         return nil
     }
 
+    public func selectedQuickNewChatWorkspace(from projects: [ProjectItem]) -> ProjectItem? {
+        guard quickNewChatTargetMode == .workspace else { return nil }
+        return matchWorkspaceProject(
+            uriOrId: quickNewChatWorkspaceURI,
+            name: quickNewChatWorkspaceName,
+            in: projects
+        )
+    }
+
     public func resolveQuickNewChatProject(from projects: [ProjectItem]) -> ProjectItem? {
-        let workspaceOnly = projects.filter { !$0.isPureChat && !$0.isSmartRoute && !$0.isCloud }
+        let workspaceOnly = projects.filter { !$0.isPureChat && !$0.isSmartRoute && !$0.isCloud && !$0.archived }
         switch quickNewChatTargetMode {
         case .picker:
             return nil
@@ -686,6 +757,38 @@ public final class AppSettings {
         }
     }
 
+    /// 实时语音音色（与桌面端 ~/.gemini/config/config.json userSettings.voiceName 同步，下次会话生效）
+    public var voiceName: String {
+        didSet {
+            let clean = voiceName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolved = clean.isEmpty ? Self.defaultVoiceName : clean
+            if resolved != voiceName {
+                voiceName = resolved
+                return
+            }
+            UserDefaults.standard.set(resolved, forKey: voiceNameKey)
+        }
+    }
+
+    /// 网关返回的可用实时语音音色列表（含上游未来新增自定义音色）
+    public var availableVoices: [String] = AppSettings.defaultAvailableVoices
+
+    public func updateAvailableVoices(_ voices: [String]) {
+        var dedup: [String] = []
+        var seen: Set<String> = []
+        for raw in voices {
+            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { continue }
+            let key = clean.lowercased()
+            if seen.insert(key).inserted {
+                dedup.append(clean)
+            }
+        }
+        if !dedup.isEmpty {
+            availableVoices = dedup
+        }
+    }
+
     /// 本地历史消息与发送媒体滚动缓存保留天数（默认 2 天，可设 1/2/3/7/14/30 天）
     public var cacheRetentionDays: Int {
         didSet {
@@ -804,13 +907,33 @@ public final class AppSettings {
     
     public var lanServerURL: String? {
         didSet {
-            if let val = lanServerURL {
+            if let val = lanServerURL, !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 UserDefaults.standard.set(val, forKey: lanServerURLKey)
             } else {
                 UserDefaults.standard.removeObject(forKey: lanServerURLKey)
+                if !isApplyingGatewayProfile && lanServerURLPinned {
+                    lanServerURLPinned = false
+                }
             }
             mirrorToActiveGatewayProfileIfNeeded()
         }
+    }
+
+    /// Marks `lanServerURL` as explicitly saved by the user so automatic `/api/v1/auth/endpoints`
+    /// or `X-Antigravity-Lan-URL` self-healing never overwrites custom RFC1918/Subnet Router addresses.
+    public var lanServerURLPinned: Bool {
+        didSet {
+            UserDefaults.standard.set(lanServerURLPinned, forKey: lanServerURLPinnedKey)
+            mirrorToActiveGatewayProfileIfNeeded()
+        }
+    }
+
+    /// Saves or clears a user-entered LAN address from Settings, updating `lanServerURLPinned` atomically.
+    public func setUserLanServerURL(_ raw: String?) {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let normalized = trimmed.isEmpty ? nil : trimmed
+        self.lanServerURL = normalized
+        self.lanServerURLPinned = (normalized != nil)
     }
 
     public var relayServerURL: String? {
@@ -1093,17 +1216,22 @@ public final class AppSettings {
         }
     }
 
+    public var suggestedReplyTapToSend: Bool {
+        didSet {
+            UserDefaults.standard.set(suggestedReplyTapToSend, forKey: suggestedReplyTapToSendKey)
+        }
+    }
+
+    public var enableWeChatHoldToTalk: Bool {
+        didSet {
+            UserDefaults.standard.set(enableWeChatHoldToTalk, forKey: enableWeChatHoldToTalkKey)
+        }
+    }
+
     /// 微信同款按住说话松手后是否直接发送（默认关闭：填入输入框确认后再发）
     public var dictationHoldToTalkAutoSend: Bool {
         didSet {
             UserDefaults.standard.set(dictationHoldToTalkAutoSend, forKey: dictationHoldToTalkAutoSendKey)
-        }
-    }
-
-    /// 建议提示词胶囊是否支持轻点直接发送上屏（默认开启；关闭时轻点填框、长按 1.2 秒发送）
-    public var suggestedReplyTapToSend: Bool {
-        didSet {
-            UserDefaults.standard.set(suggestedReplyTapToSend, forKey: suggestedReplyTapToSendKey)
         }
     }
 
@@ -1253,23 +1381,21 @@ public final class AppSettings {
         }
     }
 
-    /// Whether the active app UI language is RTL (Arabic `ar` or Hebrew `he`; all 18 LTR languages return `false`).
+    /// Whether the active native iOS UI language is RTL (Arabic `ar` or Hebrew `he`; all 18 LTR languages return `false`).
+    /// Always follows the active native `Bundle.main` localization (`AppUILanguage.current`) rather than the
+    /// cross-device Web/Android roaming `appLanguage` preference so native UI strings and layout direction never mismatch.
     public var isRTLLanguage: Bool {
-        if appLanguage == "ar" || appLanguage == "he" { return true }
-        if appLanguage == "system" { return AppUILanguage.current.isRTL }
-        return false
+        AppUILanguage.current.isRTL
     }
 
     /// Locale enforcing Western ASCII digits (`0-9`) when an RTL locale (`ar` / `he`) is active
     /// while preserving that locale's translations; returns `nil` for all 18 LTR languages.
     public var rtlWesternDigitsLocale: Locale? {
-        if appLanguage == "ar" || (appLanguage == "system" && AppUILanguage.current == .ar) {
-            return Locale(identifier: "ar-u-nu-latn")
+        switch AppUILanguage.current {
+        case .ar: return Locale(identifier: "ar-u-nu-latn")
+        case .he: return Locale(identifier: "he-u-nu-latn")
+        default: return nil
         }
-        if appLanguage == "he" || (appLanguage == "system" && AppUILanguage.current == .he) {
-            return Locale(identifier: "he-u-nu-latn")
-        }
-        return nil
     }
 
     /// 外观主题模式："system"（跟随系统）、"light"（浅色）、"dark"（深色）
@@ -1282,6 +1408,13 @@ public final class AppSettings {
             UserDefaults.standard.set(themeMode, forKey: themeModeKey)
             QuotaWidgetStore.shared.saveAppThemeMode(rawValue: themeMode)
             applyAppearance()
+        }
+    }
+
+    /// 对话界面用户消息气泡配色（默认 .indigo，保持老用户升级视觉一致）
+    public var userBubbleStyle: UserBubbleStyle {
+        didSet {
+            UserDefaults.standard.set(userBubbleStyle.rawValue, forKey: userBubbleStyleKey)
         }
     }
 
@@ -2020,7 +2153,9 @@ public final class AppSettings {
         self.tabletDesktopWorkbenchEnabled = false
         self.isDemoMode = true
         self.isPaired = true
+        hydrateQuickNewChatWorkspaceForActiveScope()
         syncWidgetConfiguration()
+        WatchPairingBridge.shared.syncCompanionContext()
     }
     
     public func refreshPairedState() {
@@ -2046,6 +2181,7 @@ public final class AppSettings {
         }
         if let lan = lan, !lan.isEmpty {
             self.lanServerURL = lan
+            self.lanServerURLPinned = false
         }
         if let relay = relay, !relay.isEmpty {
             self.relayServerURL = relay
@@ -2176,8 +2312,9 @@ public final class AppSettings {
 
     /// Silently hot-updates `lanServerURL` when the authenticated active gateway advertises a refreshed
     /// LAN HTTP endpoint (e.g. after DHCP renewal, Ethernet/Wi-Fi switch, or healing a stale IP).
-    /// Never overwrites a user-configured Tailscale address (`100.x` / `*.ts.net`) stored in the LAN slot,
-    /// and never forces `activeServerURL` blindly without `/healthz` + `gateway_id` verification.
+    /// Never overwrites a user-pinned LAN address (e.g. Tailscale Subnet Router `10.x.x.x`) or a
+    /// Tailscale address (`100.x` / `*.ts.net`) stored in the LAN slot, and never forces
+    /// `activeServerURL` blindly without `/healthz` + `gateway_id` verification.
     @MainActor
     @discardableResult
     public func applyAdvertisedLanURL(_ rawLanURL: String, syncWidget: Bool = true) -> Bool {
@@ -2188,18 +2325,18 @@ public final class AppSettings {
               !GatewayRuntimeState.shared.isOriginOwnedByInactiveProfile(URL(string: clean)) else {
             return false
         }
-        let currentLan = lanServerURL?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        if let cur = currentLan, !cur.isEmpty {
-            if cur.caseInsensitiveCompare(clean) == .orderedSame {
-                return false
-            }
-            if NetworkTransport.isTailscaleHost(cur) {
-                return false
-            }
+        let currentLan = lanServerURL
+        let isCurrentTailscale = currentLan.map { NetworkTransport.isTailscaleHost($0) } ?? false
+        guard ConnectionRoutePolicy.shouldAllowLanAutoOverwrite(
+            currentLanURL: currentLan,
+            advertisedLanURL: clean,
+            isUserPinned: lanServerURLPinned,
+            isCurrentTailscale: isCurrentTailscale
+        ) else {
+            return false
         }
         lanServerURL = clean
+        lanServerURLPinned = false
         if syncWidget {
             syncWidgetConfiguration(reloadWidget: false)
         }
@@ -2219,6 +2356,9 @@ public final class AppSettings {
         if self.rawServerURL != profile.rawServerURL { self.rawServerURL = profile.rawServerURL }
         if self.primaryCloudURL != profile.primaryCloudURL { self.primaryCloudURL = profile.primaryCloudURL }
         if self.lanServerURL != profile.lanServerURL { self.lanServerURL = profile.lanServerURL }
+        let nextLanPinned = (profile.lanServerURL?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            && profile.lanServerURLPinned
+        if self.lanServerURLPinned != nextLanPinned { self.lanServerURLPinned = nextLanPinned }
         if self.relayServerURL != profile.relayServerURL { self.relayServerURL = profile.relayServerURL }
         if self.customServerURL != profile.customServerURL { self.customServerURL = profile.customServerURL }
         if self.relayNodes != profile.relayNodes { self.relayNodes = profile.relayNodes }
@@ -2234,6 +2374,8 @@ public final class AppSettings {
         let token = KeychainHelper.shared.read(key: .deviceToken, profileId: profile.id)
         let nextPaired = (token != nil && !token!.isEmpty)
         if self.isPaired != nextPaired { self.isPaired = nextPaired }
+        hydrateQuickNewChatWorkspaceForActiveScope()
+        WatchPairingBridge.shared.syncCompanionContext()
     }
 
     /// Releases transient in-memory rendering, image, syntax, KaTeX, and retained chat session caches
@@ -2282,8 +2424,10 @@ public final class AppSettings {
             KeychainHelper.shared.clearLegacy()
         }
         Self.purgeTransientRenderingCaches(includeSessions: true)
-        QuotaWidgetStore.shared.clearAll()
-        QuotaWidgetStore.shared.reloadWidgetTimelines()
+        clearWidgetStoreSerialized(reloadWidget: true)
+        Task { @MainActor in
+            WatchPairingBridge.shared.syncCompanionContext()
+        }
     }
 
     /// Unpairs ONLY the currently active gateway profile; if another profile remains, smoothly switches to it
@@ -2294,8 +2438,7 @@ public final class AppSettings {
         if isDemoMode {
             clearActiveEndpointDefaults()
             Self.purgeTransientRenderingCaches(includeSessions: true)
-            QuotaWidgetStore.shared.clearAll()
-            QuotaWidgetStore.shared.reloadWidgetTimelines()
+            clearWidgetStoreSerialized(reloadWidget: true)
             return false
         }
         let store = GatewayProfileStore.shared
@@ -2310,8 +2453,8 @@ public final class AppSettings {
         }
         clearActiveEndpointDefaults()
         Self.purgeTransientRenderingCaches(includeSessions: true)
-        QuotaWidgetStore.shared.clearAll()
-        QuotaWidgetStore.shared.reloadWidgetTimelines()
+        clearWidgetStoreSerialized(reloadWidget: true)
+        WatchPairingBridge.shared.syncCompanionContext()
         return false
     }
 
@@ -2323,9 +2466,11 @@ public final class AppSettings {
         self.tabletDesktopWorkbenchEnabled = false
         self.isDemoMode = false
         self.isPaired = false
+        hydrateQuickNewChatWorkspaceForActiveScope()
         self.rawServerURL = ""
         self.primaryCloudURL = nil
         self.lanServerURL = nil
+        self.lanServerURLPinned = false
         self.relayServerURL = nil
         self.customServerURL = nil
         self.relayNodes = []
@@ -2338,6 +2483,7 @@ public final class AppSettings {
         UserDefaults.standard.removeObject(forKey: serverURLKey)
         UserDefaults.standard.removeObject(forKey: primaryCloudURLKey)
         UserDefaults.standard.removeObject(forKey: lanServerURLKey)
+        UserDefaults.standard.removeObject(forKey: lanServerURLPinnedKey)
         UserDefaults.standard.removeObject(forKey: "antigravity.ipv6_server_url")
         UserDefaults.standard.removeObject(forKey: relayServerURLKey)
         UserDefaults.standard.removeObject(forKey: customServerURLKey)
@@ -2402,7 +2548,12 @@ public final class AppSettings {
             isPaired: isPaired
         )
         let demoMode = isDemoMode
+        let syncGeneration = Self.widgetSyncGenerationLock.withLock { gen -> UInt64 in
+            gen &+= 1
+            return gen
+        }
         Self.widgetSyncQueue.async {
+            guard Self.widgetSyncGenerationLock.withLock({ $0 }) == syncGeneration else { return }
             QuotaWidgetStore.shared.saveConfig(config)
             if demoMode {
                 let now = Date()
@@ -2415,6 +2566,20 @@ public final class AppSettings {
         }
     }
 
+    private func clearWidgetStoreSerialized(reloadWidget: Bool = true) {
+        _ = Self.widgetSyncGenerationLock.withLock { gen -> UInt64 in
+            gen &+= 1
+            return gen
+        }
+        Self.widgetSyncQueue.async {
+            QuotaWidgetStore.shared.clearAll()
+            if reloadWidget {
+                QuotaWidgetStore.shared.reloadWidgetTimelines()
+            }
+        }
+    }
+
+    private static let widgetSyncGenerationLock = OSAllocatedUnfairLock<UInt64>(initialState: 0)
     private static let widgetSyncQueue = DispatchQueue(label: "com.multigravity.widget_config_sync", qos: .utility)
     
     public init() {
@@ -2444,6 +2609,8 @@ public final class AppSettings {
         let savedURL = UserDefaults.standard.string(forKey: serverURLKey) ?? "http://127.0.0.1:58900"
         let savedCloud = UserDefaults.standard.string(forKey: primaryCloudURLKey)
         let savedLan = UserDefaults.standard.string(forKey: lanServerURLKey)
+        let savedLanPinned = (savedLan?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            && UserDefaults.standard.bool(forKey: lanServerURLPinnedKey)
         let savedRelay = UserDefaults.standard.string(forKey: relayServerURLKey)
         let savedCustom = UserDefaults.standard.string(forKey: customServerURLKey)
         let savedActive = UserDefaults.standard.string(forKey: activeServerURLKey)
@@ -2471,6 +2638,7 @@ public final class AppSettings {
         }
         self.primaryCloudURL = effectiveCloud
         self.lanServerURL = savedLan
+        self.lanServerURLPinned = savedLanPinned
         self.relayServerURL = savedRelay
         if let savedCustom = savedCustom {
             let cleanCustom = savedCustom.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
@@ -2547,6 +2715,7 @@ public final class AppSettings {
         self.activeModel = savedModel
         
         self.enableVoiceMode = UserDefaults.standard.bool(forKey: enableVoiceModeKey)
+        self.enableWeChatHoldToTalk = UserDefaults.standard.object(forKey: enableWeChatHoldToTalkKey) as? Bool ?? true
         self.dictationHoldToTalkAutoSend = UserDefaults.standard.bool(forKey: dictationHoldToTalkAutoSendKey)
         if UserDefaults.standard.object(forKey: suggestedReplyTapToSendKey) == nil {
             self.suggestedReplyTapToSend = true
@@ -2578,6 +2747,7 @@ public final class AppSettings {
             resolvedThemeMode = rawThemeMode
         }
         self.themeMode = resolvedThemeMode
+        self.userBubbleStyle = UserBubbleStyle.normalized(UserDefaults.standard.string(forKey: userBubbleStyleKey))
         QuotaWidgetStore.shared.saveAppThemeMode(rawValue: resolvedThemeMode)
         self.appLanguage = Self.normalizeAppLanguage(UserDefaults.standard.string(forKey: appLanguageKey))
         let savedDemoMode = UserDefaults.standard.bool(forKey: demoModeKey)
@@ -2623,9 +2793,9 @@ public final class AppSettings {
         self.cachedPermissionPreset = UserDefaults.standard.string(forKey: cachedPermissionPresetKey) ?? "strict"
         self.showInputBarPermissionChip = UserDefaults.standard.bool(forKey: showInputBarPermissionChipKey)
         self.confirmBeforeStop = UserDefaults.standard.bool(forKey: confirmBeforeStopKey)
-        self.showFloatingQuickNewChatButton = defaults.object(forKey: showFloatingQuickNewChatButtonKey) == nil
-            ? true
-            : defaults.bool(forKey: showFloatingQuickNewChatButtonKey)
+        let savedVoice = (UserDefaults.standard.string(forKey: voiceNameKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        self.voiceName = savedVoice.isEmpty ? Self.defaultVoiceName : savedVoice
+        self.showFloatingQuickNewChatButton = defaults.object(forKey: showFloatingQuickNewChatButtonKey) as? Bool ?? true
         if defaults.object(forKey: floatingQuickNewChatVerticalRatioKey) != nil {
             let savedRatio = defaults.double(forKey: floatingQuickNewChatVerticalRatioKey)
             self.floatingQuickNewChatVerticalRatio = min(max(savedRatio, 0.12), 0.88)
@@ -2648,13 +2818,20 @@ public final class AppSettings {
         } else {
             self.quickNewChatTargetMode = .workspace
         }
-        self.quickNewChatWorkspaceURI = defaults.string(forKey: quickNewChatWorkspaceURIKey) ?? ""
-        self.quickNewChatWorkspaceName = defaults.string(forKey: quickNewChatWorkspaceNameKey) ?? ""
-        self.lastUsedQuickNewWorkspaceURI = defaults.string(forKey: lastUsedQuickNewWorkspaceURIKey) ?? ""
-        self.lastUsedQuickNewWorkspaceName = defaults.string(forKey: lastUsedQuickNewWorkspaceNameKey) ?? ""
-        let savedGroupedBool = defaults.object(forKey: groupConversationsByWorkspaceKey) == nil
-            ? true
-            : defaults.bool(forKey: groupConversationsByWorkspaceKey)
+        let initialQuickScope: String = {
+            if savedDemoMode { return "__demo__" }
+            if let pid = GatewayRuntimeState.shared.activeProfileId, !pid.isEmpty { return "profile:\(pid)" }
+            return "default"
+        }()
+        let initUriMap = (defaults.dictionary(forKey: quickNewChatWorkspaceURIByScopeKey) as? [String: String]) ?? [:]
+        let initNameMap = (defaults.dictionary(forKey: quickNewChatWorkspaceNameByScopeKey) as? [String: String]) ?? [:]
+        let initLastUriMap = (defaults.dictionary(forKey: lastUsedQuickNewWorkspaceURIByScopeKey) as? [String: String]) ?? [:]
+        let initLastNameMap = (defaults.dictionary(forKey: lastUsedQuickNewWorkspaceNameByScopeKey) as? [String: String]) ?? [:]
+        self.quickNewChatWorkspaceURI = initUriMap[initialQuickScope] ?? (savedDemoMode ? "" : (defaults.string(forKey: quickNewChatWorkspaceURIKey) ?? ""))
+        self.quickNewChatWorkspaceName = initNameMap[initialQuickScope] ?? (savedDemoMode ? "" : (defaults.string(forKey: quickNewChatWorkspaceNameKey) ?? ""))
+        self.lastUsedQuickNewWorkspaceURI = initLastUriMap[initialQuickScope] ?? (savedDemoMode ? "" : (defaults.string(forKey: lastUsedQuickNewWorkspaceURIKey) ?? ""))
+        self.lastUsedQuickNewWorkspaceName = initLastNameMap[initialQuickScope] ?? (savedDemoMode ? "" : (defaults.string(forKey: lastUsedQuickNewWorkspaceNameKey) ?? ""))
+        let savedGroupedBool = defaults.object(forKey: groupConversationsByWorkspaceKey) as? Bool ?? true
         let savedLastActiveGroupBy: ConversationGroupBy
         if let raw = defaults.string(forKey: lastActiveConversationGroupByKey),
            let parsed = ConversationGroupBy(rawValue: raw),

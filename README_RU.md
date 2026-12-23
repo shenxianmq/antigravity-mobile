@@ -1,7 +1,9 @@
 # Multigravity 📱✨
 
 <p align="center">
-  <a href="README.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <a href="README_EN.md">English</a> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a> &nbsp;|&nbsp; <a href="README_TR.md">Türkçe</a> &nbsp;|&nbsp; <a href="README_VI.md">Tiếng Việt</a> &nbsp;|&nbsp; <a href="README_KO.md">한국어</a> &nbsp;|&nbsp; <a href="README_PT_BR.md">Português (BR)</a> &nbsp;|&nbsp; <b>Русский</b> &nbsp;|&nbsp; <a href="README_ES.md">Español</a> &nbsp;|&nbsp; <a href="README_DE.md">Deutsch</a> &nbsp;|&nbsp; <a href="README_FR.md">Français</a> &nbsp;|&nbsp; <a href="README_ID.md">Bahasa Indonesia</a> &nbsp;|&nbsp; <a href="README_TH.md">ไทย</a> &nbsp;|&nbsp; <a href="README_IT.md">Italiano</a> &nbsp;|&nbsp; <a href="README_PL.md">Polski</a> &nbsp;|&nbsp; <a href="README_AR.md">العربية</a> &nbsp;|&nbsp; <a href="README_UK.md">Українська</a> &nbsp;|&nbsp; <a href="README_HE.md">עברית</a> &nbsp;|&nbsp; <a href="README_MS.md">Bahasa Melayu</a>
+  <a href="README.md">English</a> &nbsp;|&nbsp; <a href="README_ZH.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a>
+  <br />
+  <sub><a href="README_TR.md">Türkçe</a> &nbsp;|&nbsp; <a href="README_VI.md">Tiếng Việt</a> &nbsp;|&nbsp; <a href="README_KO.md">한국어</a> &nbsp;|&nbsp; <a href="README_PT_BR.md">Português (BR)</a> &nbsp;|&nbsp; <b>Русский</b> &nbsp;|&nbsp; <a href="README_ES.md">Español</a> &nbsp;|&nbsp; <a href="README_DE.md">Deutsch</a> &nbsp;|&nbsp; <a href="README_FR.md">Français</a> &nbsp;|&nbsp; <a href="README_ID.md">Bahasa Indonesia</a> &nbsp;|&nbsp; <a href="README_TH.md">ไทย</a> &nbsp;|&nbsp; <a href="README_IT.md">Italiano</a> &nbsp;|&nbsp; <a href="README_PL.md">Polski</a> &nbsp;|&nbsp; <a href="README_AR.md">العربية</a> &nbsp;|&nbsp; <a href="README_UK.md">Українська</a> &nbsp;|&nbsp; <a href="README_HE.md">עברית</a> &nbsp;|&nbsp; <a href="README_MS.md">Bahasa Melayu</a></sub>
 </p>
 
 
@@ -31,13 +33,13 @@
 </p>
 
 <p align="center">
-  🌐 <b>Сайт</b>: <a href="https://multigravity.app/ru.html">multigravity.app/ru.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">Скачать для iOS</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">Публичная бета</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">Последний релиз v1.3.7</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">Бета-канал (Beta)</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">Группа WeChat</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">Поддержать</a>
+  🌐 <b>Сайт</b>: <a href="https://multigravity.app/ru.html">multigravity.app/ru.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">Скачать для iOS</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">Публичная бета</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">Последний релиз v1.3.8</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">Бета-канал (Beta)</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">Группа WeChat</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">Поддержать</a>
 </p>
 
 > 🎉 **Multigravity для iOS официально вышел в Apple App Store!**  
 > Никакой ручной сборки и самоподписи. Скачивайте напрямую из **[App Store](https://apps.apple.com/app/id6835508934)** (доступно в 174 странах и регионах; встроен **офлайн-деморежим** без настройки) или присоединяйтесь к **[публичной бете в TestFlight](https://testflight.apple.com/join/YM7f4aSK)**, чтобы первыми пробовать новые сборки.
 
-https://github.com/user-attachments/assets/e4bbc373-88d0-4695-af97-96a758864b3f
+https://github.com/user-attachments/assets/a6bf97b8-64af-4312-85d0-89b48f3103a4
 
 ---
 
@@ -86,7 +88,7 @@ irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mob
 
 ### 2. Установите или откройте мобильный / веб-клиент
 - **iOS**: 🎉 Официально доступен в Apple App Store! Установите в одно касание из **[App Store](https://apps.apple.com/app/id6835508934)** (нативный интерфейс на **20 языках: 简体中文 / 繁體中文 / English / 日本語 / Türkçe / Tiếng Việt / 한국어 / Português (BR) / Русский / Español / Deutsch / Français / Bahasa Indonesia / ไทย / Italiano / Polski / العربية / Українська / עברית / Bahasa Melayu**), присоединяйтесь к **[публичной бете в TestFlight](https://testflight.apple.com/join/YM7f4aSK)** или установите последний `Multigravity-*-unsigned.ipa` из **[бета-канала](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)** через sideload (неподписанный IPA публикуется только в бета-канале; стабильная версия iOS — в App Store; для сборки из исходников см. [Руководство по локальной сборке и отладке iOS](docs/ios_build_guide_en.md)).
-- **Android**: Скачайте `Multigravity-v1.3.7.apk` напрямую из [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest; подписан нашим приватным релизным ключом; встроенные автообновления с проверкой SHA-256 в разделе **Настройки → О приложении → Версия** и поддержка [Obtainium](https://github.com/ImranR98/Obtainium); пользователи `v1.2.7`–`v1.3.6` обновляются поверх, а для `v1.2.6` и ниже потребуется однократное удаление перед установкой).
+- **Android**: Скачайте `Multigravity-v1.3.8.apk` напрямую из [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest; подписан нашим приватным релизным ключом; встроенные автообновления с проверкой SHA-256 в разделе **Настройки → О приложении → Версия** и поддержка [Obtainium](https://github.com/ImranR98/Obtainium); пользователи `v1.2.7`–`v1.3.7` обновляются поверх, а для `v1.2.6` и ниже потребуется однократное удаление перед установкой).
 - **Веб-консоль для ПК / мобильная PWA**: Установка приложения не требуется. Откройте постоянный выделенный поддомен (`https://<8hex>.multigravity.app`) из консоли `mgy`, чтобы пользоваться полноценной **десктопной веб-консолью (не PWA)** на ПК, или добавьте мобильную PWA (`/?view=pwa`) на главный экран — со сквозным E2EE и автоматическим отслеживанием смены узлов без повторного сопряжения.
 - **🧪 Постоянный бета-канал (Превью / Sideload)**: Переходите по постоянной ссылке **[GitHub Beta Channel](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)** за новейшими тестовыми сборками шлюза, Android Beta APK (с тем же ключом подписи) и **неподписанным iOS IPA**. В CLI используйте `mgy update --beta` для бета-канала и `mgy update` для возврата на стабильный релиз.
 
@@ -201,7 +203,7 @@ mgy
 mgy                  # Запуск шлюза на переднем плане и вывод QR-кода сопряжения (RU: mgy --lang ru)
 mgy service install  # Регистрация системной фоновой службы с автозапуском (Windows Task Scheduler / macOS launchd / Linux systemd)
 mgy service status   # Проверка статуса и логов службы (поддерживает start / stop / restart / logs -f / uninstall)
-mgy update           # Проверка и автообновление шлюза mgy (поддерживает выбор версии, напр. mgy update v1.3.7)
+mgy update           # Проверка и автообновление шлюза mgy (поддерживает выбор версии, напр. mgy update v1.3.8)
 mgy pair             # Генерация нового QR-кода сопряжения (поддерживает -copy / -uri / -hub для 6-значного кода Hub)
 mgy hub              # Запуск мультихостового Hub (автопоиск хостов mgy в LAN; поддерживает -headless)
 mgy hub pair <name>  # Сопряжение найденного в LAN хоста mgy по 6-значному коду подтверждения
@@ -246,20 +248,20 @@ make test           # Запустить модульные и интеграц�
 
 ## ⚖️ Сравнение: способы работы с Google Antigravity на смартфоне
 
-| Возможность | Официальный Remote Control (Web PWA) | Удалённый рабочий стол (RDP / RustDesk / VNC) | Сторонние мультиагентные оболочки | **Multigravity (нативный локальный компаньон)** |
+| Возможность | Официальный Antigravity Mobile и Web | Удалённый рабочий стол (RDP / RustDesk / VNC) | Сторонние мультиагентные обёртки | **Multigravity (нативный локальный компаньон · MIT)** |
 | :--- | :--- | :--- | :--- | :--- |
-| **Нативное приложение iOS / iPadOS / Android** | Только браузер / Web PWA | Обычный клиент трансляции экрана | Отдельная оболочка (зависит от проекта) | **Нативный SwiftUI (App Store) + Jetpack Compose (Android)** |
-| **Сохраняет официальный локальный рантайм Antigravity** | Да | Да (через полный GUI рабочего стола) | Подменяет или оборачивает среду / MCP / навыки | **Да — локальный Go-шлюз `mgy` общается напрямую с официальным Antigravity** |
-| **Одобрения на экране блокировки и Dynamic Island** | Пуши браузера (ограничены на iOS) | Нет (нужно открывать экран удалённо) | Ограничено / зависит от платформы | **Нативные APNs Разрешить/Отклонить на экране блокировки, Dynamic Island и Live Activities** |
-| **Квота 5ч / неделя, кэш-хит и аудит токенов** | Базовый статус | Только на экране ПК | Часто без синхронизации квот Antigravity | **Индикаторы 5ч/7д по 5 пулам, виджеты iOS, карта за 20 недель и алерты падения кэша** |
-| **Работает на macOS / Linux / Enterprise / GCP** | Зависит от облачного запуска и политик организации | Требует открытый хост удалённого рабочего стола | Зависит от API провайдера / поддержки ACP | **Да — локальный self-hosted шлюз через LAN, Tailscale, Cloudflare или E2EE-релей** |
-| **Шифрование Zero-Knowledge и телеметрия** | Облачный релей сессий | Зависит от релей-сервера | Зависит от бэкенда вендора | **Сквозное шифрование (`mgy-e2ee-v1`), нулевая телеметрия, открытый код MIT** |
-| **Стоимость и офлайн-демо** | Бесплатно (с подпиской Google AI) | Бесплатно / платно | Бесплатно / подписка | **100% бесплатно и MIT, без пейволлов, встроенный офлайн-деморежим iOS** |
+| **ОС, устройства и регионы** | Требуется iOS 26+ / Android 14+ (нет Android Wi-Fi планшетов); без ЕЭЗ, Великобритании, Швейцарии и Gemini Enterprise | Универсальная трансляция экрана | Отдельная обёртка UI (зависит от сервиса) | **iOS 17+ / iPad / iPhone Duo (App Store), Android 8.0+ (смартфоны и планшеты, подписанный APK) и Web; работает по всему миру, включая ЕС/UK/Enterprise** |
+| **Языки и AI Assist** | Только английский интерфейс | Зеркалирует интерфейс ПК | Зависит от разработчика | **20 нативных языков UI и push (включая русский) + ленивый AI-перевод и подсказки следующего промпта** |
+| **Одобрения на экране блокировки и Dynamic Island** | Скрытые обычные уведомления; нет Dynamic Island, Live Activities и виджетов | Нет (нужно открывать экран) | Ограничено / зависит от платформы | **Нативные APNs «Разрешить/Отклонить» на экране блокировки, Dynamic Island, Live Activities, CarPlay и автономный watchOS (`v1.3.9 Beta`)** |
+| **Квоты 5ч/7д, кэш и мультиаккаунт** | Нет виджетов квот 5ч/7д, тепловой карты токенов и переключения аккаунтов | Только на экране ПК | Часто нет синхронизации квот Antigravity | **Датчики 5 пулов 5ч/7д, нативные виджеты iOS/Android, карта за 20 недель, разбор контекста и смена аккаунтов** |
+| **Инструменты для продвинутых** | Нет PTY-терминала, Git Commit/Push, Fork/отката, Live Voice, `/btw` и загрузки аудио/видео/ZIP | Полный GUI ПК (нужен зум) | Заменяет или оборачивает harness / MCP / skills | **PTY-терминал, Git Commit & Push, откат/Fork, дуплексный голос, `/btw`, автоматизации, медиа/ZIP до 200 МБ и `/swarm` Hive** |
+| **Архитектура, облако vs локально и приватность** | Закрытый код, облачный релей Google и WebRTC; есть облачные Remote Agents при выключенном ПК (в Workspace выключено по умолчанию) | Нужна активная графика и релей вендора | Зависит от внешнего API / бэкенда | **Self-hosted ConnectRPC (macOS/Linux/NAS/Windows) + E2EE (`mgy-e2ee-v1`) без раскрытия OAuth-токенов; без перелогина при смене аккаунта на ПК, LAN/Tailscale/IPv6/Docker `mgy-relay` (`v1.3.9 Beta`) и Hub** |
+| **Лицензия, цена и офлайн-демо** | Бесплатно (с аккаунтом Google); закрытый код | Бесплатно / Платно | Бесплатно / Подписка | **100% бесплатно и MIT open-source, без телеметрии и подписок, встроенный офлайн Demo-режим за 5 сек** |
 
-## ❓ Частые вопросы (FAQ)
+## ❓ Часто задаваемые вопросы (FAQ)
 
-- **Можно ли пользоваться Google Antigravity на телефоне? Есть ли официальное нативное приложение для iOS или Android?**  
-  По состоянию на декабрь 2026 года приложение `Google Antigravity` в Google Play предназначено для **Googlebook OS**, а не для обычных смартфонов, а официального отдельного приложения для iOS нет — официальный мобильный вариант Google сводится к браузерному Remote Control (Web PWA), тогда как одноимённые приложения «Antigravity» в магазинах относятся к дронам. **Multigravity** (`GHSaiMo/antigravity-mobile`, [multigravity.app/ru.html](https://multigravity.app/ru.html)) — независимый, на 100% бесплатный **нативный компаньон с открытым исходным кодом (MIT) для iOS (App Store) и Android (подписанный APK + бета в Google Play)** с одобрением команд через APNs на экране блокировки, отслеживанием в Dynamic Island, виджетами квот 5ч/7д и полноценным мониторингом `/swarm`.
+- **Google выпустила официальное приложение Antigravity Mobile — зачем выбирать Multigravity (или использовать оба)?**  
+  В декабре 2026 года Google выпустила нативное **Antigravity Mobile** (`iOS 26+` / `Android 14+`) — отличный вариант, если вам нужны облачные **Remote Agents** при выключенном ноутбуке. **Multigravity** (`GHSaiMo/antigravity-mobile`, [multigravity.app/ru.html](https://multigravity.app/ru.html)) дополняет его без конфликтов как **100% бесплатная MIT open-source мобильная рабочая среда с приоритетом локального хоста**, когда нужны: доступ в **ЕЭЗ / Великобритании / Швейцарии**, **Gemini Enterprise** или закрытом Workspace; поддержка **iOS 17–25**, **Android 8–13**, **планшетов Android** или прямая установка APK без Google Play; **20 нативных языков (включая русский)** и AI-перевод; **одобрения в Dynamic Island**, Live Activities и **виджеты квот 5ч/7д для iOS и Android**; **PTY-терминал, Git Commit & Push, откат кода, дуплексный голос, `/btw` и файлы/видео до 200 МБ** со смартфона; а также проверяемое **E2EE с нулевым разглашением** через LAN, Tailscale, IPv6 или собственный релей. *(Примечание: одноимённые приложения «Antigravity» в магазинах относятся к дронам.)*
 - **Чем Multigravity отличается от `multigravity-pro` или сторонних оболочек вроде T3 Code?**  
   Multigravity — это строго **мобильный и удалённый компаньон** (CLI-бинарник `mgy`, официальный сайт [multigravity.app/ru.html](https://multigravity.app/ru.html)) для вашего официального локального Antigravity IDE/CLI: это **не** десктопный мультипрофильный лаунчер (`multigravity-pro`) и **не** сторонняя среда запуска агентов. Все вызовы моделей, навыки, MCP-серверы и воркеры `/swarm` выполняются нативно вашим официальным локальным Antigravity на вашей же машине.
 - **Отправляет ли Multigravity мой исходный код или учётные данные Google в стороннее облако?**  
@@ -291,11 +293,19 @@ make test           # Запустить модульные и интеграц�
 <a id="wechat-group"></a>
 ### 💬 Группа пользователей WeChat
 
-Отсканируйте QR-код ниже в WeChat, чтобы добавить контакт в друзья, и укажите **`mgy`** в сообщении к запросу, чтобы получить приглашение в **группу пользователей mgy в WeChat**:
+Сначала отсканируйте QR-код ниже в WeChat, чтобы добавить контакт в друзья, и укажите **`mgy`** в сообщении к запросу для приглашения в **группу пользователей mgy в WeChat**. Если добавить этот аккаунт не удаётся, раскройте резервный QR-код ниже:
 
 <p align="center">
-  <img src="images/wechat_group.jpg" alt="QR-код контакта WeChat mgy (укажите mgy для приглашения в группу)" width="260" />
+  <img src="images/wechat_group.jpg" alt="QR-код группы WeChat Multigravity (укажите mgy для приглашения в группу)" width="260" />
 </p>
+
+<details>
+  <summary>Не удаётся добавить? Показать резервный QR-код WeChat</summary>
+  <p align="center">
+    <img src="images/wechat_group_backup.jpg" alt="Резервный QR-код WeChat Multigravity (укажите mgy для приглашения в группу)" width="260" /><br/>
+    <sub>Если основной аккаунт выше не добавляется, отсканируйте резервный QR-код и укажите <b>mgy</b> в запросе.</sub>
+  </p>
+</details>
 
 ---
 

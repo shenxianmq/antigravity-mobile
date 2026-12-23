@@ -749,7 +749,7 @@
           return;
         }
         const proto = location.protocol === "https:" ? "wss:" : "ws:";
-        const ws = new WebSocket(`${proto}//${location.host}/gateway/audio/dictate?cascadeId=${encodeURIComponent(activeCascadeId || "")}&mimeType=${encodeURIComponent("audio/pcm;rate=16000")}${ticketParam}`);
+        const ws = new WebSocket(`${proto}//${location.host}/gateway/audio/dictate?cascadeId=${encodeURIComponent(activeCascadeId || "")}&mimeType=${encodeURIComponent("audio/pcm;rate=16000")}&supportsReplace=1${ticketParam}`);
         this.dictateWs = ws;
 
         const initRaw = inputEl ? inputEl.value : "";
@@ -761,11 +761,13 @@
         }
         this._dictateLastWrittenValue = initRaw;
         const initTrimmed = initRaw.trim();
-        this._dictateCommitted = initTrimmed ? initRaw : "";
-        this._dictateRestoredBasePunct =
+        this._dictateInitialBase = initTrimmed ? initRaw : "";
+        this._dictateCommitted = this._dictateInitialBase;
+        this._dictateInitialRestoredBasePunct =
           (initTrimmed && initRaw === this._dictateLastStrippedDisplay && this._dictateLastStrippedPunct)
             ? this._dictateLastStrippedPunct
             : "";
+        this._dictateRestoredBasePunct = this._dictateInitialRestoredBasePunct;
         this._dictateInterim = "";
         const isTargetStillOwned = () => {
           if (gen !== this._dictateGen) return false;
@@ -825,8 +827,18 @@
             }
             const txt = msg.text || msg.transcript || msg.transcription?.text || msg.update?.text || msg.update?.transcript || "";
             const isFinal = Boolean(msg.isFinal || msg.transcription?.isFinal || msg.update?.isFinal);
+            const isReplace = Boolean(msg.replace || msg.transcription?.replace);
             if (txt) {
-              if (isFinal) {
+              if (isReplace) {
+                const clean = String(txt).trim();
+                const keepTrailing = this._isDictationTrailingPunctuationEnabled();
+                if (clean && (keepTrailing || String(this._dictateInitialBase || "").trim() || this._stripDictationTrailingPunctuation(clean).body)) {
+                  this._dictateCommitted = this._joinDictationText(this._dictateInitialBase || "", clean, this._dictateInitialRestoredBasePunct);
+                  this._dictateRestoredBasePunct = "";
+                  this._dictateInterim = "";
+                  applyTranscript(this._formatDictationOutput(this._dictateCommitted, keepTrailing, true));
+                }
+              } else if (isFinal) {
                 commitDictationText(txt);
               } else {
                 const clean = String(txt).trim();
@@ -876,13 +888,18 @@
           ac = new AC();
         }
         this.dictateCtx = ac;
+        if (ac.state === "suspended" && typeof ac.resume === "function") {
+          ac.resume().catch(() => {});
+        }
         const src = ac.createMediaStreamSource(stream);
         const proc = ac.createScriptProcessor(4096, 1, 1);
+        this._dictateAudioSource = src;
+        this._dictateAudioProc = proc;
         proc.onaudioprocess = (e) => {
           if (!this.isDictating || gen !== this._dictateGen || ws.readyState !== 1) return;
           const f32 = e.inputBuffer.getChannelData(0);
           const i16 = this._resampleTo16kInt16(f32, ac.sampleRate);
-          ws.send(i16.buffer);
+          try { ws.send(i16.buffer); } catch (_) {}
         };
         src.connect(proc);
         proc.connect(ac.destination);
@@ -933,6 +950,15 @@
       if (wasDictating && !immediate && !cancelled) {
         showToast?.("听写结束，可编辑后发送", 1200);
       }
+      if (this._dictateAudioProc) {
+        try { this._dictateAudioProc.onaudioprocess = null; } catch (_) {}
+        try { this._dictateAudioProc.disconnect(); } catch (_) {}
+        this._dictateAudioProc = null;
+      }
+      if (this._dictateAudioSource) {
+        try { this._dictateAudioSource.disconnect(); } catch (_) {}
+        this._dictateAudioSource = null;
+      }
       try { this.dictateCtx?.close(); } catch (_) {}
       this.dictateCtx = null;
       this.dictateStream?.getTracks()?.forEach((t) => t.stop());
@@ -940,7 +966,7 @@
 
       const closingWs = this.dictateWs;
       if (!closingWs) return;
-      if (immediate) {
+      if (immediate || closingWs.readyState === 0) {
         if (this._dictateCloseTimer) {
           clearTimeout(this._dictateCloseTimer);
           this._dictateCloseTimer = 0;
@@ -1021,7 +1047,19 @@
         try {
           await audio.play();
         } catch (playErr) {
-          if (this.narrationAudio === audio) this.stopNarration();
+          // Clean up failed Audio element without incrementing _narrateSeq so catch
+          // can still fall back to browser speechSynthesis for this request.
+          if (this.narrationAudio === audio) {
+            try { audio.onended = null; } catch (_) {}
+            try { audio.onerror = null; } catch (_) {}
+            try { audio.pause(); } catch (_) {}
+            try { audio.removeAttribute?.("src"); } catch (_) {}
+            this.narrationAudio = null;
+          }
+          if (this.narrationBlobUrl === url) {
+            try { URL.revokeObjectURL(url); } catch (_) {}
+            this.narrationBlobUrl = "";
+          }
           throw playErr;
         }
       } catch (_) {

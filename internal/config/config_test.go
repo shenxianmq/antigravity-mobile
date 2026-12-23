@@ -234,6 +234,25 @@ func TestGetUpstreamLaunchConfig(t *testing.T) {
 	if got := GetDesktopAppPath(); got != "/Applications/Antigravity.app" {
 		t.Fatalf("GetDesktopAppPath() = %q", got)
 	}
+
+	// MGY_ALLOW_REMOTE_STOP defaults to false (opt-in).
+	t.Setenv("MGY_ALLOW_REMOTE_STOP", "")
+	t.Setenv("MULTIGRAVITY_ALLOW_REMOTE_STOP", "")
+	if GetAllowRemoteStop() {
+		t.Fatalf("expected default GetAllowRemoteStop() = false")
+	}
+	t.Setenv("MULTIGRAVITY_ALLOW_REMOTE_STOP", "1")
+	if !GetAllowRemoteStop() {
+		t.Fatalf("expected MULTIGRAVITY_ALLOW_REMOTE_STOP=1 to enable remote stop")
+	}
+	t.Setenv("MGY_ALLOW_REMOTE_STOP", "false")
+	if GetAllowRemoteStop() {
+		t.Fatalf("expected MGY_ALLOW_REMOTE_STOP=false precedence")
+	}
+	t.Setenv("MGY_ALLOW_REMOTE_STOP", "yes")
+	if !GetAllowRemoteStop() {
+		t.Fatalf("expected MGY_ALLOW_REMOTE_STOP=yes to enable remote stop")
+	}
 }
 
 func TestGetDualUpstream(t *testing.T) {
@@ -767,7 +786,7 @@ func TestPushRelayFallbackAndFCMDefaults(t *testing.T) {
 	}
 
 	// 3. Explicit PUSH_RELAY_FALLBACK_URL=off disables fallback even on official primary; FCM_ENABLED=0 marks FCMDisabled.
-	t.Setenv("APNS_RELAY_URL", "https://push.jiuge.space")
+	t.Setenv("APNS_RELAY_URL", "https://push.multigravity.app")
 	t.Setenv("PUSH_RELAY_FALLBACK_URL", "off")
 	t.Setenv("FCM_ENABLED", "0")
 	cfgOff := GetNotificationConfig()
@@ -776,5 +795,31 @@ func TestPushRelayFallbackAndFCMDefaults(t *testing.T) {
 	}
 	if !cfgOff.FCMDisabled || cfgOff.FCMEnabled {
 		t.Fatalf("expected FCMDisabled=true when FCM_ENABLED=0, got %+v", cfgOff)
+	}
+}
+
+func TestGetShareBaseURL(t *testing.T) {
+	t.Setenv("MGY_SHARE_BASE_URL", "")
+	t.Setenv("MULTIGRAVITY_SHARE_BASE_URL", "")
+	if got := GetShareBaseURL(); got != "" {
+		t.Fatalf("expected empty default, got %q", got)
+	}
+
+	t.Setenv("MULTIGRAVITY_SHARE_BASE_URL", "https://Share.Example.com:8443/extra?foo=bar#frag")
+	if got := GetShareBaseURL(); got != "https://Share.Example.com:8443" {
+		t.Fatalf("expected normalized origin, got %q", got)
+	}
+
+	t.Setenv("MGY_SHARE_BASE_URL", "https://mgy.custom.dev/")
+	if got := GetShareBaseURL(); got != "https://mgy.custom.dev" {
+		t.Fatalf("expected MGY_ precedence, got %q", got)
+	}
+
+	for _, bad := range []string{"javascript:alert(1)", "ftp://example.com", "https://user:pass@example.com", "example.com"} {
+		t.Setenv("MGY_SHARE_BASE_URL", bad)
+		t.Setenv("MULTIGRAVITY_SHARE_BASE_URL", "")
+		if got := GetShareBaseURL(); got != "" {
+			t.Fatalf("expected invalid %q rejected, got %q", bad, got)
+		}
 	}
 }

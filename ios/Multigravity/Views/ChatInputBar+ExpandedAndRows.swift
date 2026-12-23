@@ -73,9 +73,37 @@ struct ChatComposerActionButton: View {
     let hasSendableDraft: Bool
     let isSendDisabled: Bool
     let onSend: () -> Void
+    var onAlternateSend: (() -> Void)? = nil
     let onCancel: () -> Void
     let onStartVoiceCall: () -> Void
     let onStartDictation: (DictationTriggerSource, Bool) -> Void
+
+    private var isBtwDraft: Bool {
+        let slashes = viewModel.selectedSlashCommands
+        if slashes.count == 1 && slashes[0].name.lowercased() == "btw" {
+            return true
+        }
+        if slashes.isEmpty {
+            let trimmed = viewModel.inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if SlashCommandFilter.parseTypedBtw(trimmed) != nil {
+                return true
+            }
+        }
+        return false
+    }
+
+    private var canAlternateSend: Bool {
+        !isSendDisabled
+            && onAlternateSend != nil
+            && !viewModel.cascadeId.isEmpty
+            && !viewModel.isDraftConversation
+            && (viewModel.isActivelyRunning || !viewModel.queuedMessages.isEmpty)
+            && !isBtwDraft
+    }
+
+    private var alternateTargetsImmediate: Bool {
+        !viewModel.isImmediateDeliveryStrategy
+    }
 
     var body: some View {
         let diameter: CGFloat = compact ? 36 : 44
@@ -124,24 +152,15 @@ struct ChatComposerActionButton: View {
             .accessibilityLabel("挂断实时语音通话")
             .transition(.scale.combined(with: .opacity))
         } else if hasSendableDraft {
-            Button(action: onSend) {
-                ZStack {
-                    Circle()
-                        .fill(isSendDisabled ? Color(uiColor: .tertiarySystemFill) : Color.indigo)
-                        .frame(width: diameter, height: diameter)
-                        .overlay(
-                            Circle()
-                                .stroke(Color.secondary.opacity(isSendDisabled ? 0.22 : 0), lineWidth: 0.8)
-                        )
-
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: arrowSize, weight: .semibold))
-                        .foregroundColor(isSendDisabled ? Color(uiColor: .tertiaryLabel) : .white)
-                }
-            }
-            .disabled(isSendDisabled)
-            .buttonStyle(.plain)
-            .keyboardShortcut(.return, modifiers: .command)
+            SendHoldActionButton(
+                diameter: diameter,
+                arrowSize: arrowSize,
+                isDisabled: isSendDisabled,
+                canAlternateSend: canAlternateSend,
+                alternateTargetsImmediate: alternateTargetsImmediate,
+                onSend: onSend,
+                onAlternateSend: onAlternateSend
+            )
             .transition(.scale.combined(with: .opacity))
         } else if viewModel.isSending || (viewModel.isActivelyRunning && viewModel.isPostSendStopGuarded) {
             // 发送后的短暂防误触保护态（0.65s）：吞掉手指连点/二次回弹点击，防止把刚发出的消息误点成停止
@@ -206,6 +225,187 @@ struct ChatComposerActionButton: View {
             }
             .buttonStyle(.plain)
             .transition(.scale.combined(with: .opacity))
+        }
+    }
+}
+
+struct SendHoldActionButton: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let diameter: CGFloat
+    let arrowSize: CGFloat
+    let isDisabled: Bool
+    let canAlternateSend: Bool
+    let alternateTargetsImmediate: Bool
+    let onSend: () -> Void
+    let onAlternateSend: (() -> Void)?
+
+    @State private var isPressing = false
+    @State private var isCharging = false
+    @State private var chargeProgress: CGFloat = 0
+    @State private var didFireAlternate = false
+    @State private var didDragOut = false
+    @State private var chargeTask: Task<Void, Never>? = nil
+
+    private var amberFill: Color {
+        colorScheme == .dark
+            ? Color(red: 0.96, green: 0.62, blue: 0.08)
+            : Color(red: 0.88, green: 0.50, blue: 0.02)
+    }
+
+    private var activeFillColor: Color {
+        if isDisabled {
+            return Color(uiColor: .tertiarySystemFill)
+        }
+        if isCharging {
+            return alternateTargetsImmediate ? amberFill : Color.indigo
+        }
+        return Color.indigo
+    }
+
+    private var activeIconName: String {
+        if isCharging {
+            return alternateTargetsImmediate ? "bolt.fill" : "text.append"
+        }
+        return "arrow.up"
+    }
+
+    private var activeAccessibilityLabel: String {
+        if canAlternateSend {
+            return alternateTargetsImmediate
+                ? String(localized: "加入队列，长按立即发送")
+                : String(localized: "立即发送，长按加入队列")
+        }
+        return String(localized: "发送")
+    }
+
+    private func cancelHoldState() {
+        chargeTask?.cancel()
+        chargeTask = nil
+        isPressing = false
+        withAnimation(.easeOut(duration: 0.12)) {
+            isCharging = false
+            chargeProgress = 0
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            if isCharging {
+                Circle()
+                    .trim(from: 0, to: chargeProgress)
+                    .stroke(
+                        alternateTargetsImmediate ? amberFill : Color.indigo,
+                        style: StrokeStyle(lineWidth: 2.5, lineCap: .round)
+                    )
+                    .rotationEffect(.degrees(-90))
+                    .frame(width: diameter + 6, height: diameter + 6)
+                    .allowsHitTesting(false)
+            }
+
+            ZStack {
+                Circle()
+                    .fill(activeFillColor)
+                    .frame(width: diameter, height: diameter)
+                    .overlay(
+                        Circle()
+                            .stroke(Color.secondary.opacity(isDisabled ? 0.22 : 0), lineWidth: 0.8)
+                    )
+
+                Image(systemName: activeIconName)
+                    .font(.system(size: isCharging ? max(13, arrowSize - 1) : arrowSize, weight: .semibold))
+                    .foregroundColor(isDisabled ? Color(uiColor: .tertiaryLabel) : .white)
+            }
+            .scaleEffect(isCharging ? 0.92 : (isPressing ? 0.96 : 1.0))
+            .animation(.easeOut(duration: 0.12), value: isPressing)
+            .animation(.easeOut(duration: 0.14), value: isCharging)
+        }
+        .frame(width: diameter, height: diameter)
+        .contentShape(Circle())
+        .background {
+            // Preserve iPad / hardware keyboard shortcuts without adding visible chrome
+            Group {
+                Button(action: {
+                    guard !isDisabled else { return }
+                    onSend()
+                }) { EmptyView() }
+                .keyboardShortcut(.return, modifiers: .command)
+
+                if canAlternateSend, let onAlternateSend {
+                    Button(action: {
+                        guard !isDisabled else { return }
+                        onAlternateSend()
+                    }) { EmptyView() }
+                    .keyboardShortcut(.return, modifiers: .control)
+                }
+            }
+            .frame(width: 0, height: 0)
+            .opacity(0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    guard !isDisabled else { return }
+                    let hitBox = CGRect(x: -18, y: -18, width: diameter + 36, height: diameter + 36)
+                    if !isPressing && !didFireAlternate && !didDragOut {
+                        isPressing = true
+                        didFireAlternate = false
+                        didDragOut = false
+                        guard canAlternateSend, let onAlternateSend else { return }
+                        chargeTask?.cancel()
+                        chargeTask = Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 110_000_000)
+                            guard !Task.isCancelled, isPressing, !didDragOut, !isDisabled, canAlternateSend else { return }
+                            withAnimation(.easeOut(duration: 0.12)) {
+                                isCharging = true
+                            }
+                            withAnimation(.linear(duration: 0.27)) {
+                                chargeProgress = 1.0
+                            }
+                            try? await Task.sleep(nanoseconds: 270_000_000)
+                            guard !Task.isCancelled, isPressing, !didDragOut, !isDisabled, canAlternateSend else { return }
+                            didFireAlternate = true
+                            isPressing = false
+                            isCharging = false
+                            chargeProgress = 0
+                            chargeTask = nil
+                            onAlternateSend()
+                        }
+                    } else if isPressing && !didFireAlternate && !hitBox.contains(value.location) {
+                        didDragOut = true
+                        cancelHoldState()
+                    }
+                }
+                .onEnded { value in
+                    let hitBox = CGRect(x: -18, y: -18, width: diameter + 36, height: diameter + 36)
+                    let shouldRegularTap = !isDisabled && !didFireAlternate && !didDragOut && hitBox.contains(value.location)
+                    cancelHoldState()
+                    didFireAlternate = false
+                    didDragOut = false
+                    if shouldRegularTap {
+                        onSend()
+                    }
+                }
+        )
+        .onChange(of: canAlternateSend) { _, allowed in
+            if !allowed {
+                cancelHoldState()
+            }
+        }
+        .onDisappear {
+            cancelHoldState()
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(activeAccessibilityLabel)
+        .accessibilityAction {
+            guard !isDisabled else { return }
+            onSend()
+        }
+        .accessibilityAction(named: alternateTargetsImmediate ? String(localized: "立即发送") : String(localized: "加入队列")) {
+            guard canAlternateSend, let onAlternateSend else { return }
+            onAlternateSend()
         }
     }
 }
@@ -382,6 +582,7 @@ struct ChatComposerBottomTrailingCluster: View {
     let dictationManager: AudioDictationManager
     let isInputFocused: Bool
     let onSend: () -> Void
+    var onAlternateSend: (() -> Void)? = nil
     let onCancel: () -> Void
     let onStartVoiceCall: () -> Void
     let onStartDictation: (DictationTriggerSource, Bool) -> Void
@@ -404,6 +605,7 @@ struct ChatComposerBottomTrailingCluster: View {
         let isHoldingInputBox = dictationManager.isDictating && dictationManager.triggerSource == .inputBox
         let isHoldingVoiceBtn = dictationManager.isDictating && dictationManager.triggerSource == .voiceButton
         return AppSettings.shared.enableVoiceMode
+            && !AppSettings.shared.enableWeChatHoldToTalk
             && !voiceCall.isInCall
             && !isHoldingInputBox
             && !isHoldingVoiceBtn
@@ -427,6 +629,7 @@ struct ChatComposerBottomTrailingCluster: View {
                 hasSendableDraft: hasSendableDraft,
                 isSendDisabled: isSendDisabled,
                 onSend: onSend,
+                onAlternateSend: onAlternateSend,
                 onCancel: onCancel,
                 onStartVoiceCall: onStartVoiceCall,
                 onStartDictation: onStartDictation
@@ -524,6 +727,7 @@ struct ChatClassicInputTextAndSendRow: View {
     let onExpandComposer: () -> Void
     var onPasteImages: (([UIImage]) -> Void)? = nil
     let onSend: () -> Void
+    var onAlternateSend: (() -> Void)? = nil
     let onCancel: () -> Void
     let onStartVoiceCall: () -> Void
     let onStartDictation: (DictationTriggerSource, Bool) -> Void
@@ -531,15 +735,26 @@ struct ChatClassicInputTextAndSendRow: View {
     @State private var isHoldingInputBoxLocal = false
     @State private var hasAtLeastThreeVisualLines = false
     @State private var suppressDraftTextBox = false
+    @State private var stayInTextEditor = false
     @State private var settings = AppSettings.shared
 
+    private var isWeChatFeatureEnabled: Bool {
+        settings.enableWeChatHoldToTalk && !voiceCall.isInCall
+    }
+
     private var isWeChatVoiceBarVisible: Bool {
-        guard settings.wechatVoiceBarActive, !voiceCall.isInCall else { return false }
+        guard isWeChatFeatureEnabled, settings.wechatVoiceBarActive else { return false }
         if dictationManager.isDictating && dictationManager.triggerSource == .inputBox {
+            return true
+        }
+        if settings.dictationHoldToTalkAutoSend && dictationManager.isFinalizing {
             return true
         }
         if suppressDraftTextBox {
             return true
+        }
+        if stayInTextEditor {
+            return false
         }
         if !settings.dictationHoldToTalkAutoSend && dictationManager.isFinalizing {
             return false
@@ -579,6 +794,7 @@ struct ChatClassicInputTextAndSendRow: View {
     private var isHoldVoiceReady: Bool {
         !isInputFocused
             && viewModel.inputText.isEmpty
+            && !isWeChatVoiceBarVisible
             && !voiceCall.isInCall
             && !dictationManager.isDictating
     }
@@ -589,6 +805,7 @@ struct ChatClassicInputTextAndSendRow: View {
 
     private var showInlineMicButton: Bool {
         AppSettings.shared.enableVoiceMode
+            && !isWeChatFeatureEnabled
             && !voiceCall.isInCall
             && !isHoldingInputBox
             && (isInputFocused || !viewModel.inputText.isEmpty || dictationManager.triggerSource == .inlineMic)
@@ -626,18 +843,23 @@ struct ChatClassicInputTextAndSendRow: View {
     }
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            if !voiceCall.isInCall {
+        HStack(alignment: .bottom, spacing: isWeChatFeatureEnabled ? 8 : 10) {
+            if isWeChatFeatureEnabled {
                 WeChatVoiceToggleButton(
                     isVoiceBarActive: isWeChatVoiceBarVisible,
                     size: 38,
+                    isDisabled: voiceCall.isInCall,
                     onToggle: {
+                        guard !voiceCall.isInCall else { return }
                         if isWeChatVoiceBarVisible {
                             suppressDraftTextBox = false
+                            stayInTextEditor = false
                             settings.wechatVoiceBarActive = false
                             isInputFocused = true
                         } else {
                             isInputFocused = false
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                            stayInTextEditor = false
                             settings.wechatVoiceBarActive = true
                             suppressDraftTextBox = !viewModel.inputText.isEmpty
                         }
@@ -646,125 +868,133 @@ struct ChatClassicInputTextAndSendRow: View {
                 .padding(.bottom, 3)
             }
 
-            if isWeChatVoiceBarVisible {
-                WeChatHoldToTalkBar(
-                    dictationManager: dictationManager,
-                    autoSendOnRelease: settings.dictationHoldToTalkAutoSend,
-                    barHeight: 44,
-                    cornerRadius: 22,
-                    onStartDictation: {
-                        isInputFocused = false
-                        onStartDictation(.inputBox, true)
-                    },
-                    onFinishDictation: { cancelled in
-                        if cancelled {
-                            dictationManager.cancel()
-                        } else if settings.dictationHoldToTalkAutoSend {
-                            Task {
-                                let result = await dictationManager.stopAndFlushResult(timeoutSeconds: 12.0)
-                                let trimmed = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                                if result.canAutoSend {
-                                    viewModel.inputText = trimmed
-                                    onSend()
-                                } else if !trimmed.isEmpty {
-                                    suppressDraftTextBox = false
-                                }
-                            }
-                        } else {
-                            suppressDraftTextBox = false
-                            dictationManager.stop()
-                        }
-                    }
-                )
-            } else {
+            ZStack {
                 ZStack(alignment: .topTrailing) {
                     BracketPlaceholderUITextView(
-                    text: $viewModel.inputText,
-                    placeholder: placeholderText,
-                    placeholderAlignment: isHoldVoiceReady ? .center : .natural,
-                    isFocused: $isInputFocused,
-                    pendingSelectFirstPlaceholder: $viewModel.pendingSelectFirstPlaceholder,
-                    pendingPlaceholderSearchStartUTF16: $viewModel.pendingPlaceholderSearchStartUTF16,
-                    selectionUTF16: $viewModel.inputSelectionUTF16,
-                    isMarkedTextActive: $viewModel.isInputMarkedTextActive,
-                    pendingCursorUTF16Offset: $viewModel.pendingCursorUTF16Offset,
-                    isExpanded: false,
-                    isActiveHost: !expandedComposerState.isExpandedHostActive,
-                    isHoldToDictateIntercepting: isHoldVoiceReady || isHoldingInputBox,
-                    maxCollapsedLines: 5,
-                    fontSize: 16,
-                    textContainerInset: UIEdgeInsets(
-                        top: 11,
-                        left: 14,
-                        bottom: 11,
-                        right: (shouldShowInlineExpandButton || showInlineMicButton) ? 40 : 14
-                    ),
-                    visualLineThreshold: 3,
-                    onVisualLineThresholdChanged: { meets in
-                        if hasAtLeastThreeVisualLines != meets {
-                            hasAtLeastThreeVisualLines = meets
-                        }
-                    },
-                    onPasteImages: onPasteImages
-                )
-                .frame(maxWidth: .infinity)
-                .allowsHitTesting(!(isHoldVoiceReady || isHoldingInputBox))
-                .overlay {
-                    if isHoldVoiceReady || isHoldingInputBox {
-                        HoldToDictateInputOverlay(
-                            dictationManager: dictationManager,
-                            isHoldingLocal: $isHoldingInputBoxLocal,
-                            onTapFocus: { isInputFocused = true },
-                            onStartDictation: {
-                                isInputFocused = false
-                                onStartDictation(.inputBox, true)
+                        text: $viewModel.inputText,
+                        placeholder: placeholderText,
+                        placeholderAlignment: isHoldVoiceReady ? .center : .natural,
+                        isFocused: $isInputFocused,
+                        pendingSelectFirstPlaceholder: $viewModel.pendingSelectFirstPlaceholder,
+                        pendingPlaceholderSearchStartUTF16: $viewModel.pendingPlaceholderSearchStartUTF16,
+                        selectionUTF16: $viewModel.inputSelectionUTF16,
+                        isMarkedTextActive: $viewModel.isInputMarkedTextActive,
+                        pendingCursorUTF16Offset: $viewModel.pendingCursorUTF16Offset,
+                        isExpanded: false,
+                        isActiveHost: !expandedComposerState.isExpandedHostActive,
+                        isHoldToDictateIntercepting: isHoldVoiceReady || isHoldingInputBox,
+                        isHiddenInComposer: isWeChatVoiceBarVisible,
+                        maxCollapsedLines: 5,
+                        fontSize: 16,
+                        textContainerInset: UIEdgeInsets(
+                            top: 11,
+                            left: 14,
+                            bottom: 11,
+                            right: (shouldShowInlineExpandButton || showInlineMicButton) ? 40 : 14
+                        ),
+                        visualLineThreshold: 3,
+                        onVisualLineThresholdChanged: { meets in
+                            if hasAtLeastThreeVisualLines != meets {
+                                hasAtLeastThreeVisualLines = meets
                             }
-                        )
+                        },
+                        onPasteImages: onPasteImages
+                    )
+                    .frame(maxWidth: .infinity)
+                    .allowsHitTesting(!(isHoldVoiceReady || isHoldingInputBox))
+                    .overlay {
+                        if isHoldVoiceReady || isHoldingInputBox {
+                            HoldToDictateInputOverlay(
+                                dictationManager: dictationManager,
+                                isHoldingLocal: $isHoldingInputBoxLocal,
+                                onTapFocus: { isInputFocused = true },
+                                onStartDictation: { onStartDictation(.inputBox, true) }
+                            )
+                        }
                     }
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    if showInlineMicButton {
-                        InlineMicDictationButton(
-                            dictationManager: dictationManager,
-                            onStartDictation: onStartDictation
-                        )
-                        .padding(.bottom, 7)
+                    .overlay(alignment: .bottomTrailing) {
+                        if showInlineMicButton {
+                            InlineMicDictationButton(
+                                dictationManager: dictationManager,
+                                onStartDictation: onStartDictation
+                            )
+                            .padding(.bottom, 7)
+                            .padding(.trailing, 7)
+                            .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                        }
+                    }
+
+                    if shouldShowInlineExpandButton && !isWeChatVoiceBarVisible {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            onExpandComposer()
+                        } label: {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(.secondary)
+                                .frame(width: 24, height: 24)
+                                .background(Color(uiColor: .tertiarySystemFill).opacity(0.8), in: Circle())
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 7)
                         .padding(.trailing, 7)
                         .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                        .accessibilityLabel(String(localized: "展开全屏编辑"))
                     }
                 }
+                .frame(minHeight: 44, maxHeight: isWeChatVoiceBarVisible ? 44 : nil)
+                .background(capsuleFillColor)
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .stroke(capsuleStrokeColor, lineWidth: isHoldingInputBox ? 1.2 : 0.8)
+                )
+                .allowsHitTesting(!isWeChatVoiceBarVisible)
+                .accessibilityHidden(isWeChatVoiceBarVisible)
+                .animation(.easeOut(duration: 0.16), value: shouldShowInlineExpandButton)
+                .animation(.easeOut(duration: 0.16), value: showInlineMicButton)
+                .animation(.easeOut(duration: 0.16), value: isHoldingInputBox)
+                .animation(.easeOut(duration: 0.14), value: dictationManager.isCancellingHold)
 
-                if shouldShowInlineExpandButton {
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        onExpandComposer()
-                    } label: {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(.secondary)
-                            .frame(width: 24, height: 24)
-                            .background(Color(uiColor: .tertiarySystemFill).opacity(0.8), in: Circle())
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.top, 7)
-                    .padding(.trailing, 7)
-                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
-                    .accessibilityLabel(String(localized: "展开全屏编辑"))
+                if isWeChatFeatureEnabled {
+                    WeChatHoldToTalkBar(
+                        dictationManager: dictationManager,
+                        autoSendOnRelease: settings.dictationHoldToTalkAutoSend,
+                        barHeight: 44,
+                        cornerRadius: 22,
+                        isVisible: isWeChatVoiceBarVisible,
+                        onStartDictation: {
+                            isInputFocused = false
+                            onStartDictation(.inputBox, true)
+                        },
+                        onFinishDictation: { cancelled in
+                            if cancelled {
+                                dictationManager.cancel()
+                            } else if settings.dictationHoldToTalkAutoSend {
+                                Task {
+                                    let result = await dictationManager.stopAndFlushResult(timeoutSeconds: 15.0)
+                                    let trimmed = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if result.canAutoSend {
+                                        viewModel.inputText = trimmed
+                                        suppressDraftTextBox = false
+                                        stayInTextEditor = false
+                                        onSend()
+                                    } else if !trimmed.isEmpty {
+                                        suppressDraftTextBox = false
+                                        stayInTextEditor = true
+                                    }
+                                }
+                            } else {
+                                suppressDraftTextBox = false
+                                stayInTextEditor = true
+                                dictationManager.stop()
+                            }
+                        }
+                    )
                 }
             }
-            .frame(minHeight: 44)
-            .background(capsuleFillColor)
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .stroke(capsuleStrokeColor, lineWidth: isHoldingInputBox ? 1.2 : 0.8)
-            )
-            .animation(.easeOut(duration: 0.16), value: shouldShowInlineExpandButton)
-            .animation(.easeOut(duration: 0.16), value: showInlineMicButton)
-            .animation(.easeOut(duration: 0.16), value: isHoldingInputBox)
-            .animation(.easeOut(duration: 0.14), value: dictationManager.isCancellingHold)
-            }
+            .frame(maxWidth: .infinity)
 
             ChatComposerActionButton(
                 viewModel: viewModel,
@@ -773,7 +1003,18 @@ struct ChatClassicInputTextAndSendRow: View {
                 compact: false,
                 hasSendableDraft: hasSendableDraft,
                 isSendDisabled: isSendDisabled,
-                onSend: onSend,
+                onSend: {
+                    stayInTextEditor = false
+                    suppressDraftTextBox = false
+                    onSend()
+                },
+                onAlternateSend: onAlternateSend.map { alt in
+                    {
+                        stayInTextEditor = false
+                        suppressDraftTextBox = false
+                        alt()
+                    }
+                },
                 onCancel: onCancel,
                 onStartVoiceCall: onStartVoiceCall,
                 onStartDictation: onStartDictation
@@ -784,6 +1025,12 @@ struct ChatClassicInputTextAndSendRow: View {
         .animation(.easeInOut(duration: 0.2), value: viewModel.isActivelyRunning)
         .animation(.easeInOut(duration: 0.2), value: voiceCall.isInCall)
         .animation(.easeInOut(duration: 0.18), value: hasSendableDraft)
+        .onChange(of: viewModel.isSending) { _, sending in
+            if sending {
+                stayInTextEditor = false
+                suppressDraftTextBox = false
+            }
+        }
         .onChange(of: viewModel.inputText) { oldText, newText in
             if newText.isEmpty {
                 if hasAtLeastThreeVisualLines {
@@ -826,15 +1073,26 @@ struct ChatFloatingInputTextRow: View {
 
     @State private var isHoldingInputBoxLocal = false
     @State private var suppressDraftTextBox = false
+    @State private var stayInTextEditor = false
     @State private var settings = AppSettings.shared
 
+    private var isWeChatFeatureEnabled: Bool {
+        settings.enableWeChatHoldToTalk && !voiceCall.isInCall
+    }
+
     private var isWeChatVoiceBarVisible: Bool {
-        guard settings.wechatVoiceBarActive, !voiceCall.isInCall else { return false }
+        guard isWeChatFeatureEnabled, settings.wechatVoiceBarActive else { return false }
         if dictationManager.isDictating && dictationManager.triggerSource == .inputBox {
+            return true
+        }
+        if settings.dictationHoldToTalkAutoSend && dictationManager.isFinalizing {
             return true
         }
         if suppressDraftTextBox {
             return true
+        }
+        if stayInTextEditor {
+            return false
         }
         if !settings.dictationHoldToTalkAutoSend && dictationManager.isFinalizing {
             return false
@@ -845,6 +1103,7 @@ struct ChatFloatingInputTextRow: View {
     private var isHoldVoiceReady: Bool {
         !isInputFocused
             && viewModel.inputText.isEmpty
+            && !isWeChatVoiceBarVisible
             && !voiceCall.isInCall
             && !dictationManager.isDictating
     }
@@ -888,23 +1147,108 @@ struct ChatFloatingInputTextRow: View {
     }
 
     var body: some View {
-        Group {
-            if isWeChatVoiceBarVisible {
-                HStack(alignment: .center, spacing: 8) {
-                    WeChatVoiceToggleButton(
-                        isVoiceBarActive: true,
-                        size: 36,
-                        onToggle: {
+        HStack(alignment: .bottom, spacing: isWeChatFeatureEnabled ? (isWeChatVoiceBarVisible ? 8 : 4) : 0) {
+            if isWeChatFeatureEnabled {
+                WeChatVoiceToggleButton(
+                    isVoiceBarActive: isWeChatVoiceBarVisible,
+                    size: 34,
+                    isDisabled: voiceCall.isInCall,
+                    onToggle: {
+                        guard !voiceCall.isInCall else { return }
+                        if isWeChatVoiceBarVisible {
                             suppressDraftTextBox = false
+                            stayInTextEditor = false
                             settings.wechatVoiceBarActive = false
                             isInputFocused = true
+                        } else {
+                            isInputFocused = false
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                            stayInTextEditor = false
+                            settings.wechatVoiceBarActive = true
+                            suppressDraftTextBox = !viewModel.inputText.isEmpty
                         }
+                    }
+                )
+                .padding(.leading, 10)
+                .padding(.bottom, isWeChatVoiceBarVisible ? 9 : 5)
+            }
+
+            ZStack(alignment: .bottom) {
+                ZStack(alignment: .topTrailing) {
+                    BracketPlaceholderUITextView(
+                        text: $viewModel.inputText,
+                        placeholder: placeholderText,
+                        placeholderAlignment: isHoldVoiceReady ? .center : .natural,
+                        isFocused: $isInputFocused,
+                        pendingSelectFirstPlaceholder: $viewModel.pendingSelectFirstPlaceholder,
+                        pendingPlaceholderSearchStartUTF16: $viewModel.pendingPlaceholderSearchStartUTF16,
+                        selectionUTF16: $viewModel.inputSelectionUTF16,
+                        isMarkedTextActive: $viewModel.isInputMarkedTextActive,
+                        pendingCursorUTF16Offset: $viewModel.pendingCursorUTF16Offset,
+                        isExpanded: false,
+                        isActiveHost: !expandedComposerState.isExpandedHostActive,
+                        isHoldToDictateIntercepting: isHoldVoiceReady || isHoldingInputBox,
+                        isHiddenInComposer: isWeChatVoiceBarVisible,
+                        maxCollapsedLines: hasTopAttachments ? 4 : 5,
+                        fontSize: 16,
+                        textContainerInset: UIEdgeInsets(
+                            top: hasTopAttachments ? 8 : 11,
+                            left: 14,
+                            bottom: 8,
+                            right: shouldShowInlineExpandButton ? 42 : 14
+                        ),
+                        onPasteImages: onPasteImages
                     )
+                    .frame(maxWidth: .infinity)
+                    .clipped()
+                    .allowsHitTesting(!(isHoldVoiceReady || isHoldingInputBox))
+                    .overlay {
+                        if isHoldVoiceReady || isHoldingInputBox {
+                            HoldToDictateInputOverlay(
+                                dictationManager: dictationManager,
+                                isHoldingLocal: $isHoldingInputBoxLocal,
+                                onTapFocus: { isInputFocused = true },
+                                onStartDictation: { onStartDictation(.inputBox, true) }
+                            )
+                        }
+                    }
+
+                    if shouldShowInlineExpandButton && !isWeChatVoiceBarVisible {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            onExpandComposer()
+                        } label: {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 28, height: 28)
+                                .background(Color.primary.opacity(0.07), in: Circle())
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 8)
+                        .padding(.trailing, 10)
+                        .transition(.opacity.combined(with: .scale(scale: 0.86)))
+                        .accessibilityLabel(String(localized: "展开全屏编辑"))
+                    }
+                }
+                .frame(minHeight: 40, maxHeight: isWeChatVoiceBarVisible ? 40 : nil)
+                .clipped()
+                .background(
+                    isHoldingInputBox
+                        ? (dictationManager.isCancellingHold ? Color.red.opacity(0.10) : Color.indigo.opacity(0.08))
+                        : Color.clear
+                )
+                .allowsHitTesting(!isWeChatVoiceBarVisible)
+                .accessibilityHidden(isWeChatVoiceBarVisible)
+
+                if isWeChatFeatureEnabled {
                     WeChatHoldToTalkBar(
                         dictationManager: dictationManager,
                         autoSendOnRelease: settings.dictationHoldToTalkAutoSend,
                         barHeight: 40,
                         cornerRadius: 20,
+                        isVisible: isWeChatVoiceBarVisible,
                         onStartDictation: {
                             isInputFocused = false
                             onStartDictation(.inputBox, true)
@@ -914,113 +1258,41 @@ struct ChatFloatingInputTextRow: View {
                                 dictationManager.cancel()
                             } else if settings.dictationHoldToTalkAutoSend {
                                 Task {
-                                    let result = await dictationManager.stopAndFlushResult(timeoutSeconds: 12.0)
+                                    let result = await dictationManager.stopAndFlushResult(timeoutSeconds: 15.0)
                                     let trimmed = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
                                     if result.canAutoSend {
                                         viewModel.inputText = trimmed
+                                        suppressDraftTextBox = false
+                                        stayInTextEditor = false
                                         onSend()
                                     } else if !trimmed.isEmpty {
                                         suppressDraftTextBox = false
+                                        stayInTextEditor = true
                                     }
                                 }
                             } else {
                                 suppressDraftTextBox = false
+                                stayInTextEditor = true
                                 dictationManager.stop()
                             }
                         }
                     )
+                    .padding(.trailing, 10)
+                    .padding(.top, isWeChatVoiceBarVisible ? (hasTopAttachments ? 6 : 9) : 0)
+                    .padding(.bottom, isWeChatVoiceBarVisible ? 6 : 0)
                 }
-                .padding(.horizontal, 10)
-                .padding(.top, hasTopAttachments ? 6 : 9)
-                .padding(.bottom, 6)
-            } else {
-                HStack(alignment: .bottom, spacing: 4) {
-                    if !voiceCall.isInCall {
-                        WeChatVoiceToggleButton(
-                            isVoiceBarActive: false,
-                            size: 32,
-                            onToggle: {
-                                isInputFocused = false
-                                settings.wechatVoiceBarActive = true
-                                suppressDraftTextBox = !viewModel.inputText.isEmpty
-                            }
-                        )
-                        .padding(.leading, 10)
-                        .padding(.bottom, 6)
-                    }
-
-                    ZStack(alignment: .topTrailing) {
-                        BracketPlaceholderUITextView(
-                text: $viewModel.inputText,
-                placeholder: placeholderText,
-                placeholderAlignment: isHoldVoiceReady ? .center : .natural,
-                isFocused: $isInputFocused,
-                pendingSelectFirstPlaceholder: $viewModel.pendingSelectFirstPlaceholder,
-                pendingPlaceholderSearchStartUTF16: $viewModel.pendingPlaceholderSearchStartUTF16,
-                selectionUTF16: $viewModel.inputSelectionUTF16,
-                isMarkedTextActive: $viewModel.isInputMarkedTextActive,
-                pendingCursorUTF16Offset: $viewModel.pendingCursorUTF16Offset,
-                isExpanded: false,
-                isActiveHost: !expandedComposerState.isExpandedHostActive,
-                isHoldToDictateIntercepting: isHoldVoiceReady || isHoldingInputBox,
-                maxCollapsedLines: hasTopAttachments ? 4 : 5,
-                fontSize: 16,
-                textContainerInset: UIEdgeInsets(
-                    top: hasTopAttachments ? 8 : 11,
-                    left: 14,
-                    bottom: 8,
-                    right: shouldShowInlineExpandButton ? 42 : 14
-                ),
-                onPasteImages: onPasteImages
-            )
+            }
             .frame(maxWidth: .infinity)
-            .clipped()
-            .allowsHitTesting(!(isHoldVoiceReady || isHoldingInputBox))
-            .overlay {
-                if isHoldVoiceReady || isHoldingInputBox {
-                    HoldToDictateInputOverlay(
-                        dictationManager: dictationManager,
-                        isHoldingLocal: $isHoldingInputBoxLocal,
-                        onTapFocus: { isInputFocused = true },
-                        onStartDictation: {
-                            isInputFocused = false
-                            onStartDictation(.inputBox, true)
-                        }
-                    )
-                }
-            }
-
-            if shouldShowInlineExpandButton {
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    onExpandComposer()
-                } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
-                        .background(Color.primary.opacity(0.07), in: Circle())
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .padding(.top, 8)
-                .padding(.trailing, 10)
-                .transition(.opacity.combined(with: .scale(scale: 0.86)))
-                .accessibilityLabel(String(localized: "展开全屏编辑"))
-            }
-                    }
-                    .frame(minHeight: 40)
-                    .background(
-                        isHoldingInputBox
-                            ? (dictationManager.isCancellingHold ? Color.red.opacity(0.10) : Color.indigo.opacity(0.08))
-                            : Color.clear
-                    )
-                }
-            }
         }
         .animation(.easeOut(duration: 0.16), value: shouldShowInlineExpandButton)
         .animation(.easeOut(duration: 0.16), value: isHoldingInputBox)
         .animation(.easeOut(duration: 0.14), value: dictationManager.isCancellingHold)
+        .onChange(of: viewModel.isSending) { _, sending in
+            if sending {
+                stayInTextEditor = false
+                suppressDraftTextBox = false
+            }
+        }
         .onChange(of: viewModel.inputText) { oldText, newText in
             if newText.isEmpty && suppressDraftTextBox {
                 suppressDraftTextBox = false
@@ -1167,6 +1439,7 @@ struct ChatExpandedComposerOverlayHost: View {
     let onRemoveImageAt: (Int) -> Void
     var onPasteImages: (([UIImage]) -> Void)? = nil
     let onSend: () -> Void
+    var onAlternateSend: (() -> Void)? = nil
     let onCancel: () -> Void
     let onStartVoiceCall: () -> Void
     let onStartDictation: (DictationTriggerSource, Bool) -> Void
@@ -1190,6 +1463,7 @@ struct ChatExpandedComposerOverlayHost: View {
                 onRemoveImageAt: onRemoveImageAt,
                 onPasteImages: onPasteImages,
                 onSend: onSend,
+                onAlternateSend: onAlternateSend,
                 onCancel: onCancel,
                 onStartVoiceCall: onStartVoiceCall,
                 onStartDictation: onStartDictation
@@ -1217,6 +1491,7 @@ struct ChatExpandedComposerOverlay: View {
     let onRemoveImageAt: (Int) -> Void
     var onPasteImages: (([UIImage]) -> Void)? = nil
     let onSend: () -> Void
+    var onAlternateSend: (() -> Void)? = nil
     let onCancel: () -> Void
     let onStartVoiceCall: () -> Void
     let onStartDictation: (DictationTriggerSource, Bool) -> Void
@@ -1469,6 +1744,7 @@ struct ChatExpandedComposerOverlay: View {
                         hasSendableDraft: hasSendableDraft,
                         isSendDisabled: isSendDisabled,
                         onSend: onSend,
+                        onAlternateSend: onAlternateSend,
                         onCancel: onCancel,
                         onStartVoiceCall: onStartVoiceCall,
                         onStartDictation: onStartDictation
@@ -1593,6 +1869,32 @@ struct ChatExpandedComposerOverlay: View {
                 VStack(spacing: 6) {
                     ForEach(filteredFamilies) { family in
                         let isActiveFamily = family.variants.contains(where: { $0.id == viewModel.activeModel })
+                        let effortPills = HStack(spacing: 5) {
+                            ForEach(family.variantsTopToBottom) { variant in
+                                let isSelected = variant.id == viewModel.activeModel
+                                let pillLabel = Self.localizedVariantShortLabel(variant)
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    withAnimation(.easeInOut(duration: 0.15)) {
+                                        viewModel.selectModel(variant.id)
+                                        showModelFilterPanel = false
+                                    }
+                                } label: {
+                                    Text(pillLabel)
+                                        .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                                        .foregroundStyle(isSelected ? Color.white : Color.secondary)
+                                        .lineLimit(1)
+                                        .fixedSize()
+                                        .padding(.horizontal, 8.5)
+                                        .padding(.vertical, 4)
+                                        .background(
+                                            isSelected ? Color.indigo : Color.primary.opacity(0.07),
+                                            in: Capsule()
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                         HStack(spacing: 8) {
                             Text(family.name)
                                 .font(.system(size: 13, weight: isActiveFamily ? .semibold : .medium))
@@ -1601,29 +1903,12 @@ struct ChatExpandedComposerOverlay: View {
 
                             Spacer(minLength: 4)
 
-                            HStack(spacing: 5) {
-                                ForEach(family.variants) { variant in
-                                    let isSelected = variant.id == viewModel.activeModel
-                                    let pillLabel = Self.localizedVariantShortLabel(variant)
-                                    Button {
-                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                        withAnimation(.easeInOut(duration: 0.15)) {
-                                            viewModel.selectModel(variant.id)
-                                            showModelFilterPanel = false
-                                        }
-                                    } label: {
-                                        Text(pillLabel)
-                                            .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                                            .foregroundStyle(isSelected ? Color.white : Color.secondary)
-                                            .padding(.horizontal, 8.5)
-                                            .padding(.vertical, 4)
-                                            .background(
-                                                isSelected ? Color.indigo : Color.primary.opacity(0.07),
-                                                in: Capsule()
-                                            )
-                                    }
-                                    .buttonStyle(.plain)
+                            ViewThatFits(in: .horizontal) {
+                                effortPills
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    effortPills
                                 }
+                                .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         .padding(.horizontal, 11)
@@ -1645,15 +1930,7 @@ struct ChatExpandedComposerOverlay: View {
     private static func localizedVariantShortLabel(_ variant: ModelVariant) -> String {
         let lang = AppUILanguage.current
         if let rank = variant.effortRank {
-            if !lang.usesIdeographicComma {
-                return rank.shortLabel
-            }
-            switch rank {
-            case .low: return "低"
-            case .medium: return "中"
-            case .high: return "高"
-            case .extra: return lang == .zhHant ? "極高" : (lang == .ja ? "最高" : "极高")
-            }
+            return rank.shortLabel
         }
         let raw = variant.label.trimmingCharacters(in: .whitespacesAndNewlines)
         if raw.isEmpty || raw.lowercased() == "default" {

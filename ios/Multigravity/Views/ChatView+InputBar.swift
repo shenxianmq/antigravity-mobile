@@ -256,7 +256,42 @@ extension ChatView {
         source: DictationTriggerSource = .voiceButton,
         isHoldToTalk: Bool = false
     ) {
-        if let gwUrl = AppSettings.shared.gatewayURL {
+        if AppSettings.shared.isDemoMode {
+            viewModel.errorMessage = String(localized: "演示模式暂不支持语音转文字，配对网关后即可使用")
+            return
+        }
+        guard let gwUrl = AppSettings.shared.gatewayURL else {
+            viewModel.errorMessage = String(localized: "无法构建语音识别连接")
+            return
+        }
+        let permission = AVAudioSession.sharedInstance().recordPermission
+        switch permission {
+        case .granted:
+            dictationManager.start(
+                cascadeId: viewModel.cascadeId,
+                baseURL: gwUrl,
+                initialText: viewModel.inputText,
+                triggerSource: source,
+                isHoldToTalk: isHoldToTalk,
+                readCurrentText: { viewModel.inputText },
+                onTranscriptUpdate: { fullText in
+                    viewModel.inputText = fullText
+                },
+                onError: { err in
+                    viewModel.errorMessage = err
+                }
+            )
+        case .undetermined:
+            AVAudioSession.sharedInstance().requestRecordPermission { granted in
+                DispatchQueue.main.async {
+                    if !granted {
+                        showMicrophonePermissionAlert = true
+                    }
+                }
+            }
+        case .denied:
+            showMicrophonePermissionAlert = true
+        @unknown default:
             dictationManager.start(
                 cascadeId: viewModel.cascadeId,
                 baseURL: gwUrl,
@@ -661,6 +696,7 @@ extension ChatView {
                 onExpandComposer: presentExpandedComposer,
                 onPasteImages: { images in handlePickedImages(images) },
                 onSend: handleSend,
+                onAlternateSend: handleAlternateSend,
                 onCancel: handleCancel,
                 onStartVoiceCall: handleStartVoiceCall,
                 onStartDictation: handleStartDictation
@@ -1017,6 +1053,7 @@ extension ChatView {
                         dictationManager: dictationManager,
                         isInputFocused: isInputFocused,
                         onSend: handleSend,
+                        onAlternateSend: handleAlternateSend,
                         onCancel: handleCancel,
                         onStartVoiceCall: handleStartVoiceCall,
                         onStartDictation: handleStartDictation
@@ -1100,6 +1137,7 @@ extension ChatView {
                 handlePickedImages(images)
             },
             onSend: handleSend,
+            onAlternateSend: handleAlternateSend,
             onCancel: handleCancel,
             onStartVoiceCall: handleStartVoiceCall,
             onStartDictation: handleStartDictation

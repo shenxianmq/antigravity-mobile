@@ -376,7 +376,7 @@ public struct OnboardingGuideView: View {
 
                     // GitHub guide button at the very bottom
                     Button(action: {
-                        if let url = URL(string: "https://github.com/GHSaiMo/antigravity-mobile#readme") {
+                        if let url = URL(string: AppUILanguage.current.githubReadmeURLString) {
                             openURL(url)
                         }
                     }) {
@@ -388,6 +388,7 @@ public struct OnboardingGuideView: View {
                             Spacer()
                             Image(systemName: "arrow.up.right")
                                 .font(.system(size: 11.5))
+                                .flipsForRightToLeftLayoutDirection(true)
                         }
                         .foregroundColor(.blue)
                         .padding(.horizontal, 14)

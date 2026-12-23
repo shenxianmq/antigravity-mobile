@@ -2,23 +2,23 @@ import SwiftUI
 
 // MARK: - Markdown Parser
 
-public enum MarkdownParser {
-    private nonisolated static let alertHeaderRegex = try? NSRegularExpression(
+public nonisolated enum MarkdownParser {
+    private static let alertHeaderRegex = try? NSRegularExpression(
         pattern: #"^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:\s*(.*))?$"#,
         options: [.caseInsensitive]
     )
 
     public static func parse(_ text: String) -> [MarkdownBlock] {
-        parse(text, startBlockIdx: 0)
+        parse(text, startBlockIdx: 0, isStreaming: false)
     }
 
-    public static func parse(_ text: String, startBlockIdx: Int) -> [MarkdownBlock] {
+    public static func parse(_ text: String, startBlockIdx: Int, isStreaming: Bool = false) -> [MarkdownBlock] {
         if text.isEmpty { return [] }
         let normalized = text.contains("\r")
             ? text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
             : text
         var blocks: [MarkdownBlock] = []
-        let lines = normalized.components(separatedBy: "\n")
+        var lines = normalized.components(separatedBy: "\n")
         var i = 0
         var blockIdx = startBlockIdx
         
@@ -230,6 +230,26 @@ public enum MarkdownParser {
                     i += 1
                     continue
                 }
+            }
+
+            // HTML <details>...</details> Collapsible Block
+            if MarkdownDetailsScanner.isDetailsTagStart(trimmed),
+               let parsedDetails = MarkdownDetailsScanner.parseBlock(lines: lines, startIndex: i, allowUnclosed: isStreaming) {
+                blocks.append(.details(
+                    id: "block-\(blockIdx)",
+                    summary: parsedDetails.summary,
+                    content: parsedDetails.content,
+                    isOpen: parsedDetails.isOpen,
+                    isClosed: parsedDetails.isClosed
+                ))
+                blockIdx += 1
+                if !parsedDetails.trailingTextAfterClose.isEmpty {
+                    lines[parsedDetails.endLineIndex] = parsedDetails.trailingTextAfterClose
+                    i = parsedDetails.endLineIndex
+                } else {
+                    i = parsedDetails.endLineIndex + 1
+                }
+                continue
             }
             
             // Table (with or without outer pipes when followed by separator row)
@@ -455,7 +475,7 @@ public enum MarkdownParser {
                     i += 1
                     continue
                 }
-                if nTrimmed.isEmpty || nTrimmed.hasPrefix(">") || nTrimmed.hasPrefix("```") || nTrimmed.hasPrefix("~~~") || nTrimmed.hasPrefix("$$") || nTrimmed.hasPrefix(#"\["#) || LaTeXDocumentConverter.matchTopLevelMathEnvOpen(nTrimmed) != nil || nTrimmed.hasPrefix("#") || nTrimmed == "---" || nTrimmed == "***" || nTrimmed == "___" || (nTrimmed.hasPrefix("|") && nTrimmed.hasSuffix("|")) || (nTrimmed.contains("|") && (i + 1 < lines.count) && isTableSeparatorLine(lines[i + 1])) || isBulletListItem(nTrimmed) || parseOrderedListItem(nTrimmed) != nil || parseStandaloneImage(nTrimmed) != nil || parseStandaloneAgentEmbed(nTrimmed) != nil || parseStandalonePluginCard(nTrimmed) != nil || parseStandaloneAutomationCard(nTrimmed) != nil {
+                if nTrimmed.isEmpty || nTrimmed.hasPrefix(">") || nTrimmed.hasPrefix("```") || nTrimmed.hasPrefix("~~~") || nTrimmed.hasPrefix("$$") || nTrimmed.hasPrefix(#"\["#) || LaTeXDocumentConverter.matchTopLevelMathEnvOpen(nTrimmed) != nil || nTrimmed.hasPrefix("#") || nTrimmed == "---" || nTrimmed == "***" || nTrimmed == "___" || MarkdownDetailsScanner.isDetailsTagStart(nTrimmed) || (nTrimmed.hasPrefix("|") && nTrimmed.hasSuffix("|")) || (nTrimmed.contains("|") && (i + 1 < lines.count) && isTableSeparatorLine(lines[i + 1])) || isBulletListItem(nTrimmed) || parseOrderedListItem(nTrimmed) != nil || parseStandaloneImage(nTrimmed) != nil || parseStandaloneAgentEmbed(nTrimmed) != nil || parseStandalonePluginCard(nTrimmed) != nil || parseStandaloneAutomationCard(nTrimmed) != nil {
                     break
                 }
                 paraLines.append(nextLine)
@@ -487,7 +507,10 @@ public enum MarkdownParser {
     }
 
     static func findImages(in text: String) -> [(alt: String, url: String, range: NSRange)] {
-        guard !text.isEmpty else { return [] }
+        guard !text.isEmpty,
+              text.contains("![") || text.range(of: "MEDIA:", options: .caseInsensitive) != nil else {
+            return []
+        }
         let codeSpans = text.contains("`") ? codeSpanIndexSet(in: text) : IndexSet()
         return MarkdownImageScanner.findImages(in: text, excluding: codeSpans).map {
             (alt: $0.alt, url: $0.url, range: $0.range)
@@ -529,7 +552,8 @@ public enum MarkdownParser {
     }
 
     static func findAgentEmbeds(in text: String) -> [(src: String, range: NSRange)] {
-        guard !text.isEmpty, let regex = agentEmbedRegex else { return [] }
+        guard text.range(of: "agent-embed", options: .caseInsensitive) != nil,
+              let regex = agentEmbedRegex else { return [] }
         let ns = text as NSString
         let full = NSRange(location: 0, length: ns.length)
         let codeSpans = text.contains("`") ? codeSpanIndexSet(in: text) : IndexSet()
@@ -1027,20 +1051,35 @@ public enum MarkdownParser {
         }
     }
     
-    private static let orderedListRegex = try? NSRegularExpression(
-        pattern: #"^(\d{1,9})[\.\)]\s+(.*)$"#
-    )
-    
     static func parseOrderedListItem(_ line: String) -> (number: Int, content: String)? {
-        guard let regex = orderedListRegex else { return nil }
-        let ns = line as NSString
-        guard let match = regex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) else {
+        guard let firstByte = line.utf8.first, firstByte >= 0x30 && firstByte <= 0x39 else {
             return nil
         }
-        let numStr = ns.substring(with: match.range(at: 1))
-        let contentStr = ns.substring(with: match.range(at: 2))
-        guard let num = Int(numStr) else { return nil }
-        return (number: num, content: contentStr)
+        var idx = line.startIndex
+        var digitCount = 0
+        var number = 0
+        while idx < line.endIndex {
+            let ch = line[idx]
+            guard ch.isASCII, let ascii = ch.asciiValue, ascii >= 0x30, ascii <= 0x39 else { break }
+            digitCount += 1
+            if digitCount > 9 { return nil }
+            number = number * 10 + Int(ascii - 0x30)
+            idx = line.index(after: idx)
+        }
+        guard digitCount >= 1, idx < line.endIndex else { return nil }
+        let delim = line[idx]
+        guard delim == "." || delim == ")" else { return nil }
+        idx = line.index(after: idx)
+        guard idx < line.endIndex else { return nil }
+        var wsCount = 0
+        while idx < line.endIndex, line[idx].isWhitespace, !line[idx].isNewline {
+            wsCount += 1
+            idx = line.index(after: idx)
+        }
+        guard wsCount >= 1 else { return nil }
+        let content = String(line[idx...])
+        if content.contains("\n") || content.contains("\r") { return nil }
+        return (number: number, content: content)
     }
     
     private static func appendOrderedListOrSplitImages(startIndex: Int, listItems: [String], into blocks: inout [MarkdownBlock], blockIdx: inout Int) {

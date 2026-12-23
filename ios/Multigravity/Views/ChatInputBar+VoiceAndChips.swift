@@ -529,42 +529,201 @@ struct InlineMicDictationButton: View {
     }
 }
 
-/// 微信同款「语音 / 键盘」一键切换圆钮
+/// 微信同款「语音 / 键盘」一键切换圆钮（原生 UIControl + 禁用隐式图层动画，
+/// 消除键盘收起或状态动画事务期间 SF Symbol 脱离圆框残留/重影的问题）。
 struct WeChatVoiceToggleButton: View {
     let isVoiceBarActive: Bool
     var size: CGFloat = 34
+    var isDisabled: Bool = false
     let onToggle: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
-        Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            onToggle()
-        } label: {
-            ZStack {
-                Circle()
-                    .fill(
-                        colorScheme == .dark
-                            ? Color(uiColor: .tertiarySystemBackground)
-                            : Color(uiColor: .secondarySystemBackground)
-                    )
-                    .frame(width: size, height: size)
-                    .overlay(
-                        Circle()
-                            .stroke(
-                                Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08),
-                                lineWidth: 0.8
-                            )
-                    )
-                Image(systemName: isVoiceBarActive ? "keyboard" : "waveform")
-                    .font(.system(size: size * 0.44, weight: .semibold))
-                    .foregroundColor(.primary)
-            }
-            .contentShape(Circle())
+        WeChatVoiceToggleButtonRepresentable(
+            isVoiceBarActive: isVoiceBarActive,
+            size: size,
+            isDisabled: isDisabled,
+            onToggle: onToggle
+        )
+        .frame(width: size, height: size)
+    }
+}
+
+private struct WeChatVoiceToggleButtonRepresentable: UIViewRepresentable {
+    let isVoiceBarActive: Bool
+    let size: CGFloat
+    let isDisabled: Bool
+    let onToggle: () -> Void
+
+    func makeUIView(context: Context) -> WeChatVoiceToggleControlView {
+        let view = WeChatVoiceToggleControlView()
+        view.configure(
+            isVoiceBarActive: isVoiceBarActive,
+            size: size,
+            isDisabled: isDisabled,
+            onToggle: onToggle
+        )
+        return view
+    }
+
+    func updateUIView(_ uiView: WeChatVoiceToggleControlView, context: Context) {
+        uiView.configure(
+            isVoiceBarActive: isVoiceBarActive,
+            size: size,
+            isDisabled: isDisabled,
+            onToggle: onToggle
+        )
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: WeChatVoiceToggleControlView, context: Context) -> CGSize? {
+        CGSize(width: size, height: size)
+    }
+}
+
+private final class WeChatVoiceToggleControlView: UIControl {
+    private let iconView = UIImageView()
+    private let haptic = UIImpactFeedbackGenerator(style: .light)
+
+    private var isVoiceBarActive = false
+    private var controlSize: CGFloat = 34
+    private var isToggleDisabled = false
+    private var onToggle: (() -> Void)?
+    private var cachedSymbolPointSize: CGFloat = 0
+    private var cachedMicImage: UIImage?
+    private var cachedKeyboardImage: UIImage?
+
+    override var isHighlighted: Bool {
+        didSet {
+            guard oldValue != isHighlighted else { return }
+            applyHighlightState()
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(isVoiceBarActive ? String(localized: "切换为键盘输入") : String(localized: "切换为按住说话"))
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        setupView()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setupView() {
+        isMultipleTouchEnabled = false
+        isExclusiveTouch = true
+        isAccessibilityElement = true
+        clipsToBounds = true
+        layer.cornerCurve = .circular
+
+        iconView.contentMode = .center
+        iconView.isUserInteractionEnabled = false
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(iconView)
+
+        NSLayoutConstraint.activate([
+            iconView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            iconView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            iconView.topAnchor.constraint(equalTo: topAnchor),
+            iconView.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+
+        addTarget(self, action: #selector(handleTouchUpInside), for: .touchUpInside)
+
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: WeChatVoiceToggleControlView, _) in
+            self.applyAppearance()
+        }
+        applyAppearance()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let radius = min(bounds.width, bounds.height) * 0.5
+        if abs(layer.cornerRadius - radius) > 0.25 {
+            layer.cornerRadius = radius
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            haptic.prepare()
+            applyAppearance()
+        }
+    }
+
+    func configure(
+        isVoiceBarActive: Bool,
+        size: CGFloat,
+        isDisabled: Bool,
+        onToggle: @escaping () -> Void
+    ) {
+        self.isVoiceBarActive = isVoiceBarActive
+        self.controlSize = size
+        self.isToggleDisabled = isDisabled
+        self.onToggle = onToggle
+        self.isEnabled = !isDisabled
+        if isDisabled && isHighlighted {
+            isHighlighted = false
+        }
+        applyAppearance()
+    }
+
+    @objc private func handleTouchUpInside() {
+        guard !isToggleDisabled else { return }
+        haptic.impactOccurred()
+        haptic.prepare()
+        onToggle?()
+    }
+
+    private func ensureSymbolImages(pointSize: CGFloat) {
+        guard abs(cachedSymbolPointSize - pointSize) > 0.1 || cachedMicImage == nil || cachedKeyboardImage == nil else {
+            return
+        }
+        cachedSymbolPointSize = pointSize
+        let config = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
+        cachedMicImage = UIImage(systemName: "mic", withConfiguration: config)?.withRenderingMode(.alwaysTemplate)
+        cachedKeyboardImage = UIImage(systemName: "keyboard", withConfiguration: config)?.withRenderingMode(.alwaysTemplate)
+    }
+
+    private func applyHighlightState() {
+        UIView.performWithoutAnimation {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            iconView.alpha = (isHighlighted && !isToggleDisabled) ? 0.55 : 1.0
+            CATransaction.commit()
+        }
+    }
+
+    private func applyAppearance() {
+        let isDark = traitCollection.userInterfaceStyle == .dark
+        let pointSize = controlSize * 0.44
+        ensureSymbolImages(pointSize: pointSize)
+
+        let bg: UIColor = isDark ? .tertiarySystemBackground : .secondarySystemBackground
+        let border = UIColor.label.withAlphaComponent(isDark ? 0.12 : 0.08)
+        let fg: UIColor = isToggleDisabled ? .tertiaryLabel : .label
+        let image = isVoiceBarActive ? cachedKeyboardImage : cachedMicImage
+
+        UIView.performWithoutAnimation {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            backgroundColor = bg
+            layer.borderColor = border.resolvedColor(with: traitCollection).cgColor
+            layer.borderWidth = 0.8
+            layer.cornerRadius = controlSize * 0.5
+            iconView.layer.removeAllAnimations()
+            if iconView.image !== image {
+                iconView.image = image
+            }
+            iconView.tintColor = fg
+            iconView.alpha = (isHighlighted && !isToggleDisabled) ? 0.55 : 1.0
+            CATransaction.commit()
+        }
+
+        accessibilityTraits = isToggleDisabled ? [.button, .notEnabled] : .button
+        accessibilityLabel = isToggleDisabled
+            ? String(localized: "语音通话中")
+            : (isVoiceBarActive ? String(localized: "切换为键盘输入") : String(localized: "切换为按住说话"))
     }
 }
 
@@ -574,6 +733,7 @@ struct WeChatHoldToTalkBar: View {
     let autoSendOnRelease: Bool
     var barHeight: CGFloat = 42
     var cornerRadius: CGFloat = 21
+    var isVisible: Bool = true
     let onStartDictation: () -> Void
     let onFinishDictation: (_ cancelled: Bool) -> Void
 
@@ -581,9 +741,11 @@ struct WeChatHoldToTalkBar: View {
         WeChatHoldToTalkBarRepresentable(
             isExternalDictating: dictationManager.isDictating && dictationManager.triggerSource == .inputBox,
             isExternalCancelling: dictationManager.isCancellingHold,
+            isFinalizing: dictationManager.isFinalizing,
             autoSendOnRelease: autoSendOnRelease,
             barHeight: barHeight,
             cornerRadius: cornerRadius,
+            isVisible: isVisible,
             onStartDictation: {
                 dictationManager.isCancellingHold = false
                 onStartDictation()
@@ -598,26 +760,34 @@ struct WeChatHoldToTalkBar: View {
         )
         .frame(maxWidth: .infinity)
         .frame(height: barHeight)
+        .allowsHitTesting(isVisible)
+        .accessibilityHidden(!isVisible)
     }
 }
 
 private struct WeChatHoldToTalkBarRepresentable: UIViewRepresentable {
     let isExternalDictating: Bool
     let isExternalCancelling: Bool
+    let isFinalizing: Bool
     let autoSendOnRelease: Bool
     let barHeight: CGFloat
     let cornerRadius: CGFloat
+    let isVisible: Bool
     let onStartDictation: () -> Void
     let onCancelStateChanged: (Bool) -> Void
     let onFinishDictation: (_ cancelled: Bool) -> Void
 
     func makeUIView(context: Context) -> WeChatHoldToTalkControlView {
         let view = WeChatHoldToTalkControlView()
+        let semantic: UISemanticContentAttribute = context.environment.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
+        view.semanticContentAttribute = semantic
         view.configure(
             cornerRadius: cornerRadius,
             autoSendOnRelease: autoSendOnRelease,
             externalDictating: isExternalDictating,
             externalCancelling: isExternalCancelling,
+            isFinalizing: isFinalizing,
+            isVisible: isVisible,
             onStartDictation: onStartDictation,
             onCancelStateChanged: onCancelStateChanged,
             onFinishDictation: onFinishDictation
@@ -626,11 +796,17 @@ private struct WeChatHoldToTalkBarRepresentable: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: WeChatHoldToTalkControlView, context: Context) {
+        let semantic: UISemanticContentAttribute = context.environment.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
+        if uiView.semanticContentAttribute != semantic {
+            uiView.semanticContentAttribute = semantic
+        }
         uiView.configure(
             cornerRadius: cornerRadius,
             autoSendOnRelease: autoSendOnRelease,
             externalDictating: isExternalDictating,
             externalCancelling: isExternalCancelling,
+            isFinalizing: isFinalizing,
+            isVisible: isVisible,
             onStartDictation: onStartDictation,
             onCancelStateChanged: onCancelStateChanged,
             onFinishDictation: onFinishDictation
@@ -647,11 +823,13 @@ private final class WeChatHoldToTalkControlView: UIView {
         case idle
         case recording
         case cancelling
+        case finalizing
     }
 
     private let cancelDragThreshold: CGFloat = -96
     private let contentStack = UIStackView()
     private let iconView = UIImageView()
+    private let spinner = UIActivityIndicatorView(style: .medium)
     private let titleLabel = UILabel()
 
     private let startHaptic = UIImpactFeedbackGenerator(style: .medium)
@@ -665,6 +843,7 @@ private final class WeChatHoldToTalkControlView: UIView {
     private var autoSendOnRelease = false
     private var externalDictating = false
     private var externalCancelling = false
+    private var isFinalizing = false
     private var onStartDictation: (() -> Void)?
     private var onCancelStateChanged: ((Bool) -> Void)?
     private var onFinishDictation: ((Bool) -> Void)?
@@ -723,12 +902,17 @@ private final class WeChatHoldToTalkControlView: UIView {
         iconView.isUserInteractionEnabled = false
         iconView.setContentHuggingPriority(.required, for: .horizontal)
 
+        spinner.hidesWhenStopped = true
+        spinner.transform = CGAffineTransform(scaleX: 0.78, y: 0.78)
+        spinner.isUserInteractionEnabled = false
+
         titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
         titleLabel.numberOfLines = 1
         titleLabel.adjustsFontSizeToFitWidth = true
-        titleLabel.minimumScaleFactor = 0.85
+        titleLabel.minimumScaleFactor = 0.68
         titleLabel.isUserInteractionEnabled = false
 
+        contentStack.addArrangedSubview(spinner)
         contentStack.addArrangedSubview(iconView)
         contentStack.addArrangedSubview(titleLabel)
         addSubview(contentStack)
@@ -765,27 +949,37 @@ private final class WeChatHoldToTalkControlView: UIView {
         autoSendOnRelease: Bool,
         externalDictating: Bool,
         externalCancelling: Bool,
+        isFinalizing: Bool,
+        isVisible: Bool,
         onStartDictation: @escaping () -> Void,
         onCancelStateChanged: @escaping (Bool) -> Void,
         onFinishDictation: @escaping (Bool) -> Void
     ) {
-        layer.cornerRadius = cornerRadius
         self.autoSendOnRelease = autoSendOnRelease
         self.externalDictating = externalDictating
         self.externalCancelling = externalCancelling
+        self.isFinalizing = isFinalizing
         self.onStartDictation = onStartDictation
         self.onCancelStateChanged = onCancelStateChanged
         self.onFinishDictation = onFinishDictation
+        UIView.performWithoutAnimation {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.cornerRadius = cornerRadius
+            isHidden = !isVisible
+            isUserInteractionEnabled = isVisible
+            CATransaction.commit()
+        }
         applyAppearance()
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         // Keep active hold-to-talk immune from enclosing pan/tap/swipe gesture hijacking.
-        return pressState == .idle
+        return pressState == .idle && !isFinalizing
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard activeTouch == nil, let touch = touches.first else { return }
+        guard !isFinalizing, activeTouch == nil, let touch = touches.first else { return }
         activeTouch = touch
         startGlobalY = touch.location(in: nil).y
         pressState = .recording
@@ -823,14 +1017,17 @@ private final class WeChatHoldToTalkControlView: UIView {
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let activeTouch, touches.contains(activeTouch) else { return }
+        // System interruptions (mic permission dialog, incoming call, control center, edge swipe)
+        // must always cancel instead of committing or auto-sending partial audio/drafts.
         finishCurrentPress(cancelled: true, fireReleaseHaptic: false)
     }
 
     private func finishCurrentPress(cancelled: Bool, fireReleaseHaptic: Bool) {
-        guard pressState != .idle else { return }
+        let wasActive = (pressState != .idle) || externalDictating
         activeTouch = nil
         pressState = .idle
         applyAppearance()
+        guard wasActive else { return }
         if fireReleaseHaptic {
             startHaptic.impactOccurred()
             startHaptic.prepare()
@@ -845,6 +1042,9 @@ private final class WeChatHoldToTalkControlView: UIView {
         if externalDictating {
             return externalCancelling ? .cancelling : .recording
         }
+        if isFinalizing {
+            return .finalizing
+        }
         return .idle
     }
 
@@ -857,38 +1057,72 @@ private final class WeChatHoldToTalkControlView: UIView {
         let fg: UIColor
         let icon: UIImage?
         let title: String
+        let showSpinner: Bool
 
         switch state {
         case .cancelling:
-            bg = UIColor.systemRed.withAlphaComponent(isDark ? 0.26 : 0.14)
+            bg = Self.opaqueTinted(.systemRed, alpha: isDark ? 0.26 : 0.14, traits: traitCollection)
             border = UIColor.systemRed.withAlphaComponent(0.55)
             fg = .systemRed
             icon = Self.cancelImage
             title = String(localized: "松开手指，取消发送")
+            showSpinner = false
         case .recording:
-            bg = UIColor.systemIndigo.withAlphaComponent(isDark ? 0.28 : 0.14)
+            bg = Self.opaqueTinted(.systemIndigo, alpha: isDark ? 0.28 : 0.14, traits: traitCollection)
             border = UIColor.systemIndigo.withAlphaComponent(0.45)
             fg = .systemIndigo
             icon = Self.waveformImage
             title = autoSendOnRelease
                 ? String(localized: "松开 发送 · 上滑取消")
                 : String(localized: "松开 转文字 · 上滑取消")
+            showSpinner = false
+        case .finalizing:
+            bg = Self.opaqueTinted(.systemIndigo, alpha: isDark ? 0.16 : 0.08, traits: traitCollection)
+            border = UIColor.systemIndigo.withAlphaComponent(0.32)
+            fg = .systemIndigo
+            icon = nil
+            title = String(localized: "正在整理语音…")
+            showSpinner = true
         case .idle:
             bg = isDark ? .tertiarySystemBackground : .secondarySystemBackground
             border = UIColor.label.withAlphaComponent(isDark ? 0.12 : 0.08)
             fg = .label
             icon = Self.micImage
             title = String(localized: "按住 说话")
+            showSpinner = false
         }
 
         backgroundColor = bg
         layer.borderColor = border.resolvedColor(with: traitCollection).cgColor
         layer.borderWidth = (state == .idle) ? 0.8 : 1.2
-        iconView.image = icon
-        iconView.tintColor = fg
+        if showSpinner {
+            iconView.isHidden = true
+            spinner.color = fg
+            if !spinner.isAnimating {
+                spinner.startAnimating()
+            }
+        } else {
+            if spinner.isAnimating {
+                spinner.stopAnimating()
+            }
+            iconView.isHidden = false
+            iconView.image = icon
+            iconView.tintColor = fg
+        }
         titleLabel.text = title
         titleLabel.textColor = fg
         accessibilityLabel = title
+    }
+
+    private static func opaqueTinted(_ tint: UIColor, alpha: CGFloat, traits: UITraitCollection) -> UIColor {
+        let base = UIColor.systemBackground.resolvedColor(with: traits)
+        let fg = tint.resolvedColor(with: traits)
+        var br: CGFloat = 0, bg: CGFloat = 0, bb: CGFloat = 0, ba: CGFloat = 1
+        var fr: CGFloat = 0, fgG: CGFloat = 0, fb: CGFloat = 0, fa: CGFloat = 1
+        base.getRed(&br, green: &bg, blue: &bb, alpha: &ba)
+        fg.getRed(&fr, green: &fgG, blue: &fb, alpha: &fa)
+        let inv = 1 - alpha
+        return UIColor(red: br * inv + fr * alpha, green: bg * inv + fgG * alpha, blue: bb * inv + fb * alpha, alpha: 1.0)
     }
 }
 
@@ -899,7 +1133,7 @@ struct DictationActiveBarHost: View {
     @State private var settings = AppSettings.shared
 
     private var isWeChatHoldOverlay: Bool {
-        (settings.wechatVoiceBarActive && dictationManager.triggerSource == .inputBox)
+        (settings.enableWeChatHoldToTalk && settings.wechatVoiceBarActive && dictationManager.triggerSource == .inputBox)
             || dictationManager.triggerSource == .floatingMic
     }
 
@@ -1108,6 +1342,7 @@ struct DictationActiveBar: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(.red)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                 Spacer(minLength: 0)
             } else if isFinalizingOnly {
                 ProgressView()
@@ -1117,6 +1352,7 @@ struct DictationActiveBar: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(.secondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                 Spacer(minLength: 0)
             } else if isHold {
                 waveformBars(levels: Array(levels.suffix(10)), barWidth: 2.5, spacing: 2, maxHeight: 16)
@@ -1243,11 +1479,10 @@ struct ChatSuggestedReplyChipsHost: View {
 }
 
 /// 建议回复气泡按钮：优先沿首行向右延伸（可把模型胶囊挤出可视区），占满整行后再折成多行完整展示，右上角带小叉；
-/// 默认开启「轻点直接发送」时轻点即发；关闭时短按填入输入框，长按 1.2 秒配合实时进度条防呆确认后直接发送。
 struct SuggestedReplyChipView: View {
     let text: String
     let isPredicted: Bool
-    var tapToSend: Bool = true
+    var tapToSend: Bool = false
     let onTapFill: () -> Void
     let onHoldSend: () -> Void
     let onDismiss: () -> Void
@@ -1394,7 +1629,11 @@ struct SuggestedReplyChipView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel(text)
-        .accessibilityHint(String(localized: "轻点填入输入框，长按 1.2 秒直接发送"))
+        .accessibilityHint(
+            tapToSend
+                ? String(localized: "轻点直接发送")
+                : String(localized: "轻点填入输入框，长按 1.2 秒直接发送")
+        )
         .accessibilityAction(named: String(localized: "填入输入框")) {
             onTapFill()
         }

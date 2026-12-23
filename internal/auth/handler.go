@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"antigravity-mobile/internal/e2ee"
+	"antigravity-mobile/internal/i18n"
 )
 
 const (
@@ -631,6 +633,104 @@ func (h *AuthHandler) CloudURLForRequest(r *http.Request) string {
 	return h.CloudURL()
 }
 
+// NormalizeShareBaseURL validates and normalizes an explicit public origin ("http(s)://host[:port]")
+// for guest share links. Returns "" if empty, malformed, contains userinfo, or uses another scheme.
+func NormalizeShareBaseURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || strings.TrimSpace(u.Hostname()) == "" {
+		return ""
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	return scheme + "://" + u.Host
+}
+
+func matchTrustedHTTPSOrigin(reqHost, rawOrigin string) (string, bool) {
+	reqHost = strings.TrimSpace(reqHost)
+	rawOrigin = strings.TrimSpace(rawOrigin)
+	if reqHost == "" || rawOrigin == "" {
+		return "", false
+	}
+	u, err := url.Parse(rawOrigin)
+	if err != nil || u.User != nil || !strings.EqualFold(u.Scheme, "https") {
+		return "", false
+	}
+	originHost := strings.Trim(strings.TrimSpace(u.Hostname()), "[]")
+	if originHost == "" || isLoopbackHostname(originHost) {
+		return "", false
+	}
+	reqHostname := reqHost
+	if h, _, err := net.SplitHostPort(reqHost); err == nil {
+		reqHostname = h
+	}
+	reqHostname = strings.Trim(strings.TrimSpace(reqHostname), "[]")
+	if !strings.EqualFold(reqHostname, originHost) || !sameOriginPort(u, reqHost) {
+		return "", false
+	}
+	return "https://" + u.Host, true
+}
+
+// ShareBaseURLForRequest resolves the canonical public base URL for single-conversation guest share links
+// without blindly trusting arbitrary Host or X-Forwarded-Proto headers (anti Host Header Injection):
+//  1. Explicit configured override (explicitBaseURL, e.g. MGY_SHARE_BASE_URL)
+//  2. Canonical HTTPS origin matching r.Host against trusted custom configs (DDNS_HOST, cfURL, MULTIGRAVITY_ALLOWED_ORIGINS)
+//  3. Active managed cloud/relay endpoint (CloudURLForRequest)
+//  4. Configured public HTTPS DDNS/custom domain (DDNS_HOST) when no cloud tunnel is active
+//  5. Local LAN URL fallback
+func (h *AuthHandler) ShareBaseURLForRequest(r *http.Request, explicitBaseURL string) string {
+	if norm := NormalizeShareBaseURL(explicitBaseURL); norm != "" {
+		return norm
+	}
+
+	h.mu.RLock()
+	ddnsHost := h.ddnsHost
+	port := h.port
+	ssl := h.ssl
+	nativeTLSPort := h.nativeTLSPort
+	cfURL := h.cfURL
+	h.mu.RUnlock()
+
+	if isPlaceholderCustomMgyURL(cfURL) {
+		cfURL = ""
+	}
+	ddnsHTTPSURL := ""
+	if ddnsHost != "" {
+		if dHost, _, dSSL, dURL, ok := ResolveCustomDomainEndpoint(ddnsHost, port, ssl, nativeTLSPort); ok && dSSL && dURL != "" && !isLoopbackHostname(dHost) {
+			ddnsHTTPSURL = dURL
+		}
+	}
+
+	if r != nil && strings.TrimSpace(r.Host) != "" {
+		if matched, ok := matchTrustedHTTPSOrigin(r.Host, ddnsHTTPSURL); ok {
+			return matched
+		}
+		if matched, ok := matchTrustedHTTPSOrigin(r.Host, cfURL); ok {
+			return matched
+		}
+		for _, env := range []string{"MULTIGRAVITY_ALLOWED_ORIGINS", "ALLOWED_ORIGINS"} {
+			for _, entry := range strings.Split(os.Getenv(env), ",") {
+				if matched, ok := matchTrustedHTTPSOrigin(r.Host, entry); ok {
+					return matched
+				}
+			}
+		}
+	}
+
+	if u := strings.TrimSpace(h.CloudURLForRequest(r)); u != "" {
+		return u
+	}
+	if ddnsHTTPSURL != "" {
+		return ddnsHTTPSURL
+	}
+	return strings.TrimSpace(h.LANURL())
+}
+
 // relayHost extracts the hostname from the configured cloud relay URL.
 func (h *AuthHandler) relayHost() string {
 	h.mu.RLock()
@@ -840,7 +940,7 @@ func (h *AuthHandler) GetEndpointsForDevice(e2eeReady bool) []EndpointInfo {
 // HandleEndpoints handles GET /api/v1/auth/endpoints to return candidate connection endpoints.
 func (h *AuthHandler) HandleEndpoints(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		writeAuthJSONError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "api.err.method_not_allowed")
 		return
 	}
 
@@ -850,9 +950,7 @@ func (h *AuthHandler) HandleEndpoints(w http.ResponseWriter, r *http.Request) {
 	rateKey := RateLimitKeyIP(clientIP)
 	if h.endpointsLimiter != nil && !h.endpointsLimiter.Allow("endpoints:"+rateKey, 60, time.Minute) {
 		w.Header().Set("Retry-After", "60")
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusTooManyRequests)
-		json.NewEncoder(w).Encode(map[string]string{"error": "too many requests"})
+		writeAuthJSONError(w, r, http.StatusTooManyRequests, "too_many_requests", "api.err.too_many_requests")
 		return
 	}
 
@@ -911,26 +1009,46 @@ func (h *AuthHandler) isAuthenticated(r *http.Request) bool {
 	return true
 }
 
-// requestIsHTTPS reports whether the client reached us over HTTPS (directly or via a TLS-terminating
-// proxy/tunnel). The Secure cookie flag must follow the request, not the gateway's primary endpoint:
-// browsers silently drop Secure cookies received over plain-HTTP LAN access.
-func requestIsHTTPS(r *http.Request) bool {
+// IsRequestHTTPS reports whether the client reached us over HTTPS (directly or via a TLS-terminating
+// proxy/tunnel). The Secure cookie flag and HSTS header must follow the request, not the gateway's
+// primary endpoint: browsers silently drop Secure cookies received over plain-HTTP LAN access.
+func IsRequestHTTPS(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
 	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
 		return true
 	}
 	return strings.Contains(strings.ToLower(r.Header.Get("CF-Visitor")), `"scheme":"https"`)
 }
 
+func requestIsHTTPS(r *http.Request) bool {
+	return IsRequestHTTPS(r)
+}
+
 // RequestAuthorized reports whether r would pass AuthMiddleware on a protected route:
 // genuine localhost, trusted LAN (when enabled), the admin token, or a valid paired-device token.
-// It lets whitelisted HTML entry points decide between serving the app and a pairing page.
+// Scoped guest share sessions are intentionally excluded so guests never receive host-only
+// topology headers (X-Antigravity-Lan-URL / X-Antigravity-Cloud-URL) or desktop workbench pages.
 func (h *AuthHandler) RequestAuthorized(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
+	if _, isGuest := GuestShareFromContext(r.Context()); isGuest {
+		return false
+	}
 	e2eeDevID := e2ee.DecryptedDeviceID(r.Context())
+	if strings.HasPrefix(e2eeDevID, GuestDevicePrefix) {
+		return false
+	}
 	if dev, ok := DeviceFromContext(r.Context()); ok && dev != nil && dev.DeviceID != "" {
+		if dev.Platform == "guest" || strings.HasPrefix(dev.DeviceID, GuestDevicePrefix) {
+			return false
+		}
 		return e2eeDevID == "" || dev.DeviceID == e2eeDevID
+	}
+	if strings.HasPrefix(ExtractToken(r), GuestTokenPrefix) {
+		return false
 	}
 	if e2eeDevID != "" {
 		return h.hasValidToken(r)
@@ -989,7 +1107,7 @@ func (h *AuthHandler) allowPairAttempt(r *http.Request) bool {
 // HandlePair handles POST /api/v1/auth/pair.
 func (h *AuthHandler) HandlePair(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		writeAuthJSONError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "api.err.method_not_allowed")
 		return
 	}
 	setJSONReadDeadline(w)
@@ -997,17 +1115,13 @@ func (h *AuthHandler) HandlePair(w http.ResponseWriter, r *http.Request) {
 	// Enforce rate limit BEFORE decoding untrusted JSON body so malformed/oversized payloads cannot bypass throttling.
 	if !h.allowPairAttempt(r) {
 		w.Header().Set("Retry-After", "60")
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusTooManyRequests)
-		json.NewEncoder(w).Encode(map[string]string{"error": "too many pairing attempts"})
+		writeAuthJSONError(w, r, http.StatusTooManyRequests, "too_many_pairing", "api.err.too_many_pairing")
 		return
 	}
 
 	var req PairRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, maxAuthJSONBodyBytes)).Decode(&req); err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(map[string]string{"error": "invalid json body"})
+		writeAuthJSONError(w, r, http.StatusBadRequest, "invalid_json", "api.err.invalid_json")
 		return
 	}
 
@@ -1042,17 +1156,18 @@ func (h *AuthHandler) HandlePair(w http.ResponseWriter, r *http.Request) {
 // It runs the exact same rate limiting, pairing code validation, and device credential issuance
 // as HandlePair, while deriving the persistent per-device E2EE key directly from clientPubB64.
 func (h *AuthHandler) PairFromEncryptedPayload(rawBody []byte, clientPubB64 string, r *http.Request) ([]byte, string, int, error) {
+	lang := resolveAuthRequestLang(r)
 	if !h.allowPairAttempt(r) {
-		errJSON, _ := json.Marshal(map[string]string{"error": "too many pairing attempts"})
+		errJSON, _ := json.Marshal(map[string]string{"code": "too_many_pairing", "error": i18n.CatFor(lang, "api.err.too_many_pairing")})
 		return errJSON, "", http.StatusTooManyRequests, nil
 	}
 	if len(rawBody) > maxAuthJSONBodyBytes {
-		errJSON, _ := json.Marshal(map[string]string{"error": "invalid json body"})
+		errJSON, _ := json.Marshal(map[string]string{"code": "invalid_json", "error": i18n.CatFor(lang, "api.err.invalid_json")})
 		return errJSON, "", http.StatusBadRequest, nil
 	}
 	var req PairRequest
 	if err := json.Unmarshal(rawBody, &req); err != nil {
-		errJSON, _ := json.Marshal(map[string]string{"error": "invalid json body"})
+		errJSON, _ := json.Marshal(map[string]string{"code": "invalid_json", "error": i18n.CatFor(lang, "api.err.invalid_json")})
 		return errJSON, "", http.StatusBadRequest, nil
 	}
 	resp, status, errMsg, _ := h.executePair(req, clientPubB64, r)
@@ -1197,7 +1312,7 @@ func (h *AuthHandler) executePair(req PairRequest, envelopeClientPub string, r *
 // E2EE key silently over LAN or legacy Cloudflare Tunnel without re-scanning a QR code.
 func (h *AuthHandler) HandleE2EEUpgrade(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		writeAuthJSONError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "api.err.method_not_allowed")
 		return
 	}
 	setJSONReadDeadline(w)
@@ -1205,7 +1320,7 @@ func (h *AuthHandler) HandleE2EEUpgrade(w http.ResponseWriter, r *http.Request) 
 	if BearerToken(r) == "" && !CookieWriteCSRFOK(r) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)
-		json.NewEncoder(w).Encode(map[string]string{"error": "forbidden: cross-origin request rejected"})
+		_ = json.NewEncoder(w).Encode(map[string]string{"code": "cross_origin_rejected", "error": i18n.CatFor(resolveAuthRequestLang(r), "api.err.cross_origin_rejected")})
 		return
 	}
 
@@ -1224,9 +1339,7 @@ func (h *AuthHandler) HandleE2EEUpgrade(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if targetDev == nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusForbidden)
-		json.NewEncoder(w).Encode(map[string]string{"error": "paired device token required for e2ee upgrade"})
+		writeAuthJSONError(w, r, http.StatusForbidden, "e2ee_paired_required", "api.err.e2ee_paired_required")
 		return
 	}
 
@@ -1236,9 +1349,7 @@ func (h *AuthHandler) HandleE2EEUpgrade(w http.ResponseWriter, r *http.Request) 
 	upgradeCb := h.onDeviceE2EEUpgraded
 	h.mu.RUnlock()
 	if id == nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		json.NewEncoder(w).Encode(map[string]string{"error": "e2ee not initialized"})
+		writeAuthJSONError(w, r, http.StatusServiceUnavailable, "e2ee_not_init", "api.err.e2ee_not_init")
 		return
 	}
 
@@ -1246,31 +1357,23 @@ func (h *AuthHandler) HandleE2EEUpgrade(w http.ResponseWriter, r *http.Request) 
 		ClientPub string `json:"client_pub"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, maxAuthJSONBodyBytes)).Decode(&req); err != nil || strings.TrimSpace(req.ClientPub) == "" {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(map[string]string{"error": "client_pub is required"})
+		writeAuthJSONError(w, r, http.StatusBadRequest, "client_pub_required", "api.err.client_pub_required")
 		return
 	}
 
 	shared, err := id.ECDH(req.ClientPub)
 	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
-		json.NewEncoder(w).Encode(map[string]string{"error": "invalid client_pub"})
+		writeAuthJSONError(w, r, http.StatusBadRequest, "invalid_client_pub", "api.err.invalid_client_pub")
 		return
 	}
 	salt, err := e2ee.RandomBytes(16)
 	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(map[string]string{"error": "rng failure"})
+		writeAuthJSONError(w, r, http.StatusInternalServerError, "rng_failed", "api.err.rng_failed")
 		return
 	}
 	devKey := e2ee.DeriveDeviceKey(shared, salt, targetDev.DeviceID)
 	if err := h.store.SetDeviceE2EEKey(targetDev.DeviceID, devKey); err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(map[string]string{"error": "failed to persist e2ee key"})
+		writeAuthJSONError(w, r, http.StatusInternalServerError, "e2ee_persist_failed", "api.err.e2ee_persist_failed")
 		return
 	}
 
@@ -1315,7 +1418,7 @@ func clearDeviceCookie(w http.ResponseWriter, r *http.Request) {
 // revokes that device's credential in AuthStore.
 func (h *AuthHandler) HandleLogout(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		writeAuthJSONError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "api.err.method_not_allowed")
 		return
 	}
 	setJSONReadDeadline(w)
@@ -1323,7 +1426,7 @@ func (h *AuthHandler) HandleLogout(w http.ResponseWriter, r *http.Request) {
 		auditWarn("CSRF_REJECTED", "action", "logout", "ip", CleanIP(r.RemoteAddr), "origin", r.Header.Get("Origin"))
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)
-		json.NewEncoder(w).Encode(map[string]string{"error": "forbidden: cross-origin request rejected"})
+		_ = json.NewEncoder(w).Encode(map[string]string{"code": "cross_origin_rejected", "error": i18n.CatFor(resolveAuthRequestLang(r), "api.err.cross_origin_rejected")})
 		return
 	}
 
@@ -1333,20 +1436,16 @@ func (h *AuthHandler) HandleLogout(w http.ResponseWriter, r *http.Request) {
 		if e2eeDevID != "" {
 			if adminTok := GetAdminToken(); adminTok != "" && ConstantTimeTokenEquals(token, adminTok) {
 				auditWarn("AUTH_FAILURE", "action", "logout", "reason", "e2ee_device_mismatch", "e2ee_device", e2eeDevID, "auth_device", "admin-local", "ip", CleanIP(r.RemoteAddr))
-				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("X-Mgy-Error", "invalid_auth")
-				w.WriteHeader(http.StatusUnauthorized)
-				json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized: credential does not match E2EE device identity"})
+				writeAuthJSONError(w, r, http.StatusUnauthorized, "e2ee_device_mismatch", "api.err.e2ee_device_mismatch")
 				return
 			}
 		}
 		if dev, ok := h.store.ValidateToken(token); ok && dev != nil {
 			if e2eeDevID != "" && dev.DeviceID != e2eeDevID {
 				auditWarn("AUTH_FAILURE", "action", "logout", "reason", "e2ee_device_mismatch", "e2ee_device", e2eeDevID, "auth_device", dev.DeviceID, "ip", CleanIP(r.RemoteAddr))
-				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("X-Mgy-Error", "invalid_auth")
-				w.WriteHeader(http.StatusUnauthorized)
-				json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized: credential does not match E2EE device identity"})
+				writeAuthJSONError(w, r, http.StatusUnauthorized, "e2ee_device_mismatch", "api.err.e2ee_device_mismatch")
 				return
 			}
 			removedID = dev.DeviceID
@@ -1368,7 +1467,7 @@ func (h *AuthHandler) HandleLogout(w http.ResponseWriter, r *http.Request) {
 // It allows a paired device to revoke its own pairing, or an admin to unpair a specified device.
 func (h *AuthHandler) HandleUnpair(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		writeAuthJSONError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "api.err.method_not_allowed")
 		return
 	}
 	setJSONReadDeadline(w)
@@ -1376,7 +1475,7 @@ func (h *AuthHandler) HandleUnpair(w http.ResponseWriter, r *http.Request) {
 		auditWarn("CSRF_REJECTED", "action", "unpair", "ip", CleanIP(r.RemoteAddr), "origin", r.Header.Get("Origin"))
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)
-		json.NewEncoder(w).Encode(map[string]string{"error": "forbidden: cross-origin request rejected"})
+		_ = json.NewEncoder(w).Encode(map[string]string{"code": "cross_origin_rejected", "error": i18n.CatFor(resolveAuthRequestLang(r), "api.err.cross_origin_rejected")})
 		return
 	}
 
@@ -1415,9 +1514,7 @@ func (h *AuthHandler) HandleUnpair(w http.ResponseWriter, r *http.Request) {
 			clearDeviceCookie(w, r)
 		}
 		auditWarn("AUTH_FAILURE", "action", "unpair", "reason", "missing_token", "ip", CleanIP(r.RemoteAddr))
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusUnauthorized)
-		json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized: missing authentication token"})
+		writeAuthJSONError(w, r, http.StatusUnauthorized, "missing_token", "api.err.missing_token")
 		return
 	}
 
@@ -1438,10 +1535,8 @@ func (h *AuthHandler) HandleUnpair(w http.ResponseWriter, r *http.Request) {
 	if e2eeDevID != "" {
 		if adminTok := GetAdminToken(); adminTok != "" && ConstantTimeTokenEquals(token, adminTok) {
 			auditWarn("AUTH_FAILURE", "action", "unpair", "reason", "e2ee_device_mismatch", "e2ee_device", e2eeDevID, "auth_device", "admin-local", "ip", CleanIP(r.RemoteAddr))
-			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("X-Mgy-Error", "invalid_auth")
-			w.WriteHeader(http.StatusUnauthorized)
-			json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized: credential does not match E2EE device identity"})
+			writeAuthJSONError(w, r, http.StatusUnauthorized, "e2ee_device_mismatch", "api.err.e2ee_device_mismatch")
 			return
 		}
 	}
@@ -1452,18 +1547,14 @@ func (h *AuthHandler) HandleUnpair(w http.ResponseWriter, r *http.Request) {
 			clearDeviceCookie(w, r)
 		}
 		auditWarn("AUTH_FAILURE", "action", "unpair", "reason", "invalid_token", "ip", CleanIP(r.RemoteAddr))
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusUnauthorized)
-		json.NewEncoder(w).Encode(map[string]string{"error": "invalid or expired token"})
+		writeAuthJSONError(w, r, http.StatusUnauthorized, "invalid_token", "api.err.invalid_token")
 		return
 	}
 
 	if e2eeDevID != "" && device.DeviceID != e2eeDevID {
 		auditWarn("AUTH_FAILURE", "action", "unpair", "reason", "e2ee_device_mismatch", "e2ee_device", e2eeDevID, "auth_device", device.DeviceID, "ip", CleanIP(r.RemoteAddr))
-		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-Mgy-Error", "invalid_auth")
-		w.WriteHeader(http.StatusUnauthorized)
-		json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized: credential does not match E2EE device identity"})
+		writeAuthJSONError(w, r, http.StatusUnauthorized, "e2ee_device_mismatch", "api.err.e2ee_device_mismatch")
 		return
 	}
 
@@ -1471,9 +1562,7 @@ func (h *AuthHandler) HandleUnpair(w http.ResponseWriter, r *http.Request) {
 	if targetID != "" && targetID != device.DeviceID && !h.isAuthorizedAdmin(r) {
 		auditWarn("AUTH_FAILURE", "action", "unpair", "reason", "forbidden_target_mismatch",
 			"device_id", device.DeviceID, "target", targetID, "ip", CleanIP(r.RemoteAddr))
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusForbidden)
-		json.NewEncoder(w).Encode(map[string]string{"error": "forbidden: cannot unpair another device"})
+		writeAuthJSONError(w, r, http.StatusForbidden, "cannot_unpair_other", "api.err.cannot_unpair_other")
 		return
 	}
 
@@ -1499,9 +1588,7 @@ func (h *AuthHandler) HandleUnpair(w http.ResponseWriter, r *http.Request) {
 func (h *AuthHandler) HandleDevices(w http.ResponseWriter, r *http.Request) {
 	if !h.isAuthorizedAdmin(r) {
 		auditWarn("AUTH_FAILURE", "action", "devices_management", "ip", CleanIP(r.RemoteAddr), "path", r.URL.Path)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusUnauthorized)
-		json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized"})
+		writeAuthJSONError(w, r, http.StatusUnauthorized, "unauthorized", "api.err.unauthorized")
 		return
 	}
 
@@ -1539,9 +1626,7 @@ func (h *AuthHandler) HandleDevices(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if targetID == "" {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadRequest)
-			json.NewEncoder(w).Encode(map[string]string{"error": "device_id is required, or use id=all"})
+			writeAuthJSONError(w, r, http.StatusBadRequest, "device_id_or_all_required", "api.err.device_id_or_all_required")
 			return
 		}
 
@@ -1563,14 +1648,14 @@ func (h *AuthHandler) HandleDevices(w http.ResponseWriter, r *http.Request) {
 		})
 
 	default:
-		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		writeAuthJSONError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "api.err.method_not_allowed")
 	}
 }
 
 // HandleNewPairingSession handles POST /api/v1/auth/session to generate a new pairing code.
 func (h *AuthHandler) HandleNewPairingSession(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		writeAuthJSONError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "api.err.method_not_allowed")
 		return
 	}
 	setJSONReadDeadline(w)
@@ -1580,9 +1665,7 @@ func (h *AuthHandler) HandleNewPairingSession(w http.ResponseWriter, r *http.Req
 	if h.sessionLimiter != nil && !h.sessionLimiter.Allow("session:"+rateKey, 5, time.Minute) {
 		auditWarn("RATE_LIMIT", "action", "session", "ip", clientIP, "subnet", rateKey)
 		w.Header().Set("Retry-After", "60")
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusTooManyRequests)
-		json.NewEncoder(w).Encode(map[string]string{"error": "too many pairing session requests"})
+		writeAuthJSONError(w, r, http.StatusTooManyRequests, "too_many_pairing_sessions", "api.err.too_many_pairing_sessions")
 		return
 	}
 
@@ -1759,7 +1842,7 @@ func (h *AuthHandler) isAuthorizedAdmin(r *http.Request) bool {
 // for a single-use ticket, so the real token never appears in query strings.
 func (h *AuthHandler) HandleWSTicket(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		writeAuthJSONError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "api.err.method_not_allowed")
 		return
 	}
 	setJSONReadDeadline(w)
@@ -1770,11 +1853,18 @@ func (h *AuthHandler) HandleWSTicket(w http.ResponseWriter, r *http.Request) {
 	proxied := IsProxiedRequest(r)
 
 	e2eeDevID := e2ee.DecryptedDeviceID(r.Context())
-	isGuestBearer := strings.HasPrefix(BearerToken(r), GuestTokenPrefix) || strings.HasPrefix(e2eeDevID, GuestDevicePrefix)
+	isGuestCred := strings.HasPrefix(BearerToken(r), GuestTokenPrefix) ||
+		strings.HasPrefix(e2eeDevID, GuestDevicePrefix) ||
+		strings.HasPrefix(ExtractToken(r), GuestTokenPrefix)
+	if !isGuestCred {
+		if c, err := r.Cookie(DeviceCookieName); err == nil && strings.HasPrefix(strings.TrimSpace(c.Value), GuestTokenPrefix) {
+			isGuestCred = true
+		}
+	}
 	// Check if genuinely from localhost (no pairing required) or trusted LAN, gated by
 	// ImplicitTrustRequestOK, !IsProxiedRequest, and no relay/E2EE outer envelope to defeat
-	// DNS rebinding, CSRF, reverse-proxy spoofing, and E2EE identity escalation.
-	implicitOK := ImplicitTrustRequestOK(r) && e2eeDevID == "" && !e2ee.IsRelayTransport(r.Context()) && !isGuestBearer
+	// DNS rebinding, CSRF, reverse-proxy spoofing, E2EE identity escalation, and guest cookie escalation.
+	implicitOK := ImplicitTrustRequestOK(r) && e2eeDevID == "" && !e2ee.IsRelayTransport(r.Context()) && !isGuestCred
 	isLocalhost := implicitOK && IsLoopbackAddr(r.RemoteAddr) && !proxied
 	isTrustedLAN := implicitOK && policy.TrustLAN && IsPrivateLANAddr(r.RemoteAddr) && !proxied
 
@@ -1786,16 +1876,12 @@ func (h *AuthHandler) HandleWSTicket(w http.ResponseWriter, r *http.Request) {
 		if h.wsTicketLimiter != nil && !h.wsTicketLimiter.Allow("wsticket:"+deviceID, 60, time.Minute) {
 			auditWarn("RATE_LIMIT", "action", "wsticket", "ip", clientIP, "device_id", deviceID)
 			w.Header().Set("Retry-After", "60")
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusTooManyRequests)
-			json.NewEncoder(w).Encode(map[string]string{"error": "too many ticket requests"})
+			writeAuthJSONError(w, r, http.StatusTooManyRequests, "too_many_tickets", "api.err.too_many_tickets")
 			return
 		}
 		ticket, err := h.store.IssueWSTicket(deviceID)
 		if err != nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusInternalServerError)
-			json.NewEncoder(w).Encode(map[string]string{"error": "failed to generate ticket"})
+			writeAuthJSONError(w, r, http.StatusInternalServerError, "ticket_gen_failed", "api.err.ticket_gen_failed")
 			return
 		}
 
@@ -1812,7 +1898,7 @@ func (h *AuthHandler) HandleWSTicket(w http.ResponseWriter, r *http.Request) {
 		auditWarn("CSRF_REJECTED", "action", "issue_wsticket", "ip", CleanIP(r.RemoteAddr), "origin", r.Header.Get("Origin"))
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)
-		json.NewEncoder(w).Encode(map[string]string{"error": "forbidden: cross-origin request rejected"})
+		_ = json.NewEncoder(w).Encode(map[string]string{"code": "cross_origin_rejected", "error": i18n.CatFor(resolveAuthRequestLang(r), "api.err.cross_origin_rejected")})
 		return
 	}
 
@@ -1821,15 +1907,11 @@ func (h *AuthHandler) HandleWSTicket(w http.ResponseWriter, r *http.Request) {
 		// Unauthenticated callers use the public limiter so they can never fill wsTicketLimiter.
 		if h.limiter != nil && !h.limiter.Allow("wsticket-unauth:"+rateKey, 30, time.Minute) {
 			w.Header().Set("Retry-After", "60")
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusTooManyRequests)
-			json.NewEncoder(w).Encode(map[string]string{"error": "too many ticket requests"})
+			writeAuthJSONError(w, r, http.StatusTooManyRequests, "too_many_tickets", "api.err.too_many_tickets")
 			return
 		}
 		auditWarn("AUTH_FAILURE", "action", "issue_wsticket", "reason", "missing_token", "ip", CleanIP(r.RemoteAddr))
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusUnauthorized)
-		json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized: missing token"})
+		writeAuthJSONError(w, r, http.StatusUnauthorized, "missing_token", "api.err.missing_token")
 		return
 	}
 
@@ -1837,35 +1919,38 @@ func (h *AuthHandler) HandleWSTicket(w http.ResponseWriter, r *http.Request) {
 	if adminTok := GetAdminToken(); adminTok != "" && ConstantTimeTokenEquals(token, adminTok) {
 		if e2eeDevID != "" || e2ee.IsRelayTransport(r.Context()) {
 			auditWarn("AUTH_FAILURE", "action", "issue_wsticket", "reason", "e2ee_admin_token_rejected", "e2ee_device", e2eeDevID, "ip", CleanIP(r.RemoteAddr))
-			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("X-Mgy-Error", "invalid_auth")
-			w.WriteHeader(http.StatusUnauthorized)
-			json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized: credential does not match E2EE device identity"})
+			writeAuthJSONError(w, r, http.StatusUnauthorized, "e2ee_device_mismatch", "api.err.e2ee_device_mismatch")
 			return
 		}
 		issueDeviceID = "admin-local"
 	} else if strings.HasPrefix(token, GuestTokenPrefix) {
 		sh, reason := h.store.GuestShares().ValidateGuestToken(token)
 		if sh == nil {
+			if h.limiter != nil && !h.limiter.Allow("wsticket-unauth:"+rateKey, 30, time.Minute) {
+				w.Header().Set("Retry-After", "60")
+				writeAuthJSONError(w, r, http.StatusTooManyRequests, "too_many_tickets", "api.err.too_many_tickets")
+				return
+			}
 			auditWarn("AUTH_FAILURE", "action", "issue_wsticket", "reason", "invalid_guest_token", "ip", CleanIP(r.RemoteAddr))
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized: invalid or revoked share token"})
+			writeAuthJSONError(w, r, http.StatusUnauthorized, "revoked_share_token", "api.err.revoked_share_token")
 			return
 		}
 		if reason == "share_expired" || sh.Status != GuestShareStatusActive {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("X-Mgy-Error", "share_expired")
 			w.WriteHeader(http.StatusGone)
-			json.NewEncoder(w).Encode(map[string]string{"error": "share_expired", "status": GuestShareStatusExpired})
+			json.NewEncoder(w).Encode(map[string]string{
+				"error":   "share_expired",
+				"status":  GuestShareStatusExpired,
+				"message": GuestShareExpiredMessage(resolveAuthRequestLang(r)),
+			})
 			return
 		}
 		if e2eeDevID != "" && sh.GuestDeviceID != e2eeDevID {
 			auditWarn("AUTH_FAILURE", "action", "issue_wsticket", "reason", "e2ee_guest_mismatch", "e2ee_device", e2eeDevID, "guest_device", sh.GuestDeviceID, "ip", CleanIP(r.RemoteAddr))
-			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("X-Mgy-Error", "invalid_auth")
-			w.WriteHeader(http.StatusUnauthorized)
-			json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized: credential does not match E2EE guest identity"})
+			writeAuthJSONError(w, r, http.StatusUnauthorized, "e2ee_guest_mismatch", "api.err.e2ee_guest_mismatch")
 			return
 		}
 		issueDeviceID = sh.GuestDeviceID
@@ -1874,23 +1959,17 @@ func (h *AuthHandler) HandleWSTicket(w http.ResponseWriter, r *http.Request) {
 		if !ok || dev == nil {
 			if h.limiter != nil && !h.limiter.Allow("wsticket-unauth:"+rateKey, 30, time.Minute) {
 				w.Header().Set("Retry-After", "60")
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusTooManyRequests)
-				json.NewEncoder(w).Encode(map[string]string{"error": "too many ticket requests"})
+				writeAuthJSONError(w, r, http.StatusTooManyRequests, "too_many_tickets", "api.err.too_many_tickets")
 				return
 			}
 			auditWarn("AUTH_FAILURE", "action", "issue_wsticket", "reason", "invalid_token", "ip", CleanIP(r.RemoteAddr))
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized: invalid token"})
+			writeAuthJSONError(w, r, http.StatusUnauthorized, "invalid_token", "api.err.invalid_token")
 			return
 		}
 		if e2eeDevID != "" && dev.DeviceID != e2eeDevID {
 			auditWarn("AUTH_FAILURE", "action", "issue_wsticket", "reason", "e2ee_device_mismatch", "e2ee_device", e2eeDevID, "auth_device", dev.DeviceID, "ip", CleanIP(r.RemoteAddr))
-			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("X-Mgy-Error", "invalid_auth")
-			w.WriteHeader(http.StatusUnauthorized)
-			json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized: credential does not match E2EE device identity"})
+			writeAuthJSONError(w, r, http.StatusUnauthorized, "e2ee_device_mismatch", "api.err.e2ee_device_mismatch")
 			return
 		}
 		issueDeviceID = dev.DeviceID
@@ -1901,17 +1980,13 @@ func (h *AuthHandler) HandleWSTicket(w http.ResponseWriter, r *http.Request) {
 	if h.wsTicketLimiter != nil && !h.wsTicketLimiter.Allow("wsticket:dev:"+issueDeviceID, 60, time.Minute) {
 		auditWarn("RATE_LIMIT", "action", "wsticket", "ip", clientIP, "device_id", issueDeviceID)
 		w.Header().Set("Retry-After", "60")
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusTooManyRequests)
-		json.NewEncoder(w).Encode(map[string]string{"error": "too many ticket requests"})
+		writeAuthJSONError(w, r, http.StatusTooManyRequests, "too_many_tickets", "api.err.too_many_tickets")
 		return
 	}
 
 	ticket, err := h.store.IssueWSTicket(issueDeviceID)
 	if err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusInternalServerError)
-		json.NewEncoder(w).Encode(map[string]string{"error": "failed to generate ticket"})
+		writeAuthJSONError(w, r, http.StatusInternalServerError, "ticket_gen_failed", "api.err.ticket_gen_failed")
 		return
 	}
 

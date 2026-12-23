@@ -1,6 +1,8 @@
 package com.antigravity.mobile.ui.screen
 
 import com.antigravity.mobile.ui.util.loc
+import com.antigravity.mobile.ui.util.requestFocusSafely
+import com.antigravity.mobile.ui.viewmodel.SendDeliveryOverride
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.runtime.snapshotFlow
@@ -340,12 +342,15 @@ internal fun BoxScope.ChatScreenModalsAndOverlays(host: ChatScreenUiHost) {
         }
     }
 
+    val rootBrowserCascadeId = uiState.parentConversationId?.takeIf { it.isNotBlank() } ?: uiState.cascadeId
+
     // MCP 工具与技能看板 / 全局后台任务中心
     if (showMcpSkillsSheet) {
         val hasAnyBgTasks = uiState.runningTasks.isNotEmpty() || uiState.globalBackgroundTasks.isNotEmpty()
         McpSkillsSheet(
             initialTab = mcpSkillsInitialTabOverride ?: if (hasAnyBgTasks) McpSkillsTab.TASKS else McpSkillsTab.MCP,
             currentConversationId = uiState.cascadeId,
+            rootConversationId = rootBrowserCascadeId,
             hasActiveSwarm = uiState.swarmBrief?.active == true,
             onSelectConversation = { targetId, targetTitle ->
                 openSubagent(
@@ -362,6 +367,9 @@ internal fun BoxScope.ChatScreenModalsAndOverlays(host: ChatScreenUiHost) {
                 showMcpSkillsSheet = false
                 mcpSkillsInitialTabOverride = null
                 onCreateAutomationWithPrompt()
+            },
+            onAddElementQuote = { snippet ->
+                viewModel.addQuote(snippet)
             },
             onDismiss = {
                 showMcpSkillsSheet = false
@@ -595,8 +603,13 @@ internal fun BoxScope.ChatScreenModalsAndOverlays(host: ChatScreenUiHost) {
             rawError = uiState.errorMessage.orEmpty(),
             onDismiss = { showErrorTroubleshootSheet = false },
             onRetry = {
-                viewModel.clearError()
-                viewModel.retryLoadMessages()
+                if (uiState.failedDocumentDownload != null) {
+                    showErrorTroubleshootSheet = false
+                    viewModel.retryFailedDocumentDownload()
+                } else {
+                    viewModel.clearError()
+                    viewModel.retryLoadMessages()
+                }
             },
             onStartNewSession = {
                 viewModel.clearError()
@@ -682,6 +695,7 @@ internal fun BoxScope.ChatScreenModalsAndOverlays(host: ChatScreenUiHost) {
                 showSendQueuedNowConfirmDialog = false
                 queuedItemToSendNow = null
                 pendingSendAllMergedConfirm = false
+                pendingForceImmediateDraftConfirm = false
             },
             title = {
                 Text(
@@ -702,12 +716,18 @@ internal fun BoxScope.ChatScreenModalsAndOverlays(host: ChatScreenUiHost) {
             confirmButton = {
                 TextButton(
                     onClick = {
+                        val forceDraft = pendingForceImmediateDraftConfirm
                         val sendAll = pendingSendAllMergedConfirm
                         val item = queuedItemToSendNow
                         showSendQueuedNowConfirmDialog = false
                         queuedItemToSendNow = null
                         pendingSendAllMergedConfirm = false
-                        if (sendAll) {
+                        pendingForceImmediateDraftConfirm = false
+                        if (forceDraft) {
+                            dismissKeyboard()
+                            isInputExpanded = false
+                            viewModel.sendCurrentMessage(deliveryOverride = SendDeliveryOverride.IMMEDIATE)
+                        } else if (sendAll) {
                             viewModel.sendAllQueuedMergedNow()
                         } else if (item != null) {
                             viewModel.sendQueuedMessageNow(item)
@@ -724,6 +744,7 @@ internal fun BoxScope.ChatScreenModalsAndOverlays(host: ChatScreenUiHost) {
                         showSendQueuedNowConfirmDialog = false
                         queuedItemToSendNow = null
                         pendingSendAllMergedConfirm = false
+                        pendingForceImmediateDraftConfirm = false
                     },
                     colors = ButtonDefaults.textButtonColors(contentColor = colors.textSecondary)
                 ) {
@@ -763,6 +784,7 @@ internal fun BoxScope.ChatScreenModalsAndOverlays(host: ChatScreenUiHost) {
         SubagentDetailBottomSheet(
             subagent = sa,
             onDismissRequest = { selectedWorkflowSubagent = null },
+            rootConversationId = rootBrowserCascadeId,
             confirmBeforeStop = confirmBeforeStop,
             onStopSubagent = { item ->
                 viewModel.stopSubagent(item.conversationId)
@@ -786,6 +808,14 @@ internal fun BoxScope.ChatScreenModalsAndOverlays(host: ChatScreenUiHost) {
         )
     }
 
+    hostBrowserTakeoverUrl?.let { targetUrl ->
+        BrowserViewerDialog(
+            cascadeId = rootBrowserCascadeId,
+            initialUrl = targetUrl,
+            onDismiss = { hostBrowserTakeoverUrl = null }
+        )
+    }
+
     pendingExternalLink?.let { pending ->
         ExternalLinkActionSheet(
             action = pending,
@@ -793,7 +823,9 @@ internal fun BoxScope.ChatScreenModalsAndOverlays(host: ChatScreenUiHost) {
                 // ExternalLinkActionSheet already triggered haptic.light() on row tap.
                 dismissKeyboard()
                 val clean = confirmed.url.trim()
-                if (isExternalWebUrl(clean) && isSafeExternalHttpUrl(clean)) {
+                if (DevPreviewUrlHelper.isLocalhostDevUrl(clean)) {
+                    handleFileOrLinkClick(clean, confirmed.label ?: clean)
+                } else if (isExternalWebUrl(clean) && isSafeExternalHttpUrl(clean)) {
                     if (GitHubPRLinkExtractor.parseUrl(clean) != null) {
                         selectedGitHubPRUrl = clean
                     } else {
@@ -802,6 +834,14 @@ internal fun BoxScope.ChatScreenModalsAndOverlays(host: ChatScreenUiHost) {
                 } else {
                     handleFileOrLinkClick(confirmed.url, confirmed.label ?: confirmed.url)
                 }
+            },
+            onPreviewLocalhost = { confirmed ->
+                dismissKeyboard()
+                handleFileOrLinkClick(confirmed.url.trim(), confirmed.label ?: confirmed.url.trim())
+            },
+            onTakeoverInHostBrowser = { confirmed ->
+                dismissKeyboard()
+                hostBrowserTakeoverUrl = confirmed.url.trim()
             },
             onCopied = { msg ->
                 if (pendingExternalLinkFromModal) {
@@ -1060,10 +1100,9 @@ internal fun BoxScope.ChatScreenModalsAndOverlays(host: ChatScreenUiHost) {
 
         LaunchedEffect(Unit) {
             delay(40L)
-            try {
-                expandedFocusRequester.requestFocus()
+            if (expandedFocusRequester.requestFocusSafely()) {
                 keyboardController?.show()
-            } catch (_: Exception) {}
+            }
         }
 
         fun insertOverlayTrigger(symbol: String) {
@@ -1092,10 +1131,9 @@ internal fun BoxScope.ChatScreenModalsAndOverlays(host: ChatScreenUiHost) {
             composerState.pendingSlashCursor = nextPos
             composerState.fieldValue = TextFieldValue(text = updated, selection = TextRange(nextPos))
             viewModel.onInputTextChanged(updated)
-            try {
-                expandedFocusRequester.requestFocus()
+            if (expandedFocusRequester.requestFocusSafely()) {
                 keyboardController?.show()
-            } catch (_: Exception) {}
+            }
         }
 
         Box(
@@ -1225,7 +1263,7 @@ internal fun BoxScope.ChatScreenModalsAndOverlays(host: ChatScreenUiHost) {
                                             if (img.bitmap != null) {
                                                 Image(
                                                     bitmap = img.bitmap.asImageBitmap(),
-                                                    contentDescription = "Attachment preview",
+                                                    contentDescription = "附件预览".loc,
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier
                                                         .size(52.dp)
@@ -1244,7 +1282,7 @@ internal fun BoxScope.ChatScreenModalsAndOverlays(host: ChatScreenUiHost) {
                                                         .data(previewData)
                                                         .crossfade(true)
                                                         .build(),
-                                                    contentDescription = "Attachment preview",
+                                                    contentDescription = "附件预览".loc,
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier
                                                         .size(52.dp)
@@ -1518,62 +1556,87 @@ internal fun BoxScope.ChatScreenModalsAndOverlays(host: ChatScreenUiHost) {
 
                         when {
                             overlayHasSendable || !overlayActivelyRunning -> {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .background(if (overlaySendEnabled) colors.accentIndigo else colors.surfaceVariant)
-                                        .clickable(enabled = overlaySendEnabled) {
+                                val overlayIsBtw = run {
+                                    val slashCmds = uiState.selectedSlashCommands
+                                    (slashCmds.size == 1 && slashCmds[0].name.equals("btw", ignoreCase = true)) ||
+                                        (slashCmds.isEmpty() && com.antigravity.mobile.data.model.SlashCommandFilter.parseTypedBtw(inputText.trim()) != null)
+                                }
+                                val overlayIsDraftCid = uiState.cascadeId.isBlank() || uiState.cascadeId.startsWith("local_draft_") || uiState.cascadeId.startsWith("draft_")
+                                val overlayBusyOrQueued = overlayActivelyRunning || uiState.queuedMessages.isNotEmpty()
+                                val overlayCanAlternate = overlaySendEnabled && overlayBusyOrQueued && !overlayIsDraftCid && !overlayIsBtw
+                                val overlayAltTargetsImmediate = !isImmediateDeliveryStrategy
+                                val triggerExpandedSend: (SendDeliveryOverride) -> Unit = { deliveryOverride ->
+                                    val trimmedSend = inputText.trim()
+                                    val slashCmds = uiState.selectedSlashCommands
+                                    val isSlashBtw = slashCmds.size == 1 && slashCmds[0].name.equals("btw", ignoreCase = true)
+                                    val parsedTypedBtw = if (slashCmds.isEmpty()) com.antigravity.mobile.data.model.SlashCommandFilter.parseTypedBtw(trimmedSend) else null
+                                    if (isSlashBtw || parsedTypedBtw != null) {
+                                        haptic.light()
+                                        dismissKeyboard()
+                                        isInputExpanded = false
+                                        val q = if (isSlashBtw) trimmedSend else (parsedTypedBtw ?: "")
+                                        val hasExtras = uiState.selectedImages.isNotEmpty() || uiState.selectedFiles.isNotEmpty() || uiState.selectedContextItems.isNotEmpty()
+                                        val cid = uiState.cascadeId
+                                        val isDraftCid = cid.isBlank() || cid.startsWith("local_draft_") || cid.startsWith("draft_")
+                                        if (!viewModel.checkFilesReadyForBtw()) {
+                                            // attachmentNotice already updated; keep draft intact
+                                        } else if ((q.isNotEmpty() || hasExtras) && !isDraftCid) {
+                                            val snap = viewModel.consumeDraftForBtw(inputText)
+                                            coroutineScope.launch {
+                                                val ok = viewModel.startBtwAndOpen(
+                                                    question = q,
+                                                    images = snap.images,
+                                                    files = snap.files,
+                                                    contextItems = snap.contextItems
+                                                ) { newId, newTitle ->
+                                                    openChildConversation(newId, newTitle)
+                                                }
+                                                if (!ok) viewModel.restoreDraftForBtw(snap)
+                                            }
+                                        } else {
+                                            if (!hasExtras) {
+                                                viewModel.onInputTextChanged("")
+                                                viewModel.clearSlashCommands()
+                                            }
+                                            btwAnchorStepIndex = null
+                                            btwAnchorPreview = null
+                                            btwSelectedQuote = null
+                                            showBtwSheet = true
+                                        }
+                                    } else {
+                                        val hasActiveBgWork = uiState.runningTasks.hasBlockingTasks || uiState.subagents.any { it.isRunning }
+                                        if (deliveryOverride == SendDeliveryOverride.IMMEDIATE && hasActiveBgWork && !overlayIsDraftCid) {
+                                            queuedItemToSendNow = null
+                                            pendingSendAllMergedConfirm = false
+                                            pendingForceImmediateDraftConfirm = true
+                                            showSendQueuedNowConfirmDialog = true
+                                        } else {
                                             haptic.light()
                                             dismissKeyboard()
                                             isInputExpanded = false
-                                            val trimmedSend = inputText.trim()
-                                            val slashCmds = uiState.selectedSlashCommands
-                                            val isSlashBtw = slashCmds.size == 1 && slashCmds[0].name.equals("btw", ignoreCase = true)
-                                            val parsedTypedBtw = if (slashCmds.isEmpty()) com.antigravity.mobile.data.model.SlashCommandFilter.parseTypedBtw(trimmedSend) else null
-                                            if (isSlashBtw || parsedTypedBtw != null) {
-                                                val q = if (isSlashBtw) trimmedSend else (parsedTypedBtw ?: "")
-                                                val hasExtras = uiState.selectedImages.isNotEmpty() || uiState.selectedFiles.isNotEmpty() || uiState.selectedContextItems.isNotEmpty()
-                                                val cid = uiState.cascadeId
-                                                val isDraftCid = cid.isBlank() || cid.startsWith("local_draft_") || cid.startsWith("draft_")
-                                                if (!viewModel.checkFilesReadyForBtw()) {
-                                                    // attachmentNotice already updated; keep draft intact
-                                                } else if ((q.isNotEmpty() || hasExtras) && !isDraftCid) {
-                                                    val snap = viewModel.consumeDraftForBtw(inputText)
-                                                    coroutineScope.launch {
-                                                        val ok = viewModel.startBtwAndOpen(
-                                                            question = q,
-                                                            images = snap.images,
-                                                            files = snap.files,
-                                                            contextItems = snap.contextItems
-                                                        ) { newId, newTitle ->
-                                                            openChildConversation(newId, newTitle)
-                                                        }
-                                                        if (!ok) viewModel.restoreDraftForBtw(snap)
-                                                    }
-                                                } else {
-                                                    if (!hasExtras) {
-                                                        viewModel.onInputTextChanged("")
-                                                        viewModel.clearSlashCommands()
-                                                    }
-                                                    btwAnchorStepIndex = null
-                                                    btwAnchorPreview = null
-                                                    btwSelectedQuote = null
-                                                    showBtwSheet = true
-                                                }
-                                            } else {
-                                                viewModel.sendCurrentMessage()
-                                            }
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.ArrowUpward,
-                                        contentDescription = "发送".loc,
-                                        tint = if (overlaySendEnabled) Color.White else colors.textSecondary.copy(alpha = 0.5f),
-                                        modifier = Modifier.size(17.dp)
-                                    )
+                                            viewModel.sendCurrentMessage(deliveryOverride = deliveryOverride)
+                                        }
+                                    }
                                 }
+                                SendHoldCircleButton(
+                                    diameter = 36.dp,
+                                    iconSize = 17.dp,
+                                    isEnabled = overlaySendEnabled,
+                                    canAlternateSend = overlayCanAlternate,
+                                    alternateTargetsImmediate = overlayAltTargetsImmediate,
+                                    colors = colors,
+                                    onTapSend = {
+                                        triggerExpandedSend(SendDeliveryOverride.AUTO)
+                                    },
+                                    onLongPressAlternateSend = {
+                                        haptic.medium()
+                                        triggerExpandedSend(
+                                            if (overlayAltTargetsImmediate) SendDeliveryOverride.IMMEDIATE
+                                            else SendDeliveryOverride.QUEUE
+                                        )
+                                    },
+                                    showShadow = false
+                                )
                             }
                             uiState.isPostSendStopGuarded -> {
                                 Box(

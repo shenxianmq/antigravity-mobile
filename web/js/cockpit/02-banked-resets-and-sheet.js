@@ -379,10 +379,14 @@ function openBankedResetConfirmModal(acc, items) {
         scope: scopeLabel,
       });
       overlay.remove();
-      currentCockpitQuotas = data;
-      window.MgyEventsBus?.broadcastAux?.("quota_snapshot", data);
-      renderQuotaStatusBar(data);
-      renderQuotaSheet(data);
+      if (typeof applyCockpitQuotaSnapshot === "function") {
+        applyCockpitQuotaSnapshot(data, { allowEpochReset: true });
+      } else {
+        currentCockpitQuotas = data;
+        window.MgyEventsBus?.broadcastAux?.("quota_snapshot", data);
+        renderQuotaStatusBar(data);
+        renderQuotaSheet(data);
+      }
       if (typeof loadModelCatalog === "function") {
         loadModelCatalog(true).catch(() => {});
       }
@@ -500,7 +504,7 @@ function buildAccountQuotaCard(acc, isCurrent) {
         const key = boxEl.getAttribute("data-bucket-key");
         if (!key || !QUOTA_BUCKET_TITLES[key] || selectedQuotaBucket === key) return;
         selectedQuotaBucket = key;
-        localStorage.setItem(QUOTA_BUCKET_KEY, key);
+        try { localStorage.setItem(QUOTA_BUCKET_KEY, key); } catch (_) {}
         window.MgyUIPrefsSync?.patch?.({ selectedQuotaBucket: key });
         if (currentCockpitQuotas) {
           renderQuotaStatusBar(currentCockpitQuotas);
@@ -820,6 +824,8 @@ function switchQuotaSheetTab(targetTab) {
   const bar = document.getElementById("quota-segmented-bar");
   const realtimeContent = document.getElementById("quota-tab-realtime");
   const historyContent = document.getElementById("quota-tab-history");
+  const maskBtn = document.getElementById("btn-quota-mask");
+  const posterBtn = document.getElementById("btn-share-token-poster");
   if (bar) {
     bar.querySelectorAll(".sheet-segment-btn").forEach((b) => {
       b.classList.toggle("active", b.getAttribute("data-tab") === targetTab);
@@ -828,6 +834,8 @@ function switchQuotaSheetTab(targetTab) {
   if (targetTab === "history") {
     if (realtimeContent) realtimeContent.classList.add("hidden");
     if (historyContent) historyContent.classList.remove("hidden");
+    if (maskBtn) maskBtn.classList.add("hidden");
+    if (posterBtn) posterBtn.classList.remove("hidden");
     hydrateTokenHistoryFromCacheIfNeeded();
     if (currentTokenHistory) {
       renderTokenHistory(currentTokenHistory, { animate: false });
@@ -836,6 +844,8 @@ function switchQuotaSheetTab(targetTab) {
   } else {
     if (historyContent) historyContent.classList.add("hidden");
     if (realtimeContent) realtimeContent.classList.remove("hidden");
+    if (posterBtn) posterBtn.classList.add("hidden");
+    if (maskBtn) maskBtn.classList.remove("hidden");
     const sheet = document.getElementById("sheet-quota");
     if (sheet && !sheet.classList.contains("hidden")) {
       triggerLazyBackupRefresh();
@@ -1126,12 +1136,22 @@ function initQuotaModule() {
     }
     maskBtn.addEventListener("click", () => {
       isCockpitEmailMasked = !isCockpitEmailMasked;
-      localStorage.setItem("cockpit_email_masked", isCockpitEmailMasked ? "true" : "false");
+      try { localStorage.setItem("cockpit_email_masked", isCockpitEmailMasked ? "true" : "false"); } catch (_) {}
       maskBtn.classList.toggle("active", isCockpitEmailMasked);
       window.MgyUIPrefsSync?.patch?.({ cockpitEmailMasked: isCockpitEmailMasked });
       if (currentCockpitQuotas) {
         renderQuotaSheet(currentCockpitQuotas);
       }
+    });
+  }
+
+  const posterBtn = document.getElementById("btn-share-token-poster");
+  if (posterBtn) {
+    posterBtn.addEventListener("click", async () => {
+      if (!window.MgyShareCard && typeof window.ensureLazyFeature === "function") {
+        await window.ensureLazyFeature("share_card");
+      }
+      window.MgyShareCard?.openTokenPosterShareCard?.(currentTokenHistory);
     });
   }
 
@@ -1142,7 +1162,7 @@ function initQuotaModule() {
       selectedQuotaBucket = selectedQuotaBucket === "auto"
         ? (isFreeAccount(cur) ? "gemini_weekly" : "gemini_5h")
         : "auto";
-      localStorage.setItem(QUOTA_BUCKET_KEY, selectedQuotaBucket);
+      try { localStorage.setItem(QUOTA_BUCKET_KEY, selectedQuotaBucket); } catch (_) {}
       window.MgyUIPrefsSync?.patch?.({ selectedQuotaBucket });
       if (currentCockpitQuotas) {
         renderQuotaStatusBar(currentCockpitQuotas);

@@ -124,6 +124,69 @@
   const sidecarMuxClients = new Map();
   const SS_SERVER_CAPS = "mgy_e2ee_server_caps";
   let clockOffsetMs = 0;
+  const decryptRateLimitUntilByDevice = new Map();
+
+  function parseRetryAfterSeconds(resp, defaultSec = 60) {
+    try {
+      const raw = resp && resp.headers && typeof resp.headers.get === "function"
+        ? String(resp.headers.get("Retry-After") || "").trim()
+        : "";
+      const parsed = parseInt(raw, 10);
+      const effective = Number.isFinite(parsed) && parsed > 0 ? parsed : defaultSec;
+      return Math.min(Math.max(effective, 1), 120);
+    } catch (_) {
+      return Math.min(Math.max(defaultSec, 1), 120);
+    }
+  }
+
+  function recordDecryptRateLimit(deviceId, retryAfterSec) {
+    const dev = String(deviceId || "").trim();
+    if (!dev) return;
+    const sec = Math.min(Math.max(Number(retryAfterSec) || 60, 1), 120);
+    const until = Date.now() + sec * 1000;
+    const prev = decryptRateLimitUntilByDevice.get(dev) || 0;
+    if (until > prev) {
+      decryptRateLimitUntilByDevice.set(dev, until);
+    }
+  }
+
+  function remainingDecryptRateLimitMs(deviceId) {
+    const dev = String(deviceId || "").trim();
+    if (!dev) return 0;
+    const until = decryptRateLimitUntilByDevice.get(dev) || 0;
+    if (!until) return 0;
+    const rem = until - Date.now();
+    if (rem <= 0) {
+      decryptRateLimitUntilByDevice.delete(dev);
+      return 0;
+    }
+    return rem;
+  }
+
+  function clearDecryptRateLimits() {
+    decryptRateLimitUntilByDevice.clear();
+  }
+
+  function buildSyntheticDecryptRateLimitResponse(remainingMs) {
+    const retryAfter = Math.min(Math.max(Math.ceil((Number(remainingMs) || 1000) / 1000), 1), 120);
+    return new Response(JSON.stringify({ error: "e2ee_decrypt_rate_limited" }), {
+      status: 429,
+      statusText: "Too Many Requests",
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Mgy-Error": "e2ee_decrypt_rate_limited",
+        "Retry-After": String(retryAfter),
+      },
+    });
+  }
+
+  const WS_E2EE_REVOKE_CLOSE_REASONS = new Set([
+    "e2ee_open_decrypt_failed",
+    "device_revoked",
+    "devices_cleared",
+    "invalid_auth",
+  ]);
 
   function persistServerCaps() {
     try {
@@ -196,15 +259,29 @@
     return Math.round(Date.now() + clockOffsetMs);
   }
 
+  function parseStrictIPv4(h) {
+    const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+    if (!m) return null;
+    const octets = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+    for (let i = 0; i < 4; i++) {
+      if (!Number.isInteger(octets[i]) || octets[i] < 0 || octets[i] > 255 || String(octets[i]) !== m[i + 1]) {
+        return null;
+      }
+    }
+    return octets;
+  }
+
   function isLocalHost(host) {
-    const h = (host || "").toLowerCase();
+    const h = String(host || "").toLowerCase();
     if (!h) return true;
-    if (h === "localhost" || h === "127.0.0.1" || h === "::1" || h.endsWith(".local")) return true;
-    if (h.startsWith("192.168.") || h.startsWith("10.") || h.startsWith("127.")) return true;
-    if (h.startsWith("172.")) {
-      const parts = h.split(".");
-      const second = parseInt(parts[1] || "0", 10);
-      if (second >= 16 && second <= 31) return true;
+    if (h === "localhost" || h === "::1" || h === "[::1]" || h.endsWith(".local")) return true;
+    const ipv4 = parseStrictIPv4(h);
+    if (ipv4) {
+      const [a, b] = ipv4;
+      if (a === 127 || a === 10) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      return false;
     }
     if (h.endsWith(".ts.net")) return true;
     return false;
@@ -310,8 +387,8 @@
   async function aesDecrypt(cryptoKey, frameBytes, aadBytes) {
     const u8 = frameBytes instanceof Uint8Array ? frameBytes : new Uint8Array(frameBytes);
     if (u8.length < 28) throw new Error("e2ee frame too short");
-    const nonce = u8.slice(0, 12);
-    const ct = u8.slice(12);
+    const nonce = u8.subarray(0, 12);
+    const ct = u8.subarray(12);
     return new Uint8Array(
       await subtle.decrypt(
         { name: "AES-GCM", iv: nonce, additionalData: aadBytes },
@@ -457,6 +534,7 @@
       }
       cachedAesKey = null;
       cachedAesKeyB64 = null;
+      clearDecryptRateLimits();
     } catch (_) {}
     syncCredsToSW();
   }
@@ -468,15 +546,20 @@
     for (let i = 0; i < clients.length; i++) {
       const client = clients[i];
       if (!client) continue;
-      try { client.clearReaper?.(); } catch (_) {}
-      try { client.failAll?.(new TypeError("e2ee_credentials_cleared")); } catch (_) {}
-      try { client.clearIdle?.(); } catch (_) {}
       const ws = client.sock;
       client.sock = null;
       client.sockPromise = null;
+      try { client.clearReaper?.(); } catch (_) {}
+      try { client.clearIdle?.(); } catch (_) {}
       if (ws) {
+        try { ws.onopen = null; } catch (_) {}
+        try { ws.onmessage = null; } catch (_) {}
+        try { ws.onerror = null; } catch (_) {}
+        try { ws.onclose = null; } catch (_) {}
         try { ws.close(1000, "e2ee_logout"); } catch (_) {}
       }
+      try { client.failAll?.(new TypeError("e2ee_credentials_cleared")); } catch (_) {}
+      try { client.clearIdle?.(); } catch (_) {}
     }
   }
 
@@ -492,6 +575,7 @@
       sessionStorage.removeItem(SS_PORTAL_SYNC_TRIED);
       cachedAesKey = null;
       cachedAesKeyB64 = null;
+      clearDecryptRateLimits();
     } catch (_) {}
     closeAllSidecarMuxClients();
     syncCredsToSW(true);

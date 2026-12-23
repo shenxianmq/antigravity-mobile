@@ -318,6 +318,16 @@ func (g *gzipResponseWriter) Close() {
 	}
 	if !g.skipGzip && g.writer != nil {
 		_ = g.writer.Close()
+		g.writer.Reset(io.Discard)
+		gzipPool.Put(g.writer)
+		g.writer = nil
+	}
+}
+
+func (g *gzipResponseWriter) abort() {
+	g.buf = nil
+	if !g.skipGzip && g.writer != nil {
+		g.writer.Reset(io.Discard)
 		gzipPool.Put(g.writer)
 		g.writer = nil
 	}
@@ -405,6 +415,8 @@ func loadAsset(path string) (*staticAsset, bool) {
 			ctype = "font/woff2"
 		case ".woff":
 			ctype = "font/woff"
+		case ".webp":
+			ctype = "image/webp"
 		case ".json":
 			ctype = "application/json"
 		default:
@@ -495,7 +507,7 @@ func serveAsset(w http.ResponseWriter, r *http.Request, a *staticAsset) {
 	h := w.Header()
 	// Ensure PWA HTML always receives strict CSP even when served via adaptive Desktop-UA fallback
 	// (e.g. PC browser on agy CLI upstream), and keep the isolated embed sandbox host locked down.
-	if a.name == "index.html" {
+	if a.name == "index.html" || a.name == "share.html" {
 		h.Set("Content-Security-Policy", auth.StrictPWACSP)
 	} else if a.name == "js/embed_sandbox.html" {
 		h.Set("X-Frame-Options", "SAMEORIGIN")
@@ -553,7 +565,7 @@ func Handler() http.Handler {
 
 		// Known static file extensions that should 404 when not found
 		ext := strings.ToLower(filepath.Ext(path))
-		isStaticAsset := ext == ".js" || ext == ".css" || ext == ".png" || ext == ".svg" ||
+		isStaticAsset := ext == ".js" || ext == ".css" || ext == ".png" || ext == ".webp" || ext == ".svg" ||
 			ext == ".ico" || ext == ".json" || ext == ".woff" || ext == ".woff2" || ext == ".map"
 
 		if !isStaticAsset {
@@ -586,15 +598,23 @@ func GzipHandler(next http.Handler) http.Handler {
 
 		addVaryAcceptEncoding(w.Header())
 		gzw := &gzipResponseWriter{ResponseWriter: w}
-		defer gzw.Close()
+		panicked := true
+		defer func() {
+			if panicked {
+				gzw.abort()
+			} else {
+				gzw.Close()
+			}
+		}()
 
 		next.ServeHTTP(gzw, r)
+		panicked = false
 	})
 }
 
 func setCacheHeaders(w http.ResponseWriter, r *http.Request, path string) {
-	// Service worker, HTML shell must always revalidate
-	if path == "sw.js" || path == "index.html" || path == "" {
+	// Service worker, HTML shells must always revalidate
+	if path == "sw.js" || path == "index.html" || path == "share.html" || path == "" {
 		w.Header().Set("Cache-Control", "no-cache, must-revalidate")
 		return
 	}

@@ -117,8 +117,11 @@ import com.antigravity.mobile.data.service.toggleLifecycleHook
 import com.antigravity.mobile.data.service.updateFileTransferLimits
 import com.antigravity.mobile.data.service.updatePermissionPreset
 import com.antigravity.mobile.ui.theme.AntigravityTheme
+import com.antigravity.mobile.ui.theme.UserBubbleStyle
 import com.antigravity.mobile.ui.theme.modelProviderAccent
 import com.antigravity.mobile.ui.util.L10n
+import com.antigravity.mobile.ui.util.VoiceCallManager
+import com.antigravity.mobile.ui.util.VoiceSpeakerAudioMode
 import com.antigravity.mobile.ui.util.loc
 import com.antigravity.mobile.ui.util.rememberHaptic
 import kotlinx.coroutines.CancellationException
@@ -256,6 +259,8 @@ internal fun ChatInterfaceSubpageContent(prefs: PreferencesManager) {
     val colors = AntigravityTheme.colors
     val haptic = rememberHaptic()
     val taskAssistMode by prefs.taskAssistModeFlow.collectAsState()
+    val userBubbleStyleId by prefs.userBubbleStyleFlow.collectAsState()
+    val selectedBubbleStyle = remember(userBubbleStyleId) { UserBubbleStyle.fromId(userBubbleStyleId) }
     val showToolDetails by prefs.showToolDetailsFlow.collectAsState()
     val showAlwaysContextMeter by prefs.showAlwaysContextMeterFlow.collectAsState()
     val newChatLaunchpadEnabled by prefs.newChatLaunchpadEnabledFlow.collectAsState()
@@ -338,6 +343,19 @@ internal fun ChatInterfaceSubpageContent(prefs: PreferencesManager) {
                     .background(colors.surface)
                     .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
             ) {
+                UserBubbleStylePickerRow(
+                    selected = selectedBubbleStyle,
+                    isDark = colors.isDark,
+                    onSelect = { style ->
+                        haptic.light()
+                        prefs.userBubbleStyle = style.id
+                    }
+                )
+                HorizontalDivider(
+                    color = colors.separator.copy(alpha = 0.35f),
+                    thickness = 0.5.dp,
+                    modifier = Modifier.padding(start = 16.dp)
+                )
                 CompactSubpageToggleRow(
                     title = "工具执行详情".loc,
                     subtitle = "展开检索与命令步骤；关闭后收起为单行摘要".loc,
@@ -459,14 +477,168 @@ internal fun ChatInterfaceSubpageContent(prefs: PreferencesManager) {
 }
 
 @Composable
+private fun UserBubbleSwatchPill(
+    style: UserBubbleStyle,
+    isDark: Boolean,
+    width: Dp = 28.dp,
+    height: Dp = 18.dp
+) {
+    val resolved = remember(style, isDark) { style.resolve(isDark) }
+    val borderColor = resolved.border ?: if (isDark) {
+        Color.White.copy(alpha = 0.14f)
+    } else {
+        Color.Black.copy(alpha = 0.10f)
+    }
+    val shape = RoundedCornerShape(6.5.dp)
+    Box(
+        modifier = Modifier
+            .size(width = width, height = height)
+            .clip(shape)
+            .background(resolved.bg)
+            .border(0.8.dp, borderColor, shape),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .width(width * 0.44f)
+                .height(2.4.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(resolved.fg.copy(alpha = 0.90f))
+        )
+    }
+}
+
+@Composable
+private fun UserBubbleStylePickerRow(
+    selected: UserBubbleStyle,
+    isDark: Boolean,
+    onSelect: (UserBubbleStyle) -> Unit
+) {
+    val colors = AntigravityTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = true }
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp)
+        ) {
+            Text(
+                text = "消息气泡配色".loc,
+                color = colors.textPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = "切换自己发出消息的气泡背景色（深浅模式自动适配）".loc,
+                color = colors.textSecondary,
+                fontSize = 12.sp,
+                lineHeight = 16.sp
+            )
+        }
+        Box {
+            Row(
+                modifier = Modifier
+                    .widthIn(max = 156.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(colors.surfaceVariant.copy(alpha = if (isDark) 0.72f else 0.85f))
+                    .clickable { expanded = true }
+                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                UserBubbleSwatchPill(
+                    style = selected,
+                    isDark = isDark,
+                    width = 24.dp,
+                    height = 15.dp
+                )
+                Text(
+                    text = selected.labelKey.loc,
+                    color = colors.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Icon(
+                    imageVector = Icons.Default.UnfoldMore,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                containerColor = colors.surface,
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                UserBubbleStyle.entries.forEach { style ->
+                    val isSelected = style == selected
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            UserBubbleSwatchPill(
+                                style = style,
+                                isDark = isDark,
+                                width = 30.dp,
+                                height = 19.dp
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = style.labelKey.loc,
+                                color = colors.textPrimary,
+                                fontSize = 14.5.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        },
+                        trailingIcon = {
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    tint = colors.accentIndigo,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        },
+                        onClick = {
+                            expanded = false
+                            if (!isSelected) {
+                                onSelect(style)
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun InputInteractionSubpageContent(prefs: PreferencesManager) {
     val colors = AntigravityTheme.colors
     val context = LocalContext.current
     val haptic = rememberHaptic()
     val useFloatingComposer by prefs.useFloatingComposerFlow.collectAsState()
     val useGlassAttachmentPopover by prefs.useGlassAttachmentPopoverFlow.collectAsState()
-    val showInputBarPermissionChip by prefs.showInputBarPermissionChipFlow.collectAsState()
     val enableVoiceMode by prefs.enableVoiceModeFlow.collectAsState()
+    val enableWeChatHoldToTalk by prefs.enableWeChatHoldToTalkFlow.collectAsState()
+    val dictationHoldToTalkAutoSend by prefs.dictationHoldToTalkAutoSendFlow.collectAsState()
+    val voiceName by prefs.voiceNameFlow.collectAsState()
+    val availableVoices by prefs.availableVoicesFlow.collectAsState()
+    val voiceSpeakerAudioMode by prefs.voiceSpeakerAudioModeFlow.collectAsState()
+    val isDemoMode by prefs.isDemoModeFlow.collectAsState()
+    val isPaired = prefs.isPaired()
     val managedQueueMergeEnabled by prefs.managedQueueMergeEnabledFlow.collectAsState()
     val messageDeliveryStrategy by prefs.messageDeliveryStrategyFlow.collectAsState()
     val confirmBeforeStop by prefs.confirmBeforeStopFlow.collectAsState()
@@ -474,14 +646,27 @@ internal fun InputInteractionSubpageContent(prefs: PreferencesManager) {
     var gatewaySupportsDeliveryStrategy by remember { mutableStateOf<Boolean?>(null) }
     var deliveryStrategyNotice by remember { mutableStateOf<String?>(null) }
     var deliveryStrategyNoticeIsWarning by remember { mutableStateOf(false) }
+    var voiceSettingsSupported by remember { mutableStateOf<Boolean?>(null) }
+    var isSyncingVoiceName by remember { mutableStateOf(false) }
+    var showVoiceMenu by remember { mutableStateOf(false) }
+    var showSpeakerAudioModeMenu by remember { mutableStateOf(false) }
     val queueScope = rememberCoroutineScope()
 
-    LaunchedEffect(Unit) {
-        if (prefs.isPaired() && !prefs.isDemoMode) {
+    LaunchedEffect(isPaired, isDemoMode) {
+        if (isPaired && !isDemoMode) {
             ApiClient.defaultInstance?.fetchQueueModeState()?.onSuccess { qState ->
                 gatewaySupportsDeliveryStrategy = qState.supportsDeliveryStrategy
                 prefs.messageDeliveryStrategy = qState.deliveryStrategy
                 prefs.managedQueueMergeEnabled = qState.enabled
+            }
+            ApiClient.defaultInstance?.fetchVoiceSettings()?.onSuccess { vState ->
+                voiceSettingsSupported = vState.supported
+                prefs.voiceName = vState.voiceName
+                prefs.updateAvailableVoices(vState.availableVoices)
+            }?.onFailure { err ->
+                if (err is ApiClient.VoiceSettingsUnsupportedException) {
+                    voiceSettingsSupported = false
+                }
             }
         }
     }
@@ -533,21 +718,6 @@ internal fun InputInteractionSubpageContent(prefs: PreferencesManager) {
                     modifier = Modifier.padding(start = 16.dp)
                 )
                 CompactSubpageToggleRow(
-                    title = "输入栏显示单会话权限胶囊".loc,
-                    subtitle = "开启后在聊天底边栏模型胶囊旁显示当前对话权限胶囊，轻点循环切换三种权限，长按上滑可快速直选；关闭时保持底边栏简洁，仍可长按右上角工具按钮修改当前会话权限。".loc,
-                    checked = showInputBarPermissionChip,
-                    enabled = true,
-                    onCheckedChange = {
-                        haptic.light()
-                        prefs.showInputBarPermissionChip = it
-                    }
-                )
-                HorizontalDivider(
-                    color = colors.separator.copy(alpha = 0.35f),
-                    thickness = 0.5.dp,
-                    modifier = Modifier.padding(start = 16.dp)
-                )
-                CompactSubpageToggleRow(
                     title = "实时语音对话".loc,
                     subtitle = "开启后，输入框为空且空闲时右侧按钮支持单击实时双工语音通话、长按原生流式语音听写。".loc,
                     checked = enableVoiceMode,
@@ -557,6 +727,302 @@ internal fun InputInteractionSubpageContent(prefs: PreferencesManager) {
                         prefs.enableVoiceMode = it
                     }
                 )
+                if (enableVoiceMode) {
+                    HorizontalDivider(
+                        color = colors.separator.copy(alpha = 0.35f),
+                        thickness = 0.5.dp,
+                        modifier = Modifier.padding(start = 16.dp)
+                    )
+                    CompactSubpageToggleRow(
+                        title = "独立语音输入按钮".loc,
+                        subtitle = "在输入框左侧显示微信式语音切换键，切换后按住长条零延迟说话；键盘态自动隐藏框内重叠语音入口。".loc,
+                        checked = enableWeChatHoldToTalk,
+                        enabled = true,
+                        onCheckedChange = {
+                            haptic.light()
+                            prefs.enableWeChatHoldToTalk = it
+                        }
+                    )
+                    if (enableWeChatHoldToTalk) {
+                        HorizontalDivider(
+                            color = colors.separator.copy(alpha = 0.35f),
+                            thickness = 0.5.dp,
+                            modifier = Modifier.padding(start = 16.dp)
+                        )
+                        CompactSubpageToggleRow(
+                            title = "松手后直接发送".loc,
+                            subtitle = "默认关闭：松手后将识别文字填入输入框确认后再发；开启后松手定稿将自动发送。".loc,
+                            checked = dictationHoldToTalkAutoSend,
+                            enabled = true,
+                            onCheckedChange = {
+                                haptic.light()
+                                prefs.dictationHoldToTalkAutoSend = it
+                            }
+                        )
+                    }
+                }
+                if (enableVoiceMode && isPaired && !isDemoMode && voiceSettingsSupported != false) {
+                    HorizontalDivider(
+                        color = colors.separator.copy(alpha = 0.35f),
+                        thickness = 0.5.dp,
+                        modifier = Modifier.padding(start = 16.dp)
+                    )
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .alpha(if (isSyncingVoiceName) 0.65f else 1f)
+                                .clickable(enabled = !isSyncingVoiceName) {
+                                    haptic.light()
+                                    showVoiceMenu = true
+                                }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "语音音色".loc,
+                                    color = colors.textPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "与桌面端同步，下次实时语音会话生效".loc,
+                                    color = colors.textSecondary,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 17.sp
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = voiceName,
+                                    color = colors.accentIndigo,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Icon(
+                                    Icons.Default.UnfoldMore,
+                                    contentDescription = null,
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = showVoiceMenu,
+                            onDismissRequest = { showVoiceMenu = false }
+                        ) {
+                            availableVoices.forEach { option ->
+                                val selected = option.equals(voiceName, ignoreCase = true)
+                                DropdownMenuItem(
+                                    text = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = option,
+                                                color = if (selected) colors.accentIndigo else colors.textPrimary,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                            )
+                                            if (selected) {
+                                                Spacer(modifier = Modifier.width(12.dp))
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = null,
+                                                    tint = colors.accentIndigo,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onClick = {
+                                        showVoiceMenu = false
+                                        if (selected) return@DropdownMenuItem
+                                        haptic.light()
+                                        val previous = voiceName
+                                        prefs.voiceName = option
+                                        isSyncingVoiceName = true
+                                        queueScope.launch {
+                                            try {
+                                                val res = ApiClient.defaultInstance?.setVoiceName(option)
+                                                if (res == null) {
+                                                    prefs.voiceName = previous
+                                                    Toast.makeText(context, "同步失败，请检查网关连接".loc, Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    res.onSuccess { confirmed ->
+                                                        voiceSettingsSupported = confirmed.supported
+                                                        prefs.voiceName = confirmed.voiceName
+                                                        prefs.updateAvailableVoices(confirmed.availableVoices)
+                                                        Toast.makeText(
+                                                            context,
+                                                            "${confirmed.voiceName} · ${"下次实时语音会话生效".loc}",
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    }.onFailure { err ->
+                                                        prefs.voiceName = previous
+                                                        val msg = if (err is ApiClient.VoiceSettingsUnsupportedException) {
+                                                            voiceSettingsSupported = false
+                                                            "当前电脑网关版本较旧，不支持切换「语音音色」，请先运行 mgy update 升级网关。".loc
+                                                        } else {
+                                                            "同步失败，请检查网关连接".loc
+                                                        }
+                                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                                    }
+                                                }
+                                            } finally {
+                                                isSyncingVoiceName = false
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+                if (enableVoiceMode) {
+                    val activeSpeakerMode = VoiceSpeakerAudioMode.fromPref(voiceSpeakerAudioMode)
+                    val speakerModeLabel = if (activeSpeakerMode == VoiceSpeakerAudioMode.MEDIA) {
+                        "媒体高音质".loc
+                    } else {
+                        "通话模式".loc
+                    }
+                    val speakerModeSubtitle = if (activeSpeakerMode == VoiceSpeakerAudioMode.MEDIA) {
+                        "外放更清晰，播报时自动防回声（轻点波形可打断）".loc
+                    } else {
+                        "支持随时插话打断；部分机型外放接近电话音质".loc
+                    }
+                    HorizontalDivider(
+                        color = colors.separator.copy(alpha = 0.35f),
+                        thickness = 0.5.dp,
+                        modifier = Modifier.padding(start = 16.dp)
+                    )
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    haptic.light()
+                                    showSpeakerAudioModeMenu = true
+                                }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "外放音频模式".loc,
+                                    color = colors.textPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = speakerModeSubtitle,
+                                    color = colors.textSecondary,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 17.sp
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = speakerModeLabel,
+                                    color = colors.accentIndigo,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 150.dp)
+                                )
+                                Icon(
+                                    Icons.Default.UnfoldMore,
+                                    contentDescription = null,
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = showSpeakerAudioModeMenu,
+                            onDismissRequest = { showSpeakerAudioModeMenu = false }
+                        ) {
+                            val speakerOptions = listOf(
+                                Triple(
+                                    VoiceSpeakerAudioMode.CALL,
+                                    "通话模式".loc,
+                                    "支持随时插话打断，兼容所有设备".loc
+                                ),
+                                Triple(
+                                    VoiceSpeakerAudioMode.MEDIA,
+                                    "媒体高音质".loc,
+                                    "扬声器更清晰，播报时自动防回声；蓝牙耳机自动回退".loc
+                                )
+                            )
+                            speakerOptions.forEach { (option, title, desc) ->
+                                val selected = option == activeSpeakerMode
+                                DropdownMenuItem(
+                                    text = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.weight(1f, fill = false),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Text(
+                                                    text = title,
+                                                    color = if (selected) colors.accentIndigo else colors.textPrimary,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                                )
+                                                Text(
+                                                    text = desc,
+                                                    color = colors.textSecondary,
+                                                    fontSize = 11.5.sp,
+                                                    lineHeight = 15.sp
+                                                )
+                                            }
+                                            if (selected) {
+                                                Spacer(modifier = Modifier.width(12.dp))
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = null,
+                                                    tint = colors.accentIndigo,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onClick = {
+                                        showSpeakerAudioModeMenu = false
+                                        if (selected) return@DropdownMenuItem
+                                        haptic.light()
+                                        prefs.voiceSpeakerAudioMode = option.prefValue
+                                        VoiceCallManager.getInstance(context.applicationContext).onSpeakerAudioModeChanged()
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -672,6 +1138,16 @@ internal fun InputInteractionSubpageContent(prefs: PreferencesManager) {
                             }
                         }
                     }
+                    Text(
+                        text = if (isImmediateStrategy) {
+                            "快捷操作：运行中长按发送键可直接加入队列，无需修改此设置".loc
+                        } else {
+                            "快捷操作：运行中长按发送键可直接立即发送，无需修改此设置".loc
+                        },
+                        color = colors.textSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 16.5.sp
+                    )
                     if (!deliveryStrategyNotice.isNullOrBlank()) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1116,6 +1592,7 @@ internal fun AgentPermissionsSubpageContent(
     val colors = AntigravityTheme.colors
     val haptic = rememberHaptic()
     var pendingTurboConfirm by remember { mutableStateOf(false) }
+    val showInputBarPermissionChip by prefs.showInputBarPermissionChipFlow.collectAsState()
 
     fun t20Perm(
         zh: String,
@@ -1180,14 +1657,14 @@ internal fun AgentPermissionsSubpageContent(
         PermOpt(
             id = "auto",
             title = "智能自动 (沙箱)".loc,
-            subtitle = t20Perm("在终端沙箱保护下自动推进", "在終端機沙盒保護下自動推進", "Proceed automatically inside terminal sandbox", "ターミナルサンドボックス内で自動進行", "Terminal sanal alanı içinde otomatik ilerle", "Tự động tiến hành trong Sandbox terminal", "터미널 샌드박스 내에서 자동 진행", "Prosseguir automaticamente dentro do sandbox do terminal", "Автоматическое выполнение внутри песочницы терминала", "Avanzar automáticamente dentro del sandbox del terminal", "Automatisch in der Terminal-Sandbox fortfahren", "Avancer automatiquement dans le bac à sable terminal", "Lanjut otomatis di dalam sandbox terminal", "ทำงานอัตโนมัติภายในแซนด์บ็อกซ์ของเทอร์มินัล", "Procedi automaticamente nella sandbox del terminale", "Kontynuuj automatycznie w sandboxie terminala", "المتابعة تلقائياً داخل Sandbox الطرفية", "Автоматичне виконання всередині пісочниці термінала", "המשך אוטומטי בתוך ה-Sandbox של הטרמינל", "Teruskan secara automatik dalam kotak pasir terminal"),
+            subtitle = t20Perm("在终端沙箱保护下自动推进", "在終端機沙盒保護下自動推進", "Proceed automatically inside terminal sandbox", "ターミナルサンドボックス内で自動進行", "Terminal sanal alanı içinde otomatik ilerle", "Tự động tiến hành trong Sandbox terminal", "터미널 샌드박스 내에서 자동 진행", "Prosseguir automaticamente dentro do sandbox do terminal", "Автоматическое выполнение внутри песочницы терминала", "Avanzar automáticamente dentro del sandbox del terminal", "Automatisch in der Terminal-Sandbox fortfahren", "Avancer automatiquement dans le bac à sable terminal", "Lanjut otomatis di dalam sandbox terminal", "ทำงานอัตโนมัติภายในแซนด์บ็อกซ์ของเทอร์มินัล", "Procedi automaticamente nella sandbox del terminale", "Kontynuuj automatycznie w sandboxie terminala", "المتابعة تلقائيًا داخل Sandbox الطرفية", "Автоматичне виконання всередині пісочниці термінала", "המשך אוטומטי בתוך ה-Sandbox של הטרמינל", "Teruskan secara automatik dalam kotak pasir terminal"),
             icon = Icons.Default.AutoAwesome,
             tint = colors.accentIndigo
         ),
         PermOpt(
             id = "turbo",
             title = "全自动 (无沙箱)".loc,
-            subtitle = t20Perm("关闭终端沙箱并自动放行命令与跨区写入", "關閉終端機沙盒並自動放行指令與跨區寫入", "Disable sandbox; auto-run commands & external writes", "サンドボックスを無効化し、コマンドと範囲外書込を自動許可", "Sanal alanı kapat; komutlara ve dış yazmalara izin ver", "Tắt Sandbox; tự chạy lệnh và ghi ngoài Workspace", "샌드박스 해제; 명령 및 외부 쓰기 자동 허용", "Desativar sandbox; executar comandos e escritas externas automaticamente", "Без песочницы; автозапуск команд и внешняя запись", "Sin sandbox; ejecuta comandos y escrituras externas automáticamente", "Sandbox aus; Befehle & externe Schreibzugriffe automatisch", "Désactiver le bac à sable ; commandes et écritures externes auto", "Nonaktifkan sandbox; jalankan perintah & tulis eksternal otomatis", "ปิดแซนด์บ็อกซ์ รันคำสั่งและเขียนนอกเวิร์กสเปซอัตโนมัติ", "Disattiva sandbox; esegui automaticamente comandi e scritture esterne", "Wyłącz sandbox; automatycznie uruchamiaj polecenia i zapisy zewnętrzne", "تعطيل Sandbox؛ تشغيل الأوامر والكتابة الخارجية تلقائياً", "Без пісочниці; автозапуск команд і зовнішній запис", "השבתת Sandbox; הרצה אוטומטית של פקודות וכתיבה חיצונית", "Nyahaktifkan kotak pasir; jalankan perintah & tulisan luaran secara automatik"),
+            subtitle = t20Perm("关闭终端沙箱并自动放行命令与跨区写入", "關閉終端機沙盒並自動放行指令與跨區寫入", "Disable sandbox; auto-run commands & external writes", "サンドボックスを無効化し、コマンドと範囲外書込を自動許可", "Sanal alanı kapat; komutlara ve dış yazmalara izin ver", "Tắt Sandbox; tự chạy lệnh và ghi ngoài Workspace", "샌드박스 해제; 명령 및 외부 쓰기 자동 허용", "Desativar sandbox; executar comandos e escritas externas automaticamente", "Без песочницы; автозапуск команд и внешняя запись", "Sin sandbox; ejecuta comandos y escrituras externas automáticamente", "Sandbox aus; Befehle & externe Schreibzugriffe automatisch", "Désactiver le bac à sable ; commandes et écritures externes auto", "Nonaktifkan sandbox; jalankan perintah & tulis eksternal otomatis", "ปิดแซนด์บ็อกซ์ รันคำสั่งและเขียนนอกเวิร์กสเปซอัตโนมัติ", "Disattiva sandbox; esegui automaticamente comandi e scritture esterne", "Wyłącz sandbox; automatycznie uruchamiaj polecenia i zapisy zewnętrzne", "تعطيل Sandbox؛ تشغيل الأوامر والكتابة الخارجية تلقائيًا", "Без пісочниці; автозапуск команд і зовнішній запис", "השבתת Sandbox; הרצה אוטומטית של פקודות וכתיבה חיצונית", "Nyahaktifkan kotak pasir; jalankan perintah & tulisan luaran secara automatik"),
             icon = Icons.Default.Bolt,
             tint = colors.accentOrange
         )
@@ -1210,7 +1687,7 @@ internal fun AgentPermissionsSubpageContent(
                 "個別設定がないデスクトップ上の全会話に適用されます。会話内で右上のツールボタンを長押しすると、その会話だけの権限を個別に変更できます。",
                 "Özel izin atanmamış tüm masaüstü sohbetlere uygulanır. Tek bir sohbeti ayrı ayarlamak için sohbet içindeki sağ üst araçlar düğmesine uzun basın.",
                 "Áp dụng cho mọi phiên trên máy tính chưa cài đặt riêng. Nhấn giữ nút công cụ góc trên phải trong cuộc trò chuyện để chỉnh riêng.",
-                "개별 설정이 없는 모든 데스크톱 대화에 적용돼요. 대화 화면 우측 상단 도구 버튼을 길게 눌러 개별 조정할 수 있어요.",
+                "개별 설정이 없는 모든 데스크톱 대화에 적용됩니다. 대화 화면 우측 상단 도구 버튼을 길게 눌러 개별 조정할 수 있습니다.",
                 "Aplica-se a todas as conversas no desktop sem substituição individual. Segure o botão de ferramentas no canto superior direito de qualquer conversa para ajustar individualmente.",
                 "Применяется ко всем чатам на компьютере без отдельной настройки. Удерживайте кнопку инструментов в правом верхнем углу чата для индивидуальной настройки.",
                 "Se aplica a todas las conversaciones de escritorio sin ajuste individual. Mantén presionado el botón de herramientas arriba a la derecha dentro de un chat para cambiarlo.",
@@ -1220,7 +1697,7 @@ internal fun AgentPermissionsSubpageContent(
                 "ใช้กับการสนทนาบนเดสก์ท็อปทั้งหมดที่ไม่ได้ตั้งค่าแยก กดค้างที่ปุ่มเครื่องมือมุมขวาบนในแชทเพื่อปรับสิทธิ์เฉพาะแชทนั้น",
                 "Si applica a tutte le chat desktop senza eccezione individuale. Tieni premuto il pulsante strumenti in alto a destra in una chat per regolarla singolarmente.",
                 "Dotyczy wszystkich czatów na komputerze bez indywidualnych ustawień. Przytrzymaj przycisk narzędzi w prawym górnym rogu czatu, aby zmienić go osobno.",
-                "يُطبَّق على جميع محادثات الحاسوب دون تجاوز فردي. اضغط مطولاً على زر الأدوات في الزاوية العلوية داخل أي محادثة لضبطها على حدة.",
+                "يُطبَّق على جميع محادثات الحاسوب دون تجاوز فردي. اضغط مطولًا على زر الأدوات في الزاوية العلوية داخل أي محادثة لضبطها على حدة.",
                 "Застосовується до всіх чатів на комп’ютері без окремого налаштування. Утримуйте кнопку інструментів у верхньому правому куті чату, щоб змінити права окремо.",
                 "חל על כל השיחות במחשב ללא הגדרה פרטנית. לחיצה ארוכה על כפתור הכלים בפינה העליונה בכל שיחה תאפשר התאמה אישית.",
                 "Terpakai kepada semua sembang desktop tanpa tetapan individu. Tekan lama butang alat di penjuru atas kanan dalam mana-mana sembang untuk melarasnya secara berasingan."
@@ -1289,6 +1766,27 @@ internal fun AgentPermissionsSubpageContent(
                         }
                     }
                 }
+            }
+        }
+
+        SettingsSection(title = "单会话快捷入口".loc) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surface)
+                    .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+            ) {
+                CompactSubpageToggleRow(
+                    title = "输入栏显示单会话权限胶囊".loc,
+                    subtitle = "开启后在聊天底边栏模型胶囊旁显示当前对话权限胶囊，轻点循环切换三种权限，长按上滑可快速直选；关闭时保持底边栏简洁，仍可长按右上角工具按钮修改当前会话权限。".loc,
+                    checked = showInputBarPermissionChip,
+                    enabled = true,
+                    onCheckedChange = {
+                        haptic.light()
+                        prefs.showInputBarPermissionChip = it
+                    }
+                )
             }
         }
 

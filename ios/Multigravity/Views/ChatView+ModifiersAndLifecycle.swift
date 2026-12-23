@@ -168,6 +168,7 @@ extension ChatView {
                     extraImages: presentation.extraImages
                 )
                 .environment(\.currentCascadeId, viewModel.cascadeId)
+                .environment(\.rootBrowserCascadeId, viewModel.rootBrowserCascadeId)
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
             }
@@ -211,6 +212,7 @@ extension ChatView {
                 viewModel.addQuote(snippet)
             }
             .environment(\.currentCascadeId, viewModel.cascadeId)
+            .environment(\.rootBrowserCascadeId, viewModel.rootBrowserCascadeId)
     }
 
     @ViewBuilder
@@ -248,8 +250,10 @@ extension ChatView {
                         }
                     }
                 )
+                .environment(\.layoutDirection, AppSettings.shared.isRTLLanguage ? .rightToLeft : .leftToRight)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .offset(x: anchorX, y: bubbleY)
+                .environment(\.layoutDirection, .leftToRight)
                 .transition(.asymmetric(
                     insertion: .scale(scale: 0.88, anchor: .bottomLeading).combined(with: .opacity),
                     removal: .opacity
@@ -512,7 +516,14 @@ extension ChatView {
                     openExternalWebURLInDefaultBrowser(url)
                 },
                 onPreviewInApp: { url in
-                    openExternalWebURLDirectly(url)
+                    if let launch = DevPreviewURLBuilder.buildLaunch(from: url) {
+                        activeDevPreviewLaunch = launch
+                    } else {
+                        openExternalWebURLDirectly(url)
+                    }
+                },
+                onTakeoverInHostBrowser: { url in
+                    hostBrowserTakeoverURL = IdentifiableURL(url: url)
                 }
             )
             .sheet(item: $btwSheetPresentation) { ctx in
@@ -559,6 +570,7 @@ extension ChatView {
                 McpSkillsSheet(
                     initialTab: mcpSkillsInitialTabOverride ?? (viewModel.hasAnyBackgroundTasks ? .tasks : .mcp),
                     currentConversationId: viewModel.cascadeId,
+                    browserConversationId: viewModel.rootBrowserCascadeId,
                     hasActiveSwarm: viewModel.isSwarmActive,
                     onSelectConversation: { targetId in
                         NotificationCenter.default.post(
@@ -573,6 +585,14 @@ extension ChatView {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                             showSwarmSheet = true
                         }
+                    },
+                    onAddElementQuote: { snippet in
+                        preserveScrollOnReturn = true
+                        viewModel.addQuote(snippet)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                            viewModel.focusInputTrigger &+= 1
+                        }
+                        CopiedHUD.show(String(localized: "已添加网页元素到对话"))
                     }
                 )
                 .presentationDetents([.large])
@@ -587,6 +607,34 @@ extension ChatView {
                             object: targetId
                         )
                     }
+                )
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+            }
+            .sheet(item: $activeSidecarLaunch) { launch in
+                SidecarBrowserSheet(launch: launch)
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+            }
+            .sheet(item: $activeDevPreviewLaunch) { launch in
+                DevPreviewSheet(
+                    launch: launch,
+                    onAddElementQuote: { snippet in
+                        preserveScrollOnReturn = true
+                        viewModel.addQuote(snippet)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                            viewModel.focusInputTrigger &+= 1
+                        }
+                        CopiedHUD.show(String(localized: "已添加网页元素到对话"))
+                    }
+                )
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+            }
+            .sheet(item: $hostBrowserTakeoverURL) { item in
+                BrowserViewerSheet(
+                    cascadeId: viewModel.rootBrowserCascadeId,
+                    initialNavigateURL: item.url.absoluteString
                 )
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
@@ -629,10 +677,19 @@ extension ChatView {
                                 viewModel.cancelDocumentDownload()
                             }
 
-                        VStack(spacing: 12) {
+                        VStack(spacing: 10) {
                             Text("正在下载文件")
                                 .font(.system(size: 14, weight: .medium))
                                 .foregroundColor(.primary)
+
+                            if !viewModel.downloadingDocumentName.isEmpty {
+                                Text(viewModel.downloadingDocumentName)
+                                    .font(.system(size: 12))
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .frame(maxWidth: 200)
+                            }
 
                             ZStack {
                                 if viewModel.downloadBytesTotal > 0 {
@@ -646,7 +703,19 @@ extension ChatView {
                                         .tint(.accentColor)
                                 }
                             }
-                            .frame(width: 150, height: 4)
+                            .frame(width: 170, height: 4)
+                            .padding(.top, 2)
+
+                            Button {
+                                viewModel.cancelDocumentDownload()
+                            } label: {
+                                Text("取消")
+                                    .font(.system(size: 13.5, weight: .medium))
+                                    .foregroundColor(.secondary)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 5)
+                            }
+                            .buttonStyle(.plain)
                         }
                         .padding(.horizontal, 24)
                         .padding(.vertical, 16)
@@ -690,9 +759,15 @@ extension ChatView {
                 Button("取消", role: .cancel) {
                     queuedItemToSendNow = nil
                     pendingSendAllMergedConfirm = false
+                    pendingForceImmediateDraftConfirm = false
                 }
                 Button("仍要立即发送", role: .destructive) {
-                    if pendingSendAllMergedConfirm {
+                    if pendingForceImmediateDraftConfirm {
+                        pendingForceImmediateDraftConfirm = false
+                        queuedItemToSendNow = nil
+                        pendingSendAllMergedConfirm = false
+                        performSendNow(deliveryOverride: .immediate, skipBackgroundConfirm: true)
+                    } else if pendingSendAllMergedConfirm {
                         pendingSendAllMergedConfirm = false
                         queuedItemToSendNow = nil
                         Task {
@@ -787,10 +862,11 @@ extension ChatView {
     func checkPendingLiveRecording() {
         if let pending = audioRecorder.pendingLiveRecording, pending.cascadeId == viewModel.draftKey {
             audioRecorder.pendingLiveRecording = nil
-            viewModel.addFiles(from: [pending.url])
-            viewModel.saveCurrentDraft()
-            if pending.sendImmediately {
-                sendRecordedAudioWhenReady()
+            viewModel.addFiles(from: [pending.url]) { didAdd in
+                viewModel.saveCurrentDraft()
+                if pending.sendImmediately && didAdd {
+                    sendRecordedAudioWhenReady()
+                }
             }
         }
     }
@@ -824,10 +900,11 @@ extension ChatView {
         
         audioRecorder.pendingLiveRecording = nil
         let sendImmediately = userInfo["sendImmediately"] as? Bool ?? false
-        viewModel.addFiles(from: [fileURL])
-        viewModel.saveCurrentDraft()
-        if sendImmediately {
-            sendRecordedAudioWhenReady()
+        viewModel.addFiles(from: [fileURL]) { didAdd in
+            viewModel.saveCurrentDraft()
+            if sendImmediately && didAdd {
+                sendRecordedAudioWhenReady()
+            }
         }
     }
 
@@ -900,6 +977,7 @@ extension ChatView {
             scrollHUD: scrollHUD
         )
         scrollHUD.viewLifecycleEpoch &+= 1
+        scrollHUD.viewAppearTimestamp = CACurrentMediaTime()
         if isPoppingBack { isPoppingBack = false }
         if !isViewAppeared { isViewAppeared = true }
         if scrollHUD.pendingPreserveScrollOnReturn {
@@ -939,7 +1017,7 @@ extension ChatView {
             initialKeyboardLatch = false
             scheduleInitialLaunchAction(launchAction)
         } else if shouldAutoFocus && !hasAutoFocused && viewModel.pendingInteraction == nil {
-            if AppSettings.shared.wechatVoiceBarActive && viewModel.inputText.isEmpty {
+            if AppSettings.shared.enableWeChatHoldToTalk && AppSettings.shared.wechatVoiceBarActive && viewModel.inputText.isEmpty {
                 initialKeyboardLatch = false
             } else {
                 // 首帧保持 initialKeyboardLatch = true 直接锁定 2×2 速发态（零闪动）；
@@ -951,6 +1029,13 @@ extension ChatView {
                     guard !Task.isCancelled else { return }
                     handlePushTransitionComplete()
                 }
+            }
+        }
+        if !hasExpandedInitialMessageWindow && initialWindowExpandTask == nil {
+            initialWindowExpandTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                guard !Task.isCancelled else { return }
+                expandInitialMessageWindowIfNeeded()
             }
         }
         // 仅在从子页面返回当前已启动会话时恢复流与增量同步；首次进入由 `.task { runInitialChatTask() }` 单路径负责，避免并发双拉与强重连。
@@ -1183,9 +1268,10 @@ extension ChatView {
 
     @MainActor
     func handlePushTransitionComplete() {
+        expandInitialMessageWindowIfNeeded(deferOneFrameForSplit: isSplitDetail)
         guard shouldAutoFocus, !hasAutoFocused, isViewAppeared, initialKeyboardLatch,
               viewModel.messages.isEmpty, viewModel.pendingInteraction == nil,
-              !(AppSettings.shared.wechatVoiceBarActive && viewModel.inputText.isEmpty) else {
+              !(AppSettings.shared.enableWeChatHoldToTalk && AppSettings.shared.wechatVoiceBarActive && viewModel.inputText.isEmpty) else {
             return
         }
         hasAutoFocused = true
@@ -1228,6 +1314,8 @@ extension ChatView {
         guard !isPoppingBack else { return }
         isPoppingBack = true
         autoFocusTask?.cancel()
+        initialWindowExpandTask?.cancel()
+        initialWindowExpandTask = nil
         pendingLaunchActionTask?.cancel()
         activeTurnJumpTask?.cancel()
         modelLongPressTipTask?.cancel()
@@ -1278,6 +1366,8 @@ extension ChatView {
         guard !cid.isEmpty,
               !viewModel.isDraftConversation,
               !viewModel.isSubagentSession,
+              !viewModel.isSideQuestionSession,
+              !(initialConversation?.id == cid && initialConversation?.isSideQuestion == true),
               !viewModel.isActivelyRunning else { return }
         let lastMod = CacheManager.shared.loadConversations().first(where: { $0.id == cid })?.lastModified
             ?? initialConversation?.lastModified
@@ -1315,6 +1405,8 @@ extension ChatView {
         scrollHUD.stepperHideTask?.cancel()
         scrollHUD.stepperHideTask = nil
         autoFocusTask?.cancel()
+        initialWindowExpandTask?.cancel()
+        initialWindowExpandTask = nil
         pendingLaunchActionTask?.cancel()
         modelLongPressTipTask?.cancel()
         favoriteModelsTipTask?.cancel()

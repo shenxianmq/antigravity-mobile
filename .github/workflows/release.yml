@@ -23,6 +23,11 @@ on:
           - auto
           - 'true'
           - 'false'
+      relay_image_only:
+        description: 'Only build and push the mgy-relay GHCR Docker image (skip app binaries & GitHub Release)'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -44,6 +49,7 @@ jobs:
       release_name: ${{ steps.meta.outputs.release_name }}
       make_latest: ${{ steps.meta.outputs.make_latest }}
       build_ios_ipa: ${{ steps.meta.outputs.build_ios_ipa }}
+      relay_image_only: ${{ steps.meta.outputs.relay_image_only }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -56,6 +62,7 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
           INPUT_BUILD_IOS_IPA: ${{ inputs.build_ios_ipa }}
+          INPUT_RELAY_IMAGE_ONLY: ${{ inputs.relay_image_only }}
         run: |
           set -euo pipefail
           if [ "$REF_TYPE" = "tag" ] && [ -n "$REF_NAME" ]; then
@@ -95,6 +102,12 @@ jobs:
             *)     BUILD_IOS_IPA="$IS_PRERELEASE" ;;
           esac
 
+          RELAY_IMAGE_ONLY="false"
+          if [ "${INPUT_RELAY_IMAGE_ONLY:-false}" = "true" ]; then
+            RELAY_IMAGE_ONLY="true"
+            BUILD_IOS_IPA="false"
+          fi
+
           {
             echo "version_tag=${VERSION_TAG}"
             echo "version_num=${VERSION_NUM}"
@@ -103,9 +116,10 @@ jobs:
             echo "release_name=${RELEASE_NAME}"
             echo "make_latest=${MAKE_LATEST}"
             echo "build_ios_ipa=${BUILD_IOS_IPA}"
+            echo "relay_image_only=${RELAY_IMAGE_ONLY}"
           } >> "$GITHUB_OUTPUT"
 
-          echo "✅ Resolved release track: version_tag=${VERSION_TAG}, release_tag=${RELEASE_TAG}, is_prerelease=${IS_PRERELEASE}, make_latest=${MAKE_LATEST}, build_ios_ipa=${BUILD_IOS_IPA}"
+          echo "✅ Resolved release track: version_tag=${VERSION_TAG}, release_tag=${RELEASE_TAG}, is_prerelease=${IS_PRERELEASE}, make_latest=${MAKE_LATEST}, build_ios_ipa=${BUILD_IOS_IPA}, relay_image_only=${RELAY_IMAGE_ONLY}"
 
       - name: Verify Source Version Sync
         env:
@@ -151,6 +165,7 @@ jobs:
   build-android:
     name: Build Android APK
     needs: [resolve-meta]
+    if: needs.resolve-meta.outputs.relay_image_only != 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
@@ -260,7 +275,7 @@ jobs:
   build-ios:
     name: Build iOS Unsigned IPA (Beta Channel)
     needs: [resolve-meta]
-    if: needs.resolve-meta.outputs.build_ios_ipa == 'true'
+    if: needs.resolve-meta.outputs.relay_image_only != 'true' && needs.resolve-meta.outputs.build_ios_ipa == 'true'
     runs-on: macos-latest
     steps:
       - name: Checkout Repository
@@ -349,6 +364,7 @@ jobs:
   build-macos:
     name: Build macOS Universal Binary
     needs: [resolve-meta]
+    if: needs.resolve-meta.outputs.relay_image_only != 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
@@ -402,6 +418,7 @@ jobs:
   build-windows:
     name: Build Windows Binaries
     needs: [resolve-meta]
+    if: needs.resolve-meta.outputs.relay_image_only != 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
@@ -437,6 +454,7 @@ jobs:
   build-linux:
     name: Build Linux Binaries
     needs: [resolve-meta]
+    if: needs.resolve-meta.outputs.relay_image_only != 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
@@ -478,6 +496,7 @@ jobs:
       ${{
         !failure() && !cancelled() &&
         needs.resolve-meta.result == 'success' &&
+        needs.resolve-meta.outputs.relay_image_only != 'true' &&
         needs.build-android.result == 'success' &&
         needs.build-macos.result == 'success' &&
         needs.build-windows.result == 'success' &&
@@ -685,7 +704,15 @@ jobs:
   update-homebrew-tap:
     name: Update Homebrew Tap
     needs: [publish-release]
-    if: needs.publish-release.outputs.is_prerelease != 'true'
+    # Explicit !failure() && !cancelled() avoids GitHub Actions' implicit success()
+    # skipping downstream jobs whenever transitive ancestor build-ios is skipped
+    # (which happens on every Stable release and whenever build_ios_ipa=false).
+    if: >-
+      ${{
+        !failure() && !cancelled() &&
+        needs.publish-release.result == 'success' &&
+        needs.publish-release.outputs.is_prerelease != 'true'
+      }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
@@ -715,7 +742,13 @@ jobs:
   update-winget-pkgs:
     name: Update WinGet Package
     needs: [publish-release]
-    if: needs.publish-release.outputs.is_prerelease != 'true'
+    # Explicit !failure() && !cancelled() avoids skipping when transitive ancestor build-ios is skipped.
+    if: >-
+      ${{
+        !failure() && !cancelled() &&
+        needs.publish-release.result == 'success' &&
+        needs.publish-release.outputs.is_prerelease != 'true'
+      }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
@@ -738,3 +771,100 @@ jobs:
           fi
           chmod +x scripts/update-winget-pkgs.sh
           ./scripts/update-winget-pkgs.sh "$TAG_NAME" release-checksums/checksums.txt
+
+  # ============================================================================
+  # 7. 构建并推送 mgy-relay 多架构 Docker 镜像至 GHCR (linux/amd64 & linux/arm64)
+  # ============================================================================
+  publish-relay-image:
+    name: Publish mgy-relay Docker Image (GHCR)
+    needs: [resolve-meta, publish-release]
+    # Explicit !failure() && !cancelled() avoids skipping when transitive ancestor build-ios is skipped.
+    if: >-
+      ${{
+        !failure() && !cancelled() &&
+        needs.resolve-meta.result == 'success' &&
+        (needs.publish-release.result == 'success' ||
+          (needs.resolve-meta.outputs.relay_image_only == 'true' && needs.publish-release.result == 'skipped'))
+      }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Resolve GHCR Image Tags & OCI Labels
+        id: docker-meta
+        env:
+          REPO_OWNER: ${{ github.repository_owner }}
+          REPO_FULL: ${{ github.repository }}
+          GIT_SHA: ${{ github.sha }}
+          VERSION_TAG: ${{ needs.resolve-meta.outputs.version_tag }}
+          VERSION_NUM: ${{ needs.resolve-meta.outputs.version_num }}
+          IS_PRERELEASE: ${{ needs.resolve-meta.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          OWNER_LC="$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')"
+          IMAGE="ghcr.io/${OWNER_LC}/mgy-relay"
+          CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          TAGS=(
+            "${IMAGE}:${VERSION_TAG}"
+            "${IMAGE}:${VERSION_NUM}"
+          )
+
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            # Rolling pre-release builds never overwrite :latest or stable minor tags.
+            TAGS+=("${IMAGE}:beta")
+          else
+            MAJOR_MINOR="$(printf '%s' "$VERSION_NUM" | sed -nE 's/^([0-9]+\.[0-9]+)\.[0-9]+$/\1/p')"
+            if [ -n "$MAJOR_MINOR" ]; then
+              TAGS+=("${IMAGE}:${MAJOR_MINOR}")
+            fi
+            TAGS+=("${IMAGE}:latest")
+          fi
+
+          {
+            echo "image=${IMAGE}"
+            echo "tags<<EOF"
+            printf '%s\n' "${TAGS[@]}"
+            echo "EOF"
+            echo "labels<<EOF"
+            echo "org.opencontainers.image.title=mgy-relay"
+            echo "org.opencontainers.image.description=Multigravity Zero-Knowledge E2EE Reverse Relay"
+            echo "org.opencontainers.image.url=https://multigravity.app"
+            echo "org.opencontainers.image.source=https://github.com/${REPO_FULL}"
+            echo "org.opencontainers.image.version=${VERSION_NUM}"
+            echo "org.opencontainers.image.revision=${GIT_SHA}"
+            echo "org.opencontainers.image.created=${CREATED}"
+            echo "org.opencontainers.image.licenses=MIT"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "✅ Resolved GHCR tags for ${VERSION_TAG} (prerelease=${IS_PRERELEASE}):"
+          printf '  - %s\n' "${TAGS[@]}"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and Push Multi-Arch mgy-relay Image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile.relay
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.docker-meta.outputs.tags }}
+          labels: ${{ steps.docker-meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ needs.resolve-meta.outputs.version_num }}
+          cache-from: type=gha,scope=mgy-relay
+          cache-to: type=gha,mode=max,scope=mgy-relay

@@ -285,6 +285,9 @@ class PreferencesManager internal constructor(
     internal val _themeModeFlow = MutableStateFlow(themeMode)
     val themeModeFlow: StateFlow<String> = _themeModeFlow.asStateFlow()
 
+    internal val _userBubbleStyleFlow = MutableStateFlow(userBubbleStyle)
+    val userBubbleStyleFlow: StateFlow<String> = _userBubbleStyleFlow.asStateFlow()
+
     internal val _gatewayPlatformFlow = MutableStateFlow(gatewayPlatform)
     val gatewayPlatformFlow: StateFlow<String?> = _gatewayPlatformFlow.asStateFlow()
 
@@ -322,6 +325,28 @@ class PreferencesManager internal constructor(
 
     internal val _enableVoiceModeFlow = MutableStateFlow(prefs.getBoolean(KEY_ENABLE_VOICE_MODE, false))
     val enableVoiceModeFlow: StateFlow<Boolean> = _enableVoiceModeFlow.asStateFlow()
+
+    internal val _enableWeChatHoldToTalkFlow = MutableStateFlow(prefs.getBoolean(KEY_ENABLE_WECHAT_HOLD_TO_TALK, false))
+    val enableWeChatHoldToTalkFlow: StateFlow<Boolean> = _enableWeChatHoldToTalkFlow.asStateFlow()
+
+    internal val _dictationHoldToTalkAutoSendFlow = MutableStateFlow(prefs.getBoolean(KEY_DICTATION_HOLD_TO_TALK_AUTO_SEND, false))
+    val dictationHoldToTalkAutoSendFlow: StateFlow<Boolean> = _dictationHoldToTalkAutoSendFlow.asStateFlow()
+
+    internal val _wechatVoiceBarActiveFlow = MutableStateFlow(prefs.getBoolean(KEY_WECHAT_VOICE_BAR_ACTIVE, false))
+    val wechatVoiceBarActiveFlow: StateFlow<Boolean> = _wechatVoiceBarActiveFlow.asStateFlow()
+
+    internal val _voiceNameFlow = MutableStateFlow(
+        prefs.getString(KEY_VOICE_NAME, DEFAULT_VOICE_NAME)?.trim().orEmpty().ifEmpty { DEFAULT_VOICE_NAME }
+    )
+    val voiceNameFlow: StateFlow<String> = _voiceNameFlow.asStateFlow()
+
+    internal val _voiceSpeakerAudioModeFlow = MutableStateFlow(
+        normalizeVoiceSpeakerAudioMode(prefs.getString(KEY_VOICE_SPEAKER_AUDIO_MODE, VOICE_SPEAKER_MODE_CALL))
+    )
+    val voiceSpeakerAudioModeFlow: StateFlow<String> = _voiceSpeakerAudioModeFlow.asStateFlow()
+
+    internal val _availableVoicesFlow = MutableStateFlow(DEFAULT_AVAILABLE_VOICES)
+    val availableVoicesFlow: StateFlow<List<String>> = _availableVoicesFlow.asStateFlow()
 
     /** 语音连接失败排查气泡是否已展示过（安装后永久只弹一次，解除配对不重置） */
     var hasShownVoiceTroubleshootBubble: Boolean
@@ -820,6 +845,16 @@ class PreferencesManager internal constructor(
             com.antigravity.mobile.widget.WidgetUpdater.onAppearanceOrPrefsChanged(appContext)
         }
 
+    var userBubbleStyle: String
+        get() = com.antigravity.mobile.ui.theme.UserBubbleStyle.fromId(
+            prefs.getString(KEY_USER_BUBBLE_STYLE, "indigo")
+        ).id
+        set(value) {
+            val normalized = com.antigravity.mobile.ui.theme.UserBubbleStyle.fromId(value).id
+            prefs.edit().putString(KEY_USER_BUBBLE_STYLE, normalized).apply()
+            _userBubbleStyleFlow.value = normalized
+        }
+
     var shareCardSkinId: String
         get() = prefs.getString(KEY_SHARE_CARD_SKIN_ID, "auto") ?: "auto"
         set(value) {
@@ -1075,6 +1110,50 @@ class PreferencesManager internal constructor(
             _enableVoiceModeFlow.value = value
         }
 
+    var enableWeChatHoldToTalk: Boolean
+        get() = prefs.getBoolean(KEY_ENABLE_WECHAT_HOLD_TO_TALK, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_ENABLE_WECHAT_HOLD_TO_TALK, value).apply()
+            _enableWeChatHoldToTalkFlow.value = value
+        }
+
+    var dictationHoldToTalkAutoSend: Boolean
+        get() = prefs.getBoolean(KEY_DICTATION_HOLD_TO_TALK_AUTO_SEND, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_DICTATION_HOLD_TO_TALK_AUTO_SEND, value).apply()
+            _dictationHoldToTalkAutoSendFlow.value = value
+        }
+
+    var wechatVoiceBarActive: Boolean
+        get() = prefs.getBoolean(KEY_WECHAT_VOICE_BAR_ACTIVE, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_WECHAT_VOICE_BAR_ACTIVE, value).apply()
+            _wechatVoiceBarActiveFlow.value = value
+        }
+
+    var voiceName: String
+        get() = prefs.getString(KEY_VOICE_NAME, DEFAULT_VOICE_NAME)?.trim().orEmpty().ifEmpty { DEFAULT_VOICE_NAME }
+        set(value) {
+            val clean = value.trim().ifEmpty { DEFAULT_VOICE_NAME }
+            prefs.edit().putString(KEY_VOICE_NAME, clean).apply()
+            _voiceNameFlow.value = clean
+        }
+
+    var voiceSpeakerAudioMode: String
+        get() = normalizeVoiceSpeakerAudioMode(prefs.getString(KEY_VOICE_SPEAKER_AUDIO_MODE, VOICE_SPEAKER_MODE_CALL))
+        set(value) {
+            val clean = normalizeVoiceSpeakerAudioMode(value)
+            prefs.edit().putString(KEY_VOICE_SPEAKER_AUDIO_MODE, clean).apply()
+            _voiceSpeakerAudioModeFlow.value = clean
+        }
+
+    fun updateAvailableVoices(voices: List<String>) {
+        val cleaned = voices.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleaned.isNotEmpty()) {
+            _availableVoicesFlow.value = cleaned
+        }
+    }
+
     var fcmPushToken: String?
         get() = prefs.getString(KEY_FCM_PUSH_TOKEN, null)
         set(value) = prefs.edit().putString(KEY_FCM_PUSH_TOKEN, value?.trim()).apply()
@@ -1097,9 +1176,47 @@ class PreferencesManager internal constructor(
     var lanServerUrl: String?
         get() = prefs.getString(KEY_LAN_URL, null)
         set(value) {
-            prefs.edit().putString(KEY_LAN_URL, normalizeUrl(value)).apply()
+            val normalized = normalizeUrl(value)
+            val editor = prefs.edit()
+            if (normalized.isNullOrBlank()) {
+                editor.remove(KEY_LAN_URL)
+                if (!isApplyingGatewayProfile) {
+                    editor.putBoolean(KEY_LAN_URL_PINNED, false)
+                }
+            } else {
+                editor.putString(KEY_LAN_URL, normalized)
+            }
+            editor.apply()
             notifyActiveProfileMutatedIfNeeded()
         }
+
+    var lanServerUrlPinned: Boolean
+        get() = !lanServerUrl.isNullOrBlank() && prefs.getBoolean(KEY_LAN_URL_PINNED, false)
+        set(value) {
+            val effective = value && !lanServerUrl.isNullOrBlank()
+            prefs.edit().putBoolean(KEY_LAN_URL_PINNED, effective).apply()
+            notifyActiveProfileMutatedIfNeeded()
+        }
+
+    /**
+     * Persists a user-entered LAN address from Settings, pinning it against automatic
+     * `/api/v1/auth/endpoints` or `X-Antigravity-Lan-URL` overwrites when non-empty,
+     * or clearing the pin when emptied.
+     */
+    fun setUserLanServerUrl(raw: String?) {
+        val clean = raw?.trim()?.trimEnd('/')
+        val normalized = if (clean.isNullOrBlank()) null else (normalizeUrl(clean) ?: clean)
+        val editor = prefs.edit()
+        if (normalized.isNullOrBlank()) {
+            editor.remove(KEY_LAN_URL)
+            editor.putBoolean(KEY_LAN_URL_PINNED, false)
+        } else {
+            editor.putString(KEY_LAN_URL, normalized)
+            editor.putBoolean(KEY_LAN_URL_PINNED, true)
+        }
+        editor.apply()
+        notifyActiveProfileMutatedIfNeeded()
+    }
 
     var relayServerUrl: String?
         get() = prefs.getString(KEY_RELAY_URL, null)
@@ -1643,6 +1760,17 @@ class PreferencesManager internal constructor(
         const val SUMMARY_VISIBILITY_LOCK_SCREEN_HIDDEN = "lockScreenHidden"
         const val SUMMARY_VISIBILITY_NEVER = "never"
         internal const val KEY_ENABLE_VOICE_MODE = "enable_voice_mode"
+        internal const val KEY_ENABLE_WECHAT_HOLD_TO_TALK = "enable_wechat_hold_to_talk"
+        internal const val KEY_DICTATION_HOLD_TO_TALK_AUTO_SEND = "dictation_hold_to_talk_auto_send"
+        internal const val KEY_WECHAT_VOICE_BAR_ACTIVE = "wechat_voice_bar_active"
+        internal const val KEY_VOICE_NAME = "antigravity_voice_name"
+        const val DEFAULT_VOICE_NAME = "Fola"
+        internal const val KEY_VOICE_SPEAKER_AUDIO_MODE = "voice_speaker_audio_mode"
+        const val VOICE_SPEAKER_MODE_CALL = "call"
+        const val VOICE_SPEAKER_MODE_MEDIA = "media"
+        fun normalizeVoiceSpeakerAudioMode(raw: String?): String =
+            if (raw.equals(VOICE_SPEAKER_MODE_MEDIA, ignoreCase = true)) VOICE_SPEAKER_MODE_MEDIA else VOICE_SPEAKER_MODE_CALL
+        val DEFAULT_AVAILABLE_VOICES = listOf("Arlo", "Cleo", "Finn", "Fola", "Gero", "Lora", "Neno", "Olin", "Tari")
         internal const val KEY_VOICE_TROUBLESHOOT_BUBBLE_SHOWN = "voice_troubleshoot_bubble_shown"
         internal const val KEY_WEEKLY_PACE_CURSOR = "weekly_pace_cursor"
         internal const val KEY_MODEL_PICKER_QUOTA_ENABLED = "model_picker_quota_enabled"
@@ -1655,6 +1783,7 @@ class PreferencesManager internal constructor(
         internal const val KEY_CONVERSATION_SORT_ORDER = "conversation_sort_order"
         internal const val KEY_FCM_PUSH_TOKEN = "fcm_push_token"
         internal const val KEY_LAN_URL = "lan_server_url"
+        internal const val KEY_LAN_URL_PINNED = "lan_server_url_pinned"
         internal const val KEY_RELAY_URL = "relay_server_url"
         internal const val KEY_CUSTOM_URL = "custom_server_url"
         internal const val KEY_LAST_VIEW_PREFIX = "ag_last_view_"
@@ -1683,6 +1812,7 @@ class PreferencesManager internal constructor(
         internal const val KEY_MAX_UPLOAD_MB = "max_upload_mb_v1"
         internal const val KEY_TABLET_SPLIT_LAYOUT_ENABLED = "tablet_split_layout_enabled"
         internal const val KEY_TABLET_DESKTOP_WORKBENCH_ENABLED = "tablet_desktop_workbench_enabled"
+        internal const val KEY_USER_BUBBLE_STYLE = "user_bubble_style"
         internal const val MAX_MEM_DRAFT_IMAGES_KB = 16 * 1024
         internal val SAFE_DRAFT_DIR_KEY_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
         internal val DRAFT_IMG_INDEX_REGEX = Regex("^draft_(\\d+)\\.png$")

@@ -601,6 +601,167 @@ const WebVoiceCallManager = {
   startedAt: 0,
   subtitleTimer: null,
   agentSpeakingTimer: null,
+  voiceName: "Fola",
+  availableVoices: ["Arlo", "Cleo", "Finn", "Fola", "Gero", "Lora", "Neno", "Olin", "Tari"],
+  voiceSettingsSupported: null,
+  _voiceSyncInFlight: false,
+
+  _t(key) {
+    return (typeof t === "function") ? t(key) : key;
+  },
+
+  syncVoiceSettingsUI() {
+    const row = document.getElementById("settings-voice-name-row");
+    const select = document.getElementById("settings-voice-name-select");
+    const enabled = this.isVoiceModeEnabled();
+    const shouldShow = enabled && this.voiceSettingsSupported !== false;
+    if (row) {
+      row.classList.toggle("hidden", !shouldShow);
+    }
+    if (select) {
+      const voices = Array.isArray(this.availableVoices) && this.availableVoices.length
+        ? this.availableVoices
+        : ["Arlo", "Cleo", "Finn", "Fola", "Gero", "Lora", "Neno", "Olin", "Tari"];
+      const currentKey = voices.join("|");
+      if (select.dataset.voiceCatalog !== currentKey) {
+        select.innerHTML = "";
+        voices.forEach((v) => {
+          const opt = document.createElement("option");
+          opt.value = v;
+          opt.textContent = v;
+          select.appendChild(opt);
+        });
+        select.dataset.voiceCatalog = currentKey;
+      }
+      select.value = this.voiceName || "Fola";
+      select.disabled = Boolean(this._voiceSyncInFlight);
+    }
+    this.renderVoicePopoverList();
+  },
+
+  renderVoicePopoverList() {
+    const listEl = document.getElementById("voice-name-popover-list");
+    if (!listEl) return;
+    const voices = Array.isArray(this.availableVoices) && this.availableVoices.length
+      ? this.availableVoices
+      : ["Arlo", "Cleo", "Finn", "Fola", "Gero", "Lora", "Neno", "Olin", "Tari"];
+    listEl.innerHTML = "";
+    voices.forEach((v) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const isActive = v.toLowerCase() === String(this.voiceName || "Fola").toLowerCase();
+      btn.className = "voice-name-popover-item" + (isActive ? " active" : "");
+      btn.setAttribute("role", "menuitemradio");
+      btn.setAttribute("aria-checked", isActive ? "true" : "false");
+      const label = document.createElement("span");
+      label.textContent = v;
+      const check = document.createElement("span");
+      check.textContent = isActive ? "✓" : "";
+      btn.appendChild(label);
+      btn.appendChild(check);
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.closeVoicePopover();
+        this.setVoiceName(v);
+      });
+      listEl.appendChild(btn);
+    });
+  },
+
+  openVoicePopover() {
+    if (this.voiceSettingsSupported === false) return;
+    const pop = document.getElementById("voice-name-popover");
+    if (!pop) return;
+    this.renderVoicePopoverList();
+    pop.classList.remove("hidden");
+  },
+
+  closeVoicePopover() {
+    const pop = document.getElementById("voice-name-popover");
+    if (pop) pop.classList.add("hidden");
+  },
+
+  async refreshVoiceSettings() {
+    try {
+      const r = await fetch("/gateway/voice/settings", { credentials: "same-origin" });
+      if (r.status === 404 || r.status === 405 || r.status === 501) {
+        this.voiceSettingsSupported = false;
+        this.syncVoiceSettingsUI();
+        return;
+      }
+      if (!r.ok) return;
+      const d = await r.json().catch(() => null);
+      if (!d || typeof d !== "object") return;
+      this.voiceSettingsSupported = d.supported !== false;
+      if (typeof d.voiceName === "string" && d.voiceName.trim()) {
+        this.voiceName = d.voiceName.trim();
+      }
+      if (Array.isArray(d.availableVoices) && d.availableVoices.length) {
+        const cleaned = d.availableVoices.map((v) => String(v || "").trim()).filter(Boolean);
+        if (cleaned.length) this.availableVoices = cleaned;
+      }
+      this.syncVoiceSettingsUI();
+    } catch (_) {}
+  },
+
+  async setVoiceName(nextVoice) {
+    const clean = String(nextVoice || "").trim();
+    if (!clean) return;
+    const previous = this.voiceName;
+    if (clean.toLowerCase() === String(previous || "").toLowerCase()) return;
+    const reqSeq = (this._voiceChangeSeq = (this._voiceChangeSeq || 0) + 1);
+    this.voiceName = clean;
+    this._voiceSyncInFlight = true;
+    this.syncVoiceSettingsUI();
+    try {
+      const r = await fetch("/gateway/voice/settings", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ voiceName: clean }),
+      });
+      if (reqSeq !== this._voiceChangeSeq) return;
+      if (r.status === 404 || r.status === 405 || r.status === 501) {
+        this.voiceName = previous;
+        this.voiceSettingsSupported = false;
+        if (typeof showToast === "function") {
+          showToast(this._t("当前电脑网关版本较旧，不支持切换「语音音色」，请先运行 mgy update 升级网关。"), 4500);
+        }
+        return;
+      }
+      if (!r.ok) {
+        this.voiceName = previous;
+        if (typeof showToast === "function") {
+          showToast(this._t("同步失败，请检查网关连接"), 3500);
+        }
+        return;
+      }
+      const d = await r.json().catch(() => null);
+      if (reqSeq !== this._voiceChangeSeq) return;
+      if (d && typeof d.voiceName === "string" && d.voiceName.trim()) {
+        this.voiceName = d.voiceName.trim();
+      }
+      if (d && Array.isArray(d.availableVoices) && d.availableVoices.length) {
+        const cleaned = d.availableVoices.map((v) => String(v || "").trim()).filter(Boolean);
+        if (cleaned.length) this.availableVoices = cleaned;
+      }
+      this.voiceSettingsSupported = d ? (d.supported !== false) : true;
+      if (typeof showToast === "function") {
+        showToast(`${this.voiceName} · ${this._t("下次实时语音会话生效")}`, 2600);
+      }
+    } catch (_) {
+      if (reqSeq !== this._voiceChangeSeq) return;
+      this.voiceName = previous;
+      if (typeof showToast === "function") {
+        showToast(this._t("同步失败，请检查网关连接"), 3500);
+      }
+    } finally {
+      if (reqSeq === this._voiceChangeSeq) {
+        this._voiceSyncInFlight = false;
+        this.syncVoiceSettingsUI();
+      }
+    }
+  },
 
   initUI() {
     const barsEl = document.getElementById("voice-waveform-bars");
@@ -611,7 +772,53 @@ const WebVoiceCallManager = {
     this._uiInitialized = true;
     document.getElementById("btn-vtb-retry")?.addEventListener("click", () => this.hideTroubleshootBubble());
     document.getElementById("btn-vtb-troubleshoot")?.addEventListener("click", () => this.sendTroubleshootPrompt());
-    document.getElementById("btn-voice-speed")?.addEventListener("click", () => this.cycleSpeed());
+    const speedBtn = document.getElementById("btn-voice-speed");
+    if (speedBtn) {
+      let longPressTimer = null;
+      let suppressNextClick = false;
+      const clearHold = () => {
+        if (longPressTimer) {
+          clearTimeout(longPressTimer);
+          longPressTimer = null;
+        }
+      };
+      speedBtn.addEventListener("pointerdown", (e) => {
+        if (e.button === 2) return;
+        clearHold();
+        suppressNextClick = false;
+        longPressTimer = setTimeout(() => {
+          longPressTimer = null;
+          suppressNextClick = true;
+          this.openVoicePopover();
+        }, 450);
+      });
+      speedBtn.addEventListener("pointerup", clearHold);
+      speedBtn.addEventListener("pointercancel", clearHold);
+      speedBtn.addEventListener("pointerleave", clearHold);
+      speedBtn.addEventListener("contextmenu", (e) => {
+        if (this.voiceSettingsSupported === false) return;
+        e.preventDefault();
+        clearHold();
+        this.openVoicePopover();
+      });
+      speedBtn.addEventListener("click", () => {
+        if (suppressNextClick) {
+          suppressNextClick = false;
+          return;
+        }
+        this.closeVoicePopover();
+        this.cycleSpeed();
+      });
+    }
+    document.addEventListener("click", (e) => {
+      const wrap = document.querySelector(".voice-speed-wrap");
+      if (wrap && !wrap.contains(e.target)) {
+        this.closeVoicePopover();
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") this.closeVoicePopover();
+    });
     document.getElementById("btn-voice-mic")?.addEventListener("click", () => this.toggleMicMute());
     document.getElementById("btn-voice-speaker")?.addEventListener("click", () => this.toggleSpeakerMute());
     document.getElementById("btn-voice-stop-task")?.addEventListener("click", () => {
@@ -633,6 +840,7 @@ const WebVoiceCallManager = {
     this.isStarting = true;
     const callSeq = (this._callSeq = (this._callSeq || 0) + 1);
     this.initUI();
+    this.refreshVoiceSettings();
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -729,9 +937,19 @@ const WebVoiceCallManager = {
       clearTimeout(this._lastEndedClearTimer);
       this._lastEndedClearTimer = null;
     }
+    if (this._postEndReconnectTimer) {
+      clearTimeout(this._postEndReconnectTimer);
+      this._postEndReconnectTimer = null;
+    }
     this.lastEndedCascadeId = "";
     this.lastEndedVoiceChat = null;
-    this.setupAudioContext();
+    try {
+      this.setupAudioContext();
+    } catch (_) {
+      showToast(typeof t === "function" ? t("无法初始化音频设备") : "无法初始化音频设备");
+      this.endCall();
+      return;
+    }
     this.renderCard();
     updateChatControls(isCascadeRunning(activeCascadeId), null, false);
 
@@ -881,12 +1099,17 @@ const WebVoiceCallManager = {
     if (subRow) subRow.classList.add("hidden");
     updateChatControls(isCascadeRunning(activeCascadeId), null, false);
 
+    if (this._postEndReconnectTimer) {
+      clearTimeout(this._postEndReconnectTimer);
+      this._postEndReconnectTimer = null;
+    }
     if (wasInCall && endedCid) {
       rerenderCurrentWebVoiceView();
       if (activeCascadeId === endedCid) {
         connectStreamWs(endedCid, { forceFresh: true });
-        setTimeout(() => {
-          if (activeCascadeId === endedCid) {
+        this._postEndReconnectTimer = setTimeout(() => {
+          this._postEndReconnectTimer = null;
+          if (!this.isInCall && !this.isStarting && activeCascadeId === endedCid) {
             connectStreamWs(endedCid, { forceFresh: true });
           }
         }, 1800);
@@ -895,10 +1118,20 @@ const WebVoiceCallManager = {
   },
 
   cleanupMedia() {
+    if (this._waveRaf) {
+      cancelAnimationFrame(this._waveRaf);
+      this._waveRaf = 0;
+    }
+    this._waveBars = null;
     this.clearPlayback();
     if (this.scriptNode) {
+      try { this.scriptNode.onaudioprocess = null; } catch (_) {}
       try { this.scriptNode.disconnect(); } catch (_) {}
       this.scriptNode = null;
+    }
+    if (this.audioSource) {
+      try { this.audioSource.disconnect(); } catch (_) {}
+      this.audioSource = null;
     }
     if (this.mediaStream) {
       this.mediaStream.getTracks().forEach(t => t.stop());
@@ -915,6 +1148,9 @@ const WebVoiceCallManager = {
     const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     const ctx = new AudioContextClass();
     this.audioCtx = ctx;
+    if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+      ctx.resume().catch(() => {});
+    }
     this.gainNode = ctx.createGain();
     this.gainNode.gain.value = this.isSpeakerMuted ? 0 : 1;
     this.gainNode.connect(ctx.destination);
@@ -922,6 +1158,7 @@ const WebVoiceCallManager = {
 
     const source = ctx.createMediaStreamSource(this.mediaStream);
     const proc = ctx.createScriptProcessor(2048, 1, 1);
+    this.audioSource = source;
     this.scriptNode = proc;
     let sampleAcc = [];
 
@@ -956,7 +1193,7 @@ const WebVoiceCallManager = {
           frame[1] = 0x80; // varint 1280 low
           frame[2] = 0x0a; // varint 1280 high
           frame.set(pcmBytes, 3);
-          this.ws.send(frame.buffer);
+          try { this.ws.send(frame.buffer); } catch (_) {}
         }
       }
     };
@@ -981,9 +1218,12 @@ const WebVoiceCallManager = {
     }
 
     const rms = Math.sqrt(sumSq / sampleCount);
+    const wasSpeaking = this.isAgentSpeaking;
     this.isAgentSpeaking = true;
     this.pushWaveLevel(Math.min(1.0, Math.max(0.16, rms * 4.5)));
-    this.renderCard();
+    if (!wasSpeaking) {
+      this.renderCard();
+    }
 
     const src = this.audioCtx.createBufferSource();
     src.buffer = audioBuf;
@@ -995,9 +1235,12 @@ const WebVoiceCallManager = {
     this.activeSources.push(src);
     src.onended = () => {
       this.activeSources = this.activeSources.filter(s => s !== src);
+      if (!this.isInCall) return;
       if (this.activeSources.length === 0) {
         if (this.agentSpeakingTimer) clearTimeout(this.agentSpeakingTimer);
         this.agentSpeakingTimer = setTimeout(() => {
+          this.agentSpeakingTimer = null;
+          if (!this.isInCall) return;
           this.isAgentSpeaking = false;
           this.renderCard();
         }, 240);
@@ -1006,13 +1249,21 @@ const WebVoiceCallManager = {
   },
 
   clearPlayback() {
+    if (this.agentSpeakingTimer) {
+      clearTimeout(this.agentSpeakingTimer);
+      this.agentSpeakingTimer = null;
+    }
     this.activeSources.forEach(s => {
+      try { s.onended = null; } catch (_) {}
       try { s.stop(); } catch (_) {}
     });
     this.activeSources = [];
     this.nextPlayTime = 0;
+    const wasSpeaking = this.isAgentSpeaking;
     this.isAgentSpeaking = false;
-    this.renderCard();
+    if (wasSpeaking) {
+      this.renderCard();
+    }
   },
 
   toggleMicMute() {
@@ -1294,14 +1545,31 @@ const WebVoiceCallManager = {
     return null;
   },
 
+  _flushWaveBars() {
+    if (!this._waveBars || !this._waveBars.length || (this._waveBars[0] && this._waveBars[0].isConnected === false)) {
+      this._waveBars = Array.from(document.querySelectorAll("#voice-waveform-bars .voice-wave-bar"));
+    }
+    const bars = this._waveBars;
+    for (let i = 0; i < bars.length; i++) {
+      const lv = this.soundLevels[i] || 0.14;
+      const scaleY = Math.max(4 / 24, Math.min(1, lv));
+      bars[i].style.transform = `scaleY(${scaleY.toFixed(3)})`;
+    }
+  },
+
   pushWaveLevel(level) {
     this.soundLevels.shift();
     this.soundLevels.push(level);
-    const bars = document.querySelectorAll("#voice-waveform-bars .voice-wave-bar");
-    bars.forEach((bar, i) => {
-      const lv = this.soundLevels[i] || 0.14;
-      bar.style.height = `${Math.max(4, Math.round(lv * 24))}px`;
-    });
+    if (typeof requestAnimationFrame === "function") {
+      if (!this._waveRaf) {
+        this._waveRaf = requestAnimationFrame(() => {
+          this._waveRaf = 0;
+          this._flushWaveBars();
+        });
+      }
+    } else {
+      this._flushWaveBars();
+    }
   },
 
   updateTimerUI() {

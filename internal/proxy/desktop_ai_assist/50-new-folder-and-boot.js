@@ -287,6 +287,12 @@
     return null;
   }
 
+  const PICKER_CONFIRM_LABELS = new Set([
+    "OK", "ОК", "确定", "確定", "決定", "موافق", "Aceptar", "אישור", "확인", "ตกลง", "Tamam",
+    "Confirm", "确认", "確認", "تأكيد", "Confirmar", "Bestätigen", "Confirmer", "Konfirmasi",
+    "Conferma", "Sahkan", "Potwierdź", "Подтвердить", "Підтвердити", "ยืนยัน", "Onayla", "Xác nhận"
+  ]);
+
   function findPickerConfirmButton(overlay) {
     if (!overlay) return null;
     const btns = overlay.querySelectorAll("button");
@@ -294,7 +300,7 @@
       const b = btns[i];
       if (b.closest('[data-mgy-ai-ui="1"]')) continue;
       const t = (b.textContent || "").trim();
-      if (t === "确定" || t === "確定" || t === "決定" || t === "OK") return b;
+      if (PICKER_CONFIRM_LABELS.has(t)) return b;
     }
     return null;
   }
@@ -342,7 +348,7 @@
     const outerCol = btnRow.parentElement;
     if (!outerCol) return;
 
-    const isCloud = /Add Resource|添加资源/i.test(addBtn.textContent || "");
+    const isCloud = /Add Resource|添加资源|新增資源|リソースを追加|Kaynak Ekle|Thêm tài nguyên|리소스 추가|Adicionar recurso|Добавить ресурс|Añadir recurso|Agregar recurso|Ressource hinzufügen|Ajouter une ressource|Tambah Sumber Daya|เพิ่มทรัพยากร|Aggiungi risorsa|Dodaj zasób|إضافة مورد|Додати ресурс|הוסף משאב|Tambah Sumber/i.test(addBtn.textContent || "");
     const existingBtn = btnRow.querySelector('[data-mgy-new-folder-btn="1"]');
     const existingPanel = outerCol.querySelector('[data-mgy-new-folder-panel="1"]');
     if (isCloud) {
@@ -360,7 +366,7 @@
     nfBtn.setAttribute("data-mgy-new-folder-btn", "1");
     nfBtn.setAttribute("data-mgy-ai-ui", "1");
     nfBtn.className = addBtn.className;
-    nfBtn.style.cssText = "border-left:1px solid rgba(148,163,184,0.22);display:inline-flex;align-items:center;justify-content:center;gap:6px;";
+    nfBtn.style.cssText = "border-inline-start:1px solid rgba(148,163,184,0.22);display:inline-flex;align-items:center;justify-content:center;gap:6px;";
     nfBtn.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex:0 0 auto;"><path d="M12 10v6"/><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg><span>${escHtml(NF.btn)}</span>`;
 
     const panel = document.createElement("div");
@@ -372,7 +378,7 @@
       <div style="display:flex;flex-direction:column;gap:4px;">
         <div style="opacity:0.72;font-size:11px;">${escHtml(NF.parentLabel)}</div>
         <div data-nf-chips style="display:flex;flex-wrap:wrap;gap:5px;"></div>
-        <input data-nf-parent type="text" style="width:100%;box-sizing:border-box;padding:5px 8px;border-radius:6px;border:1px solid rgba(148,163,184,0.3);background:transparent;color:inherit;font-size:12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;outline:none;" />
+        <input data-nf-parent type="text" dir="ltr" style="width:100%;box-sizing:border-box;padding:5px 8px;border-radius:6px;border:1px solid rgba(148,163,184,0.3);background:transparent;color:inherit;font-size:12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;outline:none;" />
       </div>
       <div style="display:flex;flex-direction:column;gap:4px;">
         <div style="opacity:0.72;font-size:11px;">${escHtml(NF.nameLabel)}</div>

@@ -169,6 +169,25 @@ enum DictationPunctuationTests {
             assertEq(p3.fullText, a.currentDisplayText(keepTrailingPunctuation: false), "split always sums to full display text")
         }
 
-        print("DictationPunctuationTests: ALL 14 GROUPS PASSED")
+        // 15. End-of-utterance LLM refine replace preserves pre-session draft + restored `?` and respects trailing punctuation policy.
+        do {
+            var a = DictationTranscriptAssembler()
+            a.beginSession(initialText: "")
+            let first = a.applyFinal("这样对吗？", keepTrailingPunctuation: false)
+            assertEq(first, "这样对吗")
+
+            a.beginSession(initialText: first ?? "")
+            _ = a.applyFinal("嗯那个帮我改一下。", keepTrailingPunctuation: false)
+            let replaced = a.applyReplace("帮我改一下。", keepTrailingPunctuation: false)
+            assertEq(replaced, "这样对吗？帮我改一下", "replace keeps pre-session restored `?` and strips trailing `。`")
+            let p = a.livePreviewParts(keepTrailingPunctuation: false)
+            assertEq(p.committed, "这样对吗？帮我改一下")
+            assertEq(p.interim, "")
+
+            let replacedKeep = a.applyReplace("帮我改一下。", keepTrailingPunctuation: true)
+            assertEq(replacedKeep, "这样对吗？帮我改一下。", "replace keeps trailing `。` when keepTrailingPunctuation = true")
+        }
+
+        print("DictationPunctuationTests: ALL 15 GROUPS PASSED")
     }
 }

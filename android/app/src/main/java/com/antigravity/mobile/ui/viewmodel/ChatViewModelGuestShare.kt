@@ -34,22 +34,30 @@ internal fun ChatViewModel.refreshGuestShare() {
     }
 }
 
+internal val ChatUiState.canShareFromMessage: Boolean
+    get() = parentConversationId == null &&
+        !isPermissionDraftSession &&
+        activeGuestShare?.isActive != true
+
 internal fun ChatViewModel.presentGuestShareCreatePrompt(message: GatewayMessageItem) {
     val cur = _uiState.value
+    if (!cur.canShareFromMessage) return
     val cid = cur.cascadeId.trim()
-    if (cid.isEmpty() || cid.startsWith("local_draft_") || cid.startsWith("draft_")) return
-    if (cur.parentConversationId != null) return
 
-    val stepIdx = message.effectiveStepIndex ?: 0
+    val stepIdx = (message.effectiveStepIndex ?: 0).coerceAtLeast(0)
+    val outlineTurn = cur.turnOutline.firstOrNull {
+        it.firstMessageId == message.id || it.startStepIndex == stepIdx
+    }?.turnIndex ?: 0
     val userMessages = cur.messages.filter { it.isUser }
     val matchIdx = userMessages.indexOfFirst { it.id == message.id }
-    val turnNum = if (matchIdx >= 0) matchIdx + 1 else 0
+    val fallbackTurn = if (matchIdx >= 0) matchIdx + 1 else 0
+    val turnNum = if (outlineTurn > 0) outlineTurn else fallbackTurn
     val preview = message.text.trim().replace("\n", " ").take(80)
 
     _uiState.value = cur.copy(
         guestShareCreatePrompt = GuestShareCreatePrompt(
             cascadeId = cid,
-            fromStepIndex = stepIdx.coerceAtLeast(0),
+            fromStepIndex = stepIdx,
             fromTurnNumber = turnNum,
             messagePreview = preview
         )
@@ -116,6 +124,8 @@ internal fun ChatViewModel.switchGuestShareMode(
     if (share.mode == targetMode && !confirmElevated && !fallbackToStrict) return
     if (_uiState.value.isGuestShareBusy) return
 
+    val targetCid = _uiState.value.cascadeId
+    val startEpoch = com.antigravity.mobile.data.model.GatewayRuntimeState.epoch
     _uiState.value = _uiState.value.copy(isGuestShareBusy = true)
     viewModelScope.launch {
         apiClient.updateGuestShareMode(
@@ -124,6 +134,7 @@ internal fun ChatViewModel.switchGuestShareMode(
             confirmElevatedPermission = confirmElevated,
             fallbackToStrict = fallbackToStrict
         ).onSuccess { result ->
+            if (com.antigravity.mobile.data.model.GatewayRuntimeState.epoch != startEpoch || _uiState.value.cascadeId != targetCid) return@onSuccess
             when (result) {
                 is GuestSharePatchResult.Updated -> {
                     _uiState.value = _uiState.value.copy(
@@ -152,6 +163,7 @@ internal fun ChatViewModel.switchGuestShareMode(
                 }
             }
         }.onFailure { err ->
+            if (com.antigravity.mobile.data.model.GatewayRuntimeState.epoch != startEpoch || _uiState.value.cascadeId != targetCid) return@onFailure
             _uiState.value = _uiState.value.copy(
                 isGuestShareBusy = false,
                 attachmentNotice = "切换分享模式失败: %s".loc(err.message.orEmpty())
@@ -204,10 +216,13 @@ internal fun ChatViewModel.renewGuestShare(
 ) {
     val share = _uiState.value.activeGuestShare ?: return
     if (_uiState.value.isGuestShareBusy) return
+    val targetCid = _uiState.value.cascadeId
+    val startEpoch = com.antigravity.mobile.data.model.GatewayRuntimeState.epoch
     _uiState.value = _uiState.value.copy(isGuestShareBusy = true)
     viewModelScope.launch {
         apiClient.renewGuestShare(shareId = share.shareId, ttlSeconds = ttlSeconds)
             .onSuccess { res ->
+                if (com.antigravity.mobile.data.model.GatewayRuntimeState.epoch != startEpoch || _uiState.value.cascadeId != targetCid) return@onSuccess
                 _uiState.value = _uiState.value.copy(
                     activeGuestShare = res.share,
                     isGuestShareBusy = false
@@ -221,6 +236,7 @@ internal fun ChatViewModel.renewGuestShare(
                 onDone?.invoke(msg)
             }
             .onFailure { err ->
+                if (com.antigravity.mobile.data.model.GatewayRuntimeState.epoch != startEpoch || _uiState.value.cascadeId != targetCid) return@onFailure
                 _uiState.value = _uiState.value.copy(
                     isGuestShareBusy = false,
                     attachmentNotice = "延续分享失败: %s".loc(err.message.orEmpty())
@@ -232,10 +248,13 @@ internal fun ChatViewModel.renewGuestShare(
 internal fun ChatViewModel.revokeGuestShare(onDone: ((String) -> Unit)? = null) {
     val share = _uiState.value.activeGuestShare ?: return
     if (_uiState.value.isGuestShareBusy) return
+    val targetCid = _uiState.value.cascadeId
+    val startEpoch = com.antigravity.mobile.data.model.GatewayRuntimeState.epoch
     _uiState.value = _uiState.value.copy(isGuestShareBusy = true)
     viewModelScope.launch {
         apiClient.revokeGuestShare(share.shareId)
             .onSuccess {
+                if (com.antigravity.mobile.data.model.GatewayRuntimeState.epoch != startEpoch || _uiState.value.cascadeId != targetCid) return@onSuccess
                 _uiState.value = _uiState.value.copy(
                     activeGuestShare = null,
                     isGuestShareBusy = false
@@ -244,6 +263,7 @@ internal fun ChatViewModel.revokeGuestShare(onDone: ((String) -> Unit)? = null) 
                 onDone?.invoke("已撤销外链，访客访问立即终止".loc)
             }
             .onFailure { err ->
+                if (com.antigravity.mobile.data.model.GatewayRuntimeState.epoch != startEpoch || _uiState.value.cascadeId != targetCid) return@onFailure
                 _uiState.value = _uiState.value.copy(
                     isGuestShareBusy = false,
                     attachmentNotice = "撤销分享失败: %s".loc(err.message.orEmpty())

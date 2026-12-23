@@ -256,12 +256,18 @@ internal fun ChatViewModel.downloadAndPreviewDocument(
         .ifBlank { decodedFileName }
     val resolvedTitle = decodedDisplayTitle.ifBlank { cacheFileName }
     val cascadeId = _uiState.value.cascadeId
+    val startEpoch = com.antigravity.mobile.data.model.GatewayRuntimeState.epoch
+
+    fun isDownloadStillActive(): Boolean =
+        documentDownloadSessionId == sessionId &&
+            com.antigravity.mobile.data.model.GatewayRuntimeState.epoch == startEpoch &&
+            _uiState.value.cascadeId == cascadeId
 
     documentDownloadJob = viewModelScope.launch {
-        val appCacheDir = prefs?.appCacheDir()
-        val appFilesDir = prefs?.appFilesDir()
         val localExisting = withContext(Dispatchers.IO) {
             runCatching {
+                val appCacheDir = prefs?.appCacheDir()
+                val appFilesDir = prefs?.appFilesDir()
                 if (appCacheDir == null && appFilesDir == null) return@runCatching null
                 val localCandidate = when {
                     targetUri.startsWith("file://") -> File(targetUri.removePrefix("file://").substringBefore('?'))
@@ -271,12 +277,13 @@ internal fun ChatViewModel.downloadAndPreviewDocument(
                 localCandidate?.takeIf { isAllowedLocalPreviewFile(it, appCacheDir, appFilesDir) }
             }.getOrNull()
         }
-        if (documentDownloadSessionId != sessionId) return@launch
+        if (!isDownloadStillActive()) return@launch
         if (localExisting != null) {
             _uiState.update {
                 it.copy(
                     isDownloadingDocument = false,
                     downloadProgress = 0f,
+                    failedDocumentDownload = null,
                     previewDocumentFile = localExisting,
                     previewDocumentTitle = resolvedTitle.ifEmpty { localExisting.name }
                 )
@@ -295,7 +302,7 @@ internal fun ChatViewModel.downloadAndPreviewDocument(
                 Pair(cachedEntry, target)
             }
         }
-        if (documentDownloadSessionId != sessionId) return@launch
+        if (!isDownloadStillActive()) return@launch
         val (cachedEntry, target) = prepResult.getOrElse { err ->
             com.antigravity.mobile.data.service.DiagnosticLogStore.recordError(
                 "DocumentDownload",
@@ -306,6 +313,7 @@ internal fun ChatViewModel.downloadAndPreviewDocument(
                 it.copy(
                     isDownloadingDocument = false,
                     downloadProgress = 0f,
+                    failedDocumentDownload = FailedDocumentDownload(uri = uri, fileName = fileName, displayTitle = displayTitle),
                     errorMessage = "下载文档失败: %s".loc(err.message.orEmpty())
                 )
             }
@@ -318,14 +326,16 @@ internal fun ChatViewModel.downloadAndPreviewDocument(
             it.copy(
                 isDownloadingDocument = cachedEntry == null,
                 downloadingDocumentName = resolvedTitle,
-                downloadProgress = 0f
+                downloadProgress = 0f,
+                failedDocumentDownload = null,
+                errorMessage = if (it.failedDocumentDownload != null) null else it.errorMessage
             )
         }
 
         val revealOverlayJob = if (cachedEntry != null) {
             launch {
                 delay(250L)
-                if (documentDownloadSessionId == sessionId && !_uiState.value.isDownloadingDocument) {
+                if (isDownloadStillActive() && !_uiState.value.isDownloadingDocument) {
                     _uiState.update { state ->
                         if (state.isDownloadingDocument) state else state.copy(
                             isDownloadingDocument = true,
@@ -339,7 +349,7 @@ internal fun ChatViewModel.downloadAndPreviewDocument(
         }
 
         val progressCallback: (Float, Long, Long) -> Unit = { progress, written, _ ->
-            if (documentDownloadSessionId == sessionId) {
+            if (isDownloadStillActive()) {
                 if (written > 0L && !_uiState.value.isDownloadingDocument) {
                     _uiState.update { state ->
                         if (state.isDownloadingDocument) state else state.copy(
@@ -390,7 +400,7 @@ internal fun ChatViewModel.downloadAndPreviewDocument(
         }
 
         revealOverlayJob?.cancel()
-        if (documentDownloadSessionId != sessionId) return@launch
+        if (!isDownloadStillActive()) return@launch
 
         _documentDownloadProgress.value = 0f
 
@@ -401,17 +411,20 @@ internal fun ChatViewModel.downloadAndPreviewDocument(
                 } else {
                     downloaded.file
                 }
-                documentCacheManager?.writeETag(resolved, downloaded.etag)
-                if (!downloaded.notModified) {
-                    documentCacheManager?.cleanupLegacyUnscoped(targetUri, cacheFileName, cascadeId)
+                if (com.antigravity.mobile.data.model.GatewayRuntimeState.epoch == startEpoch) {
+                    documentCacheManager?.writeETag(resolved, downloaded.etag)
+                    if (!downloaded.notModified) {
+                        documentCacheManager?.cleanupLegacyUnscoped(targetUri, cacheFileName, cascadeId)
+                    }
                 }
                 resolved
             }
-            if (documentDownloadSessionId != sessionId) return@launch
+            if (!isDownloadStillActive()) return@launch
             _uiState.update {
                 it.copy(
                     isDownloadingDocument = false,
                     downloadProgress = 0f,
+                    failedDocumentDownload = null,
                     previewDocumentFile = previewFile,
                     previewDocumentTitle = resolvedTitle
                 )
@@ -429,12 +442,13 @@ internal fun ChatViewModel.downloadAndPreviewDocument(
                     null
                 }
             }
-            if (documentDownloadSessionId != sessionId) return@launch
+            if (!isDownloadStillActive()) return@launch
             if (fallbackFile != null) {
                 _uiState.update {
                     it.copy(
                         isDownloadingDocument = false,
                         downloadProgress = 0f,
+                        failedDocumentDownload = null,
                         previewDocumentFile = fallbackFile,
                         previewDocumentTitle = resolvedTitle
                     )
@@ -444,6 +458,7 @@ internal fun ChatViewModel.downloadAndPreviewDocument(
                     it.copy(
                         isDownloadingDocument = false,
                         downloadProgress = 0f,
+                        failedDocumentDownload = FailedDocumentDownload(uri = uri, fileName = fileName, displayTitle = displayTitle),
                         errorMessage = "下载文档失败: %s".loc(err.message.orEmpty())
                     )
                 }

@@ -28,7 +28,10 @@ const (
 	maxTitleTranslatorFailBackoffs = 2048
 )
 
-var titleTranslateDebounce = 2 * time.Second
+var (
+	titleTranslateDebounce = 2 * time.Second
+	errTitleTargetNotFound = errors.New("title target trajectory not found")
+)
 
 type titleCandidate struct {
 	CascadeID    string
@@ -43,14 +46,15 @@ type rawSummaryTitles struct {
 }
 
 type titleTranslatorState struct {
-	mu           sync.Mutex
-	baselineIDs  map[string]bool // existing cascade IDs snapshot when enabled; never modified
-	handled      map[string]bool // cascade IDs already translated or manually renamed
-	failBackoff  map[string]time.Time
-	pendingAuto  map[string]titleCandidate
-	inFlightAuto map[string]bool
-	debounceTmr  *time.Timer
-	autoRunning  bool
+	mu                 sync.Mutex
+	baselineIDs        map[string]bool   // existing cascade IDs snapshot when enabled; never modified
+	handled            map[string]bool   // cascade IDs already translated or explicitly renamed via RPC
+	tentativeDiskEdits map[string]string // cascade ID -> Desktop .pbtxt title diverging from cached upstream summary; self-heals once upstream summary matches
+	failBackoff        map[string]time.Time
+	pendingAuto        map[string]titleCandidate
+	inFlightAuto       map[string]bool
+	debounceTmr        *time.Timer
+	autoRunning        bool
 }
 
 func (ts *titleTranslatorState) ensureInitLocked() {
@@ -59,6 +63,9 @@ func (ts *titleTranslatorState) ensureInitLocked() {
 	}
 	if ts.handled == nil {
 		ts.handled = make(map[string]bool)
+	}
+	if ts.tentativeDiskEdits == nil {
+		ts.tentativeDiskEdits = make(map[string]string)
 	}
 	if ts.failBackoff == nil {
 		ts.failBackoff = make(map[string]time.Time)
@@ -100,6 +107,26 @@ func pruneTitleBoolMapLocked(m map[string]bool, limit int) {
 	}
 }
 
+func pruneTitleStringMapLocked(m map[string]string, limit int) {
+	if len(m) < limit {
+		return
+	}
+	for id := range m {
+		if IsDeletedCascade(id) {
+			delete(m, id)
+			if len(m) <= limit*3/4 {
+				return
+			}
+		}
+	}
+	for id := range m {
+		delete(m, id)
+		if len(m) <= limit/2 {
+			return
+		}
+	}
+}
+
 func (ts *titleTranslatorState) markHandledLocked(cascadeID string) {
 	if cascadeID == "" {
 		return
@@ -108,6 +135,35 @@ func (ts *titleTranslatorState) markHandledLocked(cascadeID string) {
 		pruneTitleBoolMapLocked(ts.handled, maxTitleTranslatorTrackedIDs)
 	}
 	ts.handled[cascadeID] = true
+	delete(ts.tentativeDiskEdits, cascadeID)
+}
+
+func (ts *titleTranslatorState) markTentativeDiskEditLocked(cascadeID, diskTitle string) {
+	cascadeID = strings.TrimSpace(cascadeID)
+	diskTitle = strings.TrimSpace(diskTitle)
+	if cascadeID == "" || diskTitle == "" || ts.handled[cascadeID] {
+		return
+	}
+	if _, exists := ts.tentativeDiskEdits[cascadeID]; !exists && len(ts.tentativeDiskEdits) >= maxTitleTranslatorTrackedIDs {
+		pruneTitleStringMapLocked(ts.tentativeDiskEdits, maxTitleTranslatorTrackedIDs)
+	}
+	ts.tentativeDiskEdits[cascadeID] = diskTitle
+}
+
+// isBlockedByTentativeDiskEditLocked reports whether cascadeID currently holds a tentative
+// Desktop .pbtxt rename that still diverges from upstreamSummary. When upstreamSummary
+// catches up and positively matches the recorded disk title (e.g. after a disk-ahead-of-Jetbox
+// race), the tentative entry is cleared automatically and false is returned.
+func (ts *titleTranslatorState) isBlockedByTentativeDiskEditLocked(cascadeID, upstreamSummary string) bool {
+	tentativeTitle, ok := ts.tentativeDiskEdits[cascadeID]
+	if !ok {
+		return false
+	}
+	if diskTitleMatchesUpstreamSummary(tentativeTitle, upstreamSummary) {
+		delete(ts.tentativeDiskEdits, cascadeID)
+		return false
+	}
+	return true
 }
 
 func (ts *titleTranslatorState) setFailBackoffLocked(cascadeID string, retryAt time.Time) {
@@ -179,6 +235,7 @@ func (p *Proxy) onTitleTranslateEnabled() {
 		}
 		ts.baselineIDs[id] = true
 	}
+	ts.tentativeDiskEdits = make(map[string]string)
 	ts.pendingAuto = make(map[string]titleCandidate)
 	ts.failBackoff = make(map[string]time.Time)
 	if ts.debounceTmr != nil {
@@ -211,10 +268,12 @@ func (p *Proxy) clearTitleTranslateBackoff() {
 	ts.failBackoff = make(map[string]time.Time)
 }
 
-// MarkConversationTitleUserEdited records that the user manually renamed cascadeID so
-// auto-translation will never overwrite their custom title.
+// MarkConversationTitleUserEdited records that the user explicitly renamed cascadeID
+// (e.g. via UpdateConversationAnnotations RPC) so auto-translation will never overwrite
+// their custom title.
 func (p *Proxy) MarkConversationTitleUserEdited(cascadeID, _ string) {
-	if p == nil || strings.TrimSpace(cascadeID) == "" {
+	cascadeID = strings.TrimSpace(cascadeID)
+	if p == nil || cascadeID == "" {
 		return
 	}
 	ts := &p.titleTranslator
@@ -223,6 +282,41 @@ func (p *Proxy) MarkConversationTitleUserEdited(cascadeID, _ string) {
 	ts.ensureInitLocked()
 	ts.markHandledLocked(cascadeID)
 	delete(ts.pendingAuto, cascadeID)
+}
+
+// MarkConversationTitleTentativeDiskEdit records that Desktop's local .pbtxt title
+// currently diverges from the cached upstream summary. Auto-translation stays suppressed
+// while this entry exists (protecting genuine Desktop manual renames), but unlike
+// MarkConversationTitleUserEdited it self-heals automatically if a subsequent upstream
+// summary arrives positively matching diskTitle (resolving disk-ahead-of-Jetbox races).
+func (p *Proxy) MarkConversationTitleTentativeDiskEdit(cascadeID, diskTitle string) {
+	cascadeID = strings.TrimSpace(cascadeID)
+	diskTitle = strings.TrimSpace(diskTitle)
+	if p == nil || cascadeID == "" || diskTitle == "" {
+		return
+	}
+	ts := &p.titleTranslator
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	ts.ensureInitLocked()
+	ts.markTentativeDiskEditLocked(cascadeID, diskTitle)
+	delete(ts.pendingAuto, cascadeID)
+}
+
+// ReconcileConversationTitleTentativeDiskEdit clears a tentative Desktop .pbtxt edit if
+// upstreamSummary now positively matches the recorded disk title.
+func (p *Proxy) ReconcileConversationTitleTentativeDiskEdit(cascadeID, upstreamSummary string) {
+	cascadeID = strings.TrimSpace(cascadeID)
+	if p == nil || cascadeID == "" {
+		return
+	}
+	ts := &p.titleTranslator
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if len(ts.tentativeDiskEdits) == 0 {
+		return
+	}
+	_ = ts.isBlockedByTentativeDiskEditLocked(cascadeID, upstreamSummary)
 }
 
 var commonLangEnglishNames = map[string]string{
@@ -545,15 +639,16 @@ func looksLikeEnglishPhrase(s string) bool {
 }
 
 var (
-	reLeakedXBTPlaceholder  = regexp.MustCompile(`(?i)@\s*@\s*XBT\s*\d+\s*@`)
-	reValidMGYPlaceholder   = regexp.MustCompile(`\[\[MGY_\d+\]\]`)
-	reExtraBracketMGYToken  = regexp.MustCompile(`(?i)(?:\[{3}\s*MG|MG(?:Y_?\d*)?\s*\]{3})`)
-	reCorruptedMGYToken     = regexp.MustCompile(`(?i)\[\s*\[\s*\[?\s*MG(?:Y_?\d*)?\s*\]`)
+	// External/self-hosted NMT wrappers occasionally emit leaked internal placeholders such as "@ @ XBT0@@".
+	reLeakedXBTPlaceholder = regexp.MustCompile(`(?i)@\s*@\s*XBT\s*\d+\s*@`)
+	reValidMGYPlaceholder  = regexp.MustCompile(`\[\[MGY_\d+\]\]`)
+	reExtraBracketMGYToken = regexp.MustCompile(`(?i)(?:\[{3}\s*MG|MG(?:Y_?\d*)?\s*\]{3})`)
+	reCorruptedMGYToken    = regexp.MustCompile(`(?i)(?:\[\s*\[\s*\[?\s*MG(?:Y(?:[_\s]+\d*)?|_\d*)?\s*\]|\[\s*MGY(?:[_\s]+\d+|_\d*)\s*\]\s*\])`)
 )
 
 // looksLikeCorruptedOrLeakedTranslation rejects model outputs that accidentally translated
 // or echoed translation instructions (e.g. when a dedicated MT/NMT backend receives a chat
-// prompt) or leaked broken placeholder tokens such as "@ @ XBT0@@" or "[[[MG]]".
+// prompt) or leaked broken placeholder tokens such as "@ @ XBT0@@", "[[[MG]]", "[MGY_0]]", or "[[MGY 0]]".
 func looksLikeCorruptedOrLeakedTranslation(source, translated string) bool {
 	trLower := strings.ToLower(strings.TrimSpace(translated))
 	if trLower == "" {
@@ -577,32 +672,27 @@ func looksLikeCorruptedOrLeakedTranslation(source, translated string) bool {
 		return true
 	}
 
+	// Only match high-specificity prompt-wrapper phrases so ordinary technical prose
+	// discussing prompts, code identifiers, or placeholders is never false-positived.
 	for _, marker := range []string{
 		"将 json 数组中的每个",
 		"将json数组中的每个",
 		"将以下技术文本翻译",
 		"将以下文本翻译为",
+		"将以下文本翻译成",
 		"将以下部分翻译成",
 		"将以下片段翻译成",
-		"保留代码标识符",
-		"保持代码标识符",
-		"保留任何占位符",
-		"占位符令牌",
 		"你是一个精确的 ui 翻译",
 		"你是一个精准的 ui 翻译",
-		"无需额外解释",
-		"不要额外解释",
+		"保留任何占位符，如",
+		"保留任何占位符,如",
 		"translate each item in the json array",
-		"translate the following technical text",
-		"preserve code identifiers",
-		"placeholder token",
-		"you are a precise ui translator",
-		"no extra explanation",
-		"只输出译文",
 		"translate each technical reasoning",
 		"translate the following technical text",
+		"translate the following text into",
 		"translate the following segment",
 		"preserve any placeholder tokens",
+		"without translating, modifying, or dropping",
 		"output only a valid json",
 		"you are a precise ui translator",
 	} {
@@ -610,11 +700,28 @@ func looksLikeCorruptedOrLeakedTranslation(source, translated string) bool {
 			return true
 		}
 	}
+	hasRuleHeader := strings.Contains(trLower, "规则:") || strings.Contains(trLower, "规则：") || strings.Contains(trLower, "rules:")
+	srcHasRuleHeader := strings.Contains(srcLower, "规则:") || strings.Contains(srcLower, "规则：") || strings.Contains(srcLower, "rules:")
+	if hasRuleHeader && !srcHasRuleHeader {
+		for _, ruleEcho := range []string{
+			"保留代码标识符",
+			"保持代码标识符",
+			"保留任何占位符",
+			"只输出译文",
+			"keep code identifiers",
+			"preserve code identifiers",
+			"output only the translation",
+		} {
+			if strings.Contains(trLower, ruleEcho) && !strings.Contains(srcLower, ruleEcho) {
+				return true
+			}
+		}
+	}
 	return false
 }
 
 // isTranslationAcceptable verifies that a model translation actually produced text in targetLang
-// rather than echoing or truncating the untranslated source text.
+// rather than echoing, leaking instructions, or truncating the untranslated source text.
 func isTranslationAcceptable(source, translated, targetLang string) bool {
 	src := strings.TrimSpace(source)
 	tr := strings.TrimSpace(translated)
@@ -622,6 +729,13 @@ func isTranslationAcceptable(source, translated, targetLang string) bool {
 		return false
 	}
 	if looksLikeCorruptedOrLeakedTranslation(src, tr) {
+		return false
+	}
+	return isTranslationAcceptableCore(src, tr, targetLang)
+}
+
+func isTranslationAcceptableCore(src, tr, targetLang string) bool {
+	if tr == "" {
 		return false
 	}
 	if isTruncatedEcho(src, tr) {
@@ -953,17 +1067,32 @@ func (p *Proxy) maybeAutoTranslateSummaries(summaries map[string]map[string]inte
 		if ts.baselineIDs[id] || ts.handled[id] || ts.inFlightAuto[id] {
 			continue
 		}
-		if retryAt, backedOff := ts.failBackoff[id]; backedOff && now.Before(retryAt) {
-			continue
-		}
-		if _, queued := ts.pendingAuto[id]; queued {
-			continue
-		}
 		var raw *rawSummaryTitles
 		if rawTitles != nil {
 			if rt, ok := rawTitles[id]; ok {
 				raw = &rt
 			}
+		}
+		if _, hasTentative := ts.tentativeDiskEdits[id]; hasTentative {
+			var upstreamSummary string
+			if rawTitles != nil {
+				// Use rawTitles[id].summaryTitle rather than s["summary"], because list enrichment
+				// overwrites s["summary"] with disk annotations.title when upstream omits annotations.title.
+				if raw != nil {
+					upstreamSummary = raw.summaryTitle
+				}
+			} else if sm, ok := s["summary"].(string); ok {
+				upstreamSummary = sm
+			}
+			if ts.isBlockedByTentativeDiskEditLocked(id, upstreamSummary) {
+				continue
+			}
+		}
+		if retryAt, backedOff := ts.failBackoff[id]; backedOff && now.Before(retryAt) {
+			continue
+		}
+		if _, queued := ts.pendingAuto[id]; queued {
+			continue
 		}
 		cand, eligible := extractFutureTitleCandidateInDirs(id, s, raw, enabledAt, targetLang, annHomeCandidates)
 		if !eligible {
@@ -1012,6 +1141,11 @@ func (p *Proxy) maybeAutoTranslateRawSummaries(rawEntries map[string]json.RawMes
 		}
 		if ts.baselineIDs[id] || ts.handled[id] || ts.inFlightAuto[id] {
 			continue
+		}
+		if _, hasTentative := ts.tentativeDiskEdits[id]; hasTentative {
+			if ts.isBlockedByTentativeDiskEditLocked(id, extractRawSummaryTitle(raw)) {
+				continue
+			}
 		}
 		if retryAt, backedOff := ts.failBackoff[id]; backedOff && now.Before(retryAt) {
 			continue
@@ -1130,6 +1264,12 @@ func (p *Proxy) maybeAutoTranslateWatcherSummaries(summaries map[string]map[stri
 		if ts.baselineIDs[id] || ts.handled[id] || ts.inFlightAuto[id] {
 			continue
 		}
+		if _, hasTentative := ts.tentativeDiskEdits[id]; hasTentative {
+			upstreamSummary, _ := s["summary"].(string)
+			if ts.isBlockedByTentativeDiskEditLocked(id, upstreamSummary) {
+				continue
+			}
+		}
 		if retryAt, backedOff := ts.failBackoff[id]; backedOff && now.Before(retryAt) {
 			continue
 		}
@@ -1183,6 +1323,14 @@ func (p *Proxy) drainAutoTitleQueue() {
 	// 出队时按当前生效的目标语言重新过滤，避免防抖期间切换语言后仍按旧语言写回。
 	batch := make([]titleCandidate, 0, len(ts.pendingAuto))
 	for id, c := range ts.pendingAuto {
+		if ts.handled[id] {
+			delete(ts.pendingAuto, id)
+			continue
+		}
+		if _, tentative := ts.tentativeDiskEdits[id]; tentative {
+			delete(ts.pendingAuto, id)
+			continue
+		}
 		if !titleNeedsTranslation(c.SourceTitle, targetLang) {
 			delete(ts.pendingAuto, id)
 			continue
@@ -1409,12 +1557,13 @@ func (p *Proxy) translateAndApplyCandidatesWithSnapshot(ctx context.Context, can
 	var retryIndices []int
 	batchParseFailed := false
 
-	if snap.IsMachine() {
+	useMachine := snap.UsesMachineRoute(targetLang)
+	if useMachine {
 		texts := make([]string, len(candidates))
 		for idx, candidate := range candidates {
 			texts[idx] = candidate.SourceTitle
 		}
-		rows, err := p.translateMachine(ctx, snap, targetLang, texts)
+		rows, err := p.translateMachine(ctx, snap.machineRouteSnapshot(targetLang), targetLang, texts)
 		firstErr = err
 		for idx, row := range rows {
 			cleaned := finalizeMachineOutput(row, maxTranslatedTitleRunes, true)
@@ -1478,7 +1627,7 @@ func (p *Proxy) translateAndApplyCandidatesWithSnapshot(ctx context.Context, can
 	// Retry any missing, malformed, or untranslated-echo items using a stronger fallback model.
 	// On custom APIs (fbModel == nil), NEVER explode into 1-by-1 retries for items the same model
 	// already returned cleanly in valid JSON; only recover up to 3 items when batch JSON itself failed.
-	if len(retryIndices) > 0 && !snap.IsMachine() && snap.current(p) {
+	if len(retryIndices) > 0 && !useMachine && snap.current(p) {
 		fbModel := p.ResolveTranslationFallbackModel(ctx, primaryModel.Enum)
 		if fbModel != nil || (batchParseFailed && len(candidates) > 1) {
 			fbName := primaryModel.ID
@@ -1557,6 +1706,7 @@ func (p *Proxy) translateAndApplyCandidatesWithSnapshot(ctx context.Context, can
 	}
 
 	var samples []TranslationLogSample
+	skippedNotFound := 0
 	for i, c := range candidates {
 		if !snap.current(p) {
 			return translated, failed, context.Canceled
@@ -1574,6 +1724,13 @@ func (p *Proxy) translateAndApplyCandidatesWithSnapshot(ctx context.Context, can
 		}
 		applied, err := p.applyTranslatedTitle(ctx, c, newTitle, targetLang, snap)
 		if err != nil {
+			if errors.Is(err, errTitleTargetNotFound) {
+				if snap.current(p) {
+					p.markTitleHandled(c.CascadeID)
+				}
+				skippedNotFound++
+				continue
+			}
 			if !errors.Is(err, context.Canceled) && snap.current(p) {
 				p.markTitleBackoff(c.CascadeID)
 			}
@@ -1627,7 +1784,8 @@ func (p *Proxy) translateAndApplyCandidatesWithSnapshot(ctx context.Context, can
 	})
 	slog.Info("[TitleTranslate] Auto-translate batch processed",
 		"model", primaryModel.ID, "target_lang", targetLang,
-		"candidates", len(candidates), "translated", translated, "failed", failed, "retried", len(retryIndices))
+		"candidates", len(candidates), "translated", translated, "failed", failed,
+		"skipped_not_found", skippedNotFound, "retried", len(retryIndices))
 	return translated, failed, firstErr
 }
 
@@ -1639,11 +1797,34 @@ func (p *Proxy) markTitleBackoff(cascadeID string) {
 	ts.mu.Unlock()
 }
 
+func (p *Proxy) markTitleHandled(cascadeID string) {
+	ts := &p.titleTranslator
+	ts.mu.Lock()
+	ts.ensureInitLocked()
+	ts.markHandledLocked(cascadeID)
+	delete(ts.failBackoff, cascadeID)
+	ts.mu.Unlock()
+}
+
+func isTitleTargetNotFoundResponse(statusCode int, body []byte) bool {
+	if statusCode < 400 {
+		return false
+	}
+	if isUpstreamNotFoundResponse(statusCode, body) {
+		return true
+	}
+	return strings.Contains(strings.ToLower(string(body)), "not found on disk")
+}
+
 func (p *Proxy) applyTranslatedTitle(ctx context.Context, cand titleCandidate, translatedTitle, targetLang string, snap translationSnapshot) (bool, error) {
 	ts := &p.titleTranslator
 	ts.mu.Lock()
 	ts.ensureInitLocked()
 	if ts.handled[cand.CascadeID] {
+		ts.mu.Unlock()
+		return false, nil
+	}
+	if _, tentative := ts.tentativeDiskEdits[cand.CascadeID]; tentative {
 		ts.mu.Unlock()
 		return false, nil
 	}
@@ -1703,10 +1884,14 @@ func (p *Proxy) writeUpstreamConversationTitle(ctx context.Context, cascadeID, t
 		return err
 	}
 	if status >= 400 {
+		if isTitleTargetNotFoundResponse(status, raw) {
+			return fmt.Errorf("%w: UpdateConversationAnnotations HTTP %d: %s", errTitleTargetNotFound, status, strings.TrimSpace(string(raw)))
+		}
 		return fmt.Errorf("UpdateConversationAnnotations HTTP %d: %s", status, strings.TrimSpace(string(raw)))
 	}
 	setCachedCascadeTitle(cascadeID, title)
-	writeAnnotationTitleInDir(p.resolveAntigravityHomeDir(), cascadeID, title)
+	p.SuppressDesktopFocus(AntiReflectionDuration)
+	writeAnnotationTitleInDir(p.resolveAnnotationWriteDirForCascade(cascadeID), cascadeID, title)
 	if port, _ := p.ActiveUpstream(); port > 0 {
 		p.summariesHub.PatchEntryTitle(port, cascadeID, title)
 	}

@@ -177,3 +177,190 @@ func TestHasHardLiveProgressSignals_DistinguishesSoftHeuristics(t *testing.T) {
 		t.Fatal("expected standing daemon alone NOT to be treated as hard live progress")
 	}
 }
+
+func TestHasHardLiveProgressSignals_IgnoresStaleAndResolvedSteps(t *testing.T) {
+	mustDecodeSteps := func(raw string) []proxy.TrajectoryStep {
+		t.Helper()
+		var steps []proxy.TrajectoryStep
+		if err := json.Unmarshal([]byte(raw), &steps); err != nil {
+			t.Fatalf("unmarshal steps: %v", err)
+		}
+		return steps
+	}
+
+	softSig := CascadeProgressSignals{SummaryNotFullyIdle: true}
+
+	// 1. Stale prior-turn RUNNING step + soft summary signal must NOT count as hard live work
+	// (otherwise softBgHoldTTL would reset forever and leak the sleep guard / Live Activity).
+	stalePriorTurn := &proxy.TrajectoryDetails{
+		CascadeID: "casc-stale-prior",
+		Status:    "CASCADE_RUN_STATUS_IDLE",
+		Steps: mustDecodeSteps(`[
+			{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE"},
+			{"type":"CORTEX_STEP_TYPE_RUN_COMMAND","status":"CORTEX_STEP_STATUS_RUNNING","taskDetails":{"id":"old-task","description":"stale build"}},
+			{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE"},
+			{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Done."}}
+		]`),
+	}
+	if inProg, _ := IsCascadeInProgressWithSignals(stalePriorTurn, softSig); !inProg {
+		t.Fatal("expected soft summary signal to hold initially")
+	}
+	if hasHardLiveProgressSignals(stalePriorTurn, softSig) {
+		t.Fatal("expected stale prior-turn RUNNING step NOT to be treated as hard live progress")
+	}
+
+	// 2. Current-turn RUNNING step already resolved by a subsequent SYSTEM_MESSAGE must NOT count as hard live work.
+	resolvedCurrentTurn := &proxy.TrajectoryDetails{
+		CascadeID: "casc-resolved-cur",
+		Status:    "CASCADE_RUN_STATUS_IDLE",
+		Steps: mustDecodeSteps(`[
+			{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE"},
+			{"type":"CORTEX_STEP_TYPE_RUN_COMMAND","status":"CORTEX_STEP_STATUS_RUNNING","taskDetails":{"id":"task-55","description":"go test"}},
+			{"type":"CORTEX_STEP_TYPE_SYSTEM_MESSAGE","status":"CORTEX_STEP_STATUS_DONE","systemMessage":{"content":"Task id \"conv/task-55\" finished with result: ok"}},
+			{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"Done."}}
+		]`),
+	}
+	if hasHardLiveProgressSignals(resolvedCurrentTurn, softSig) {
+		t.Fatal("expected resolved current-turn RUNNING step NOT to be treated as hard live progress")
+	}
+
+	// 3. Unresolved current-turn RUNNING step MUST still count as hard live work.
+	activeCurrentTurn := &proxy.TrajectoryDetails{
+		CascadeID: "casc-active-cur",
+		Status:    "CASCADE_RUN_STATUS_IDLE",
+		Steps: mustDecodeSteps(`[
+			{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE"},
+			{"type":"CORTEX_STEP_TYPE_RUN_COMMAND","status":"CORTEX_STEP_STATUS_RUNNING","taskDetails":{"id":"task-77","description":"building"}}
+		]`),
+	}
+	if !hasHardLiveProgressSignals(activeCurrentTurn, CascadeProgressSignals{}) {
+		t.Fatal("expected unresolved current-turn RUNNING step to be treated as hard live progress")
+	}
+}
+
+func TestEndSession_EvictsTokenOnDeterministic4xxAndBacksOffTransient(t *testing.T) {
+	t.Run("deterministic_400_clears_stale_token_immediately", func(t *testing.T) {
+		var calls int
+		relaySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"ok":false,"error":"invalid collapse_id"}`))
+		}))
+		defer relaySrv.Close()
+
+		store, err := NewPushDeviceStore(filepath.Join(t.TempDir(), "push_devices.json"))
+		if err != nil {
+			t.Fatalf("NewPushDeviceStore failed: %v", err)
+		}
+		if err := store.UpsertLiveActivityToken("dev-400", "ios", "casc-bad-400", sampleHexToken("aa55"), "production"); err != nil {
+			t.Fatalf("UpsertLiveActivityToken failed: %v", err)
+		}
+
+		curTime := time.Date(2026, 12, 21, 15, 0, 0, 0, time.UTC)
+		disp := NewLiveActivityDispatcher(NewAPNsRelayClient(relaySrv.URL, store), true)
+		disp.nowFunc = func() time.Time { return curTime }
+
+		disp.EndSessionImmediate(context.Background(), "casc-bad-400", "Bad Task", "COMPLETED", 3)
+		if calls != 1 {
+			t.Fatalf("expected 1 end request, got %d", calls)
+		}
+		if store.HasLiveActivityStateForCascade("casc-bad-400") {
+			t.Fatalf("expected deterministic 400 to evict stale Live Activity token immediately")
+		}
+
+		// Subsequent 5s watcher ticks must send 0 requests.
+		curTime = curTime.Add(5 * time.Second)
+		disp.EndSessionImmediate(context.Background(), "casc-bad-400", "Bad Task", "COMPLETED", 3)
+		if calls != 1 {
+			t.Fatalf("expected 0 retries after 400 eviction, got total %d calls", calls)
+		}
+	})
+
+	t.Run("transient_5xx_backs_off_then_evicts_after_retry_cap", func(t *testing.T) {
+		var calls int
+		relaySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"ok":false,"error":"upstream down"}`))
+		}))
+		defer relaySrv.Close()
+
+		store, err := NewPushDeviceStore(filepath.Join(t.TempDir(), "push_devices.json"))
+		if err != nil {
+			t.Fatalf("NewPushDeviceStore failed: %v", err)
+		}
+		if err := store.UpsertLiveActivityToken("dev-502", "ios", "casc-502", sampleHexToken("bb66"), "production"); err != nil {
+			t.Fatalf("UpsertLiveActivityToken failed: %v", err)
+		}
+
+		curTime := time.Date(2026, 12, 21, 15, 0, 0, 0, time.UTC)
+		client := NewAPNsRelayClient(relaySrv.URL, store)
+		disp := NewLiveActivityDispatcher(client, true)
+		disp.nowFunc = func() time.Time { return curTime }
+
+		// Attempt 1 (postRelaySingle retries 5xx once internally -> 2 HTTP hits, 1 logical end failure)
+		disp.EndSessionImmediate(context.Background(), "casc-502", "Transient", "COMPLETED", 3)
+		callsAfterFirst := calls
+		if callsAfterFirst == 0 {
+			t.Fatalf("expected initial end attempt to hit relay")
+		}
+		if !store.HasLiveActivityStateForCascade("casc-502") {
+			t.Fatalf("expected token to remain during transient backoff window")
+		}
+
+		// 5s later (inside 15s backoff): must NOT hit relay.
+		curTime = curTime.Add(5 * time.Second)
+		disp.EndSessionImmediate(context.Background(), "casc-502", "Transient", "COMPLETED", 3)
+		if calls != callsAfterFirst {
+			t.Fatalf("expected EndSessionImmediate inside 15s backoff to skip send, got %d vs %d", calls, callsAfterFirst)
+		}
+
+		// 16s later -> attempt 2 (sets 30s backoff)
+		curTime = curTime.Add(16 * time.Second)
+		disp.EndSessionImmediate(context.Background(), "casc-502", "Transient", "COMPLETED", 3)
+		callsAfterSecond := calls
+		if callsAfterSecond <= callsAfterFirst {
+			t.Fatalf("expected attempt 2 after 15s backoff")
+		}
+
+		// 10s later (inside 30s backoff): must NOT hit relay.
+		curTime = curTime.Add(10 * time.Second)
+		disp.EndSessionImmediate(context.Background(), "casc-502", "Transient", "COMPLETED", 3)
+		if calls != callsAfterSecond {
+			t.Fatalf("expected skip inside 30s backoff")
+		}
+
+		// 35s later -> attempt 3 exhausts liveActivityEndMaxTransientRetries and clears stale token.
+		curTime = curTime.Add(35 * time.Second)
+		disp.EndSessionImmediate(context.Background(), "casc-502", "Transient", "COMPLETED", 3)
+		if store.HasLiveActivityStateForCascade("casc-502") {
+			t.Fatalf("expected stale Live Activity token to be evicted after exhausting %d transient retries", liveActivityEndMaxTransientRetries)
+		}
+	})
+}
+
+func TestSanitizeAPNsCollapseID(t *testing.T) {
+	uuid := "550e8400-e29b-41d4-a716-446655440000"
+	if got := liveActivityCollapseID(uuid); got != "la-"+uuid {
+		t.Fatalf("expected standard UUID unchanged, got %q", got)
+	}
+	dirty := "bad/id with spaces\r\n中文"
+	got := liveActivityCollapseID(dirty)
+	if len(got) == 0 || len(got) > 64 {
+		t.Fatalf("unexpected sanitized length: %q", got)
+	}
+	for i := 0; i < len(got); i++ {
+		c := got[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == ':' || c == '-'
+		if !ok {
+			t.Fatalf("sanitized collapse_id %q contains illegal char %q", got, c)
+		}
+	}
+	onlyUnicode := "纯中文标识"
+	hashed := liveActivityCollapseID(onlyUnicode)
+	if len(hashed) != len("la-")+32 {
+		t.Fatalf("expected hashed fallback for non-ASCII cascadeID, got %q", hashed)
+	}
+}

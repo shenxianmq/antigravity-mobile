@@ -19,6 +19,8 @@ import com.antigravity.mobile.data.service.LiveActivityNotificationManager
 import com.antigravity.mobile.data.service.PreferencesManager
 import com.antigravity.mobile.data.service.RemoteDraftUpdate
 import com.antigravity.mobile.data.service.StreamWebSocketClient
+import com.antigravity.mobile.data.service.fetchGitHubActionsRuns
+import com.antigravity.mobile.data.service.toggleGitHubActionsWatch
 import com.antigravity.mobile.ui.components.ImageViewerData
 import com.antigravity.mobile.ui.components.ImageViewerItem
 import kotlinx.coroutines.Dispatchers
@@ -99,6 +101,12 @@ enum class MessageDeliveryStatus {
     CONFIRMING
 }
 
+data class FailedDocumentDownload(
+    val uri: String,
+    val fileName: String,
+    val displayTitle: String
+)
+
 data class ChatUiState(
     val cascadeId: String = "",
     val title: String = "会话详情".loc,
@@ -151,6 +159,7 @@ data class ChatUiState(
     val isDownloadingDocument: Boolean = false,
     val downloadingDocumentName: String = "",
     val downloadProgress: Float = 0f,
+    val failedDocumentDownload: FailedDocumentDownload? = null,
     val previewDocumentFile: java.io.File? = null,
     val previewDocumentTitle: String = "",
     val weChatArchiveItem: WeChatArchiveSessionItem? = null,
@@ -204,6 +213,8 @@ data class ChatUiState(
     val isUpdatingTrust: Boolean = false,
     val branchOrigin: SideQuestionOrigin? = null,
     val sideQuestions: List<SideQuestionCardItem> = emptyList(),
+    val ciRuns: List<CIRunItem> = emptyList(),
+    val hiddenCIRunKeys: Set<String> = emptySet(),
     val isStartingBtw: Boolean = false,
     val isPromotingSideQuestion: Boolean = false,
     val isScheduledTask: Boolean = false,
@@ -553,6 +564,7 @@ class ChatViewModel(
 
     fun markLocallyViewedNow(cascadeId: String, forceUpstream: Boolean = false) {
         if (cascadeId.isBlank() || cascadeId.startsWith("local_draft_") || cascadeId.startsWith("draft_")) return
+        if (_uiState.value.cascadeId == cascadeId && _uiState.value.branchOrigin?.isSideQuestion == true) return
         val modStr = currentLastModifiedTime
         val modTime = modStr?.let { ConversationItem.parseIsoDate(it) } ?: 0L
         val nowMs = System.currentTimeMillis()
@@ -908,7 +920,7 @@ class ChatViewModel(
         )
     }
 
-    fun sendCurrentMessage() {
+    fun sendCurrentMessage(deliveryOverride: SendDeliveryOverride = SendDeliveryOverride.AUTO) {
         val text = _inputText.value.trim()
         val images = _uiState.value.selectedImages
         val files = _uiState.value.selectedFiles
@@ -960,6 +972,7 @@ class ChatViewModel(
         sendMessage(
             text = text,
             attachments = images,
+            deliveryOverride = deliveryOverride,
             files = files,
             slashCommands = slashes.map { it.name },
             slashOptions = slashes,
@@ -969,10 +982,8 @@ class ChatViewModel(
 
     fun deleteLocalDraftSession(cascadeId: String) {
         draftSyncManager?.deleteDraftRemotely(cascadeId, reason = "deleted", force = false)
+        // PreferencesManager.deleteLocalDraftSession already clears text, images, and files.
         prefs?.deleteLocalDraftSession(cascadeId)
-        prefs?.clearDraftText(cascadeId)
-        prefs?.clearDraftImages(cascadeId)
-        prefs?.clearDraftFiles(cascadeId)
         if (_uiState.value.cascadeId == cascadeId) {
             currentDraftProject = null
         }
@@ -1089,7 +1100,24 @@ class ChatViewModel(
         documentDownloadJob?.cancel()
         documentDownloadJob = null
         _documentDownloadProgress.value = 0f
-        _uiState.value = _uiState.value.copy(isDownloadingDocument = false, downloadProgress = 0f)
+        _uiState.value = _uiState.value.copy(
+            isDownloadingDocument = false,
+            downloadProgress = 0f,
+            failedDocumentDownload = null
+        )
+    }
+
+    fun retryFailedDocumentDownload() {
+        val failed = _uiState.value.failedDocumentDownload ?: return
+        _uiState.value = _uiState.value.copy(
+            errorMessage = null,
+            failedDocumentDownload = null
+        )
+        downloadAndPreviewDocument(
+            uri = failed.uri,
+            fileName = failed.fileName,
+            displayTitle = failed.displayTitle
+        )
     }
 
     // MARK: - Revert / Undo Operations
@@ -1120,7 +1148,10 @@ class ChatViewModel(
     }
 
     fun clearError() {
-        _uiState.value = _uiState.value.copy(errorMessage = null)
+        _uiState.value = _uiState.value.copy(
+            errorMessage = null,
+            failedDocumentDownload = null
+        )
     }
 
     suspend fun runLinkProbe(): List<com.antigravity.mobile.data.service.DiagnosticHopResult> {
@@ -1136,6 +1167,58 @@ class ChatViewModel(
         onStatusUpdate: (String) -> Unit
     ): com.antigravity.mobile.data.service.UpstreamLaunchOutcome {
         return apiClient.launchUpstreamAndWait(targetHint, onStatusUpdate)
+    }
+
+    suspend fun refreshCIRun(run: CIRunItem) {
+        val cid = _uiState.value.cascadeId
+        if (cid.isBlank() || cid.startsWith("local_draft_") || cid.startsWith("draft_")) return
+        val urls = run.url.takeIf { it.isNotBlank() }?.let { listOf(it) } ?: emptyList()
+        apiClient.fetchGitHubActionsRuns(cascadeId = cid, urls = urls, refresh = true).onSuccess { runs ->
+            if (_uiState.value.cascadeId != cid || runs.isEmpty()) return@onSuccess
+            _uiState.update { state ->
+                val byKey = runs.associateBy { it.stableKey }
+                val existingKeys = state.ciRuns.map { it.stableKey }.toSet()
+                val merged = state.ciRuns.map { existing -> byKey[existing.stableKey] ?: existing } +
+                    runs.filter { it.stableKey !in existingKeys }
+                state.copy(ciRuns = merged)
+            }
+        }
+    }
+
+    suspend fun toggleCIWatch(run: CIRunItem, enabled: Boolean? = null, autoWatchRepo: Boolean? = null) {
+        val cid = _uiState.value.cascadeId
+        if (cid.isBlank() || cid.startsWith("local_draft_") || cid.startsWith("draft_")) return
+        apiClient.toggleGitHubActionsWatch(
+            run = run,
+            cascadeId = cid,
+            enabled = enabled,
+            autoWatchRepo = autoWatchRepo
+        ).onSuccess { resp ->
+            if (_uiState.value.cascadeId != cid) return@onSuccess
+            _uiState.update { state ->
+                val updated = state.ciRuns.map { item ->
+                    var next = item
+                    if (item.stableKey == run.stableKey && resp.watching != null) {
+                        next = next.copy(watching = resp.watching)
+                    }
+                    if (resp.autoWatchRepo != null &&
+                        item.normalizedHost == run.normalizedHost &&
+                        item.owner.equals(run.owner, ignoreCase = true) &&
+                        item.repo.equals(run.repo, ignoreCase = true)
+                    ) {
+                        next = next.copy(autoWatchRepo = resp.autoWatchRepo)
+                    }
+                    next
+                }
+                state.copy(ciRuns = updated)
+            }
+        }
+    }
+
+    fun hideCIRun(run: CIRunItem) {
+        _uiState.update { state ->
+            state.copy(hiddenCIRunKeys = state.hiddenCIRunKeys + run.stableKey)
+        }
     }
 
     override fun onCleared() {

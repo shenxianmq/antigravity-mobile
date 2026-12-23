@@ -245,7 +245,6 @@ private nonisolated final class DictationAudioRuntime: @unchecked Sendable {
     private static let logger = Logger(subsystem: "com.multigravity.app", category: "dictation")
 
     private let queue = DispatchQueue(label: "com.multigravity.dictation.audio", qos: .userInteractive)
-    private let queueKey = DispatchSpecificKey<Void>()
     private let stateLock = OSAllocatedUnfairLock(initialState: LockState())
     private var audioEngine: AVAudioEngine?
     private var isSessionActive = false
@@ -257,7 +256,6 @@ private nonisolated final class DictationAudioRuntime: @unchecked Sendable {
     private var observers: [NSObjectProtocol] = []
 
     init() {
-        queue.setSpecific(key: queueKey, value: ())
         registerAudioObservers()
     }
 
@@ -526,6 +524,7 @@ private nonisolated final class DictationAudioRuntime: @unchecked Sendable {
 
         guard isIntended(ctx.generation) else {
             inputNode.removeTap(onBus: 0)
+            activeContext = nil
             scheduleSessionDeactivation()
             return false
         }
@@ -569,16 +568,14 @@ private nonisolated final class DictationAudioRuntime: @unchecked Sendable {
             st.intendedGeneration = 0
             st.hasEngine = false
         }
-        if DispatchQueue.getSpecific(key: queueKey) != nil {
-            activeContext = nil
-            activeHWFormatSignature = ""
-            teardownEngineOnQueue()
-        } else {
-            queue.sync {
-                activeContext = nil
-                activeHWFormatSignature = ""
-                teardownEngineOnQueue()
-            }
+        // Strongly capture `self` for this single cleanup closure so all queue-owned fields
+        // (`activeContext`, `activeHWFormatSignature`, `audioEngine`, `isSessionActive`) and
+        // AVAudioEngine/AVAudioSession teardown execute strictly on `queue` with zero data race.
+        queue.async {
+            self.activeContext = nil
+            self.activeHWFormatSignature = ""
+            self.teardownEngineOnQueue()
+            self.deactivateSessionIfOwnedOnQueue()
         }
     }
 
@@ -819,7 +816,7 @@ public final class AudioDictationManager {
         let cid = APIClient.encodeQueryValue(cascadeId)
         let mime = APIClient.encodeQueryValue("audio/pcm;rate=16000")
         return APIClient.shared.authorizedWebSocketRequest(
-            pathAndQuery: "gateway/audio/dictate?cascadeId=\(cid)&mimeType=\(mime)",
+            pathAndQuery: "gateway/audio/dictate?cascadeId=\(cid)&mimeType=\(mime)&supportsReplace=1",
             baseURL: baseURL
         )
     }
@@ -983,13 +980,13 @@ public final class AudioDictationManager {
             if pcmGate.isSocketOpen {
                 ws.send(.string(pcmGate.endPayloadJSON())) { [weak self] _ in
                     // 保留接收窗口（绑定代际号），等待上游或自定义 OpenAI 兼容 STT 返回最终识别结果及 complete 标志
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 12.0) { [weak self] in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 15.0) { [weak self] in
                         self?.cleanupWebSocket(expectedGeneration: gen)
                     }
                 }
             } else {
                 // Socket still handshaking: give it a window to open, flush buffered speech and end.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 12.0) { [weak self] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 15.0) { [weak self] in
                     self?.cleanupWebSocket(expectedGeneration: gen)
                 }
             }
@@ -999,7 +996,7 @@ public final class AudioDictationManager {
     }
 
     /// 停止听写并等待最终识别片段定稿后再返回，防止点击发送时丢失末尾 1-2 个词或事后倒灌输入框。
-    public func stopAndFlush(timeoutSeconds: Double = 12.0) async -> String {
+    public func stopAndFlush(timeoutSeconds: Double = 15.0) async -> String {
         await stopAndFlushResult(timeoutSeconds: timeoutSeconds).text
     }
 
@@ -1034,7 +1031,7 @@ public final class AudioDictationManager {
         )
     }
 
-    public func stopAndFlushResult(timeoutSeconds: Double = 12.0) async -> DictationFlushResult {
+    public func stopAndFlushResult(timeoutSeconds: Double = 15.0) async -> DictationFlushResult {
         if !isDictating && !isReceiving && !isFinalizing && !audioRuntime.hasActiveEngine && webSocketTask == nil && reconnectTask == nil {
             return flushResult
         }
@@ -1195,10 +1192,19 @@ public final class AudioDictationManager {
         let isFinalDirect = obj["isFinal"] as? Bool
         let isFinalNested = (obj["transcription"] as? [String: Any])?["isFinal"] as? Bool
         let isFinal = isFinalDirect ?? isFinalNested ?? false
+        let isReplaceDirect = obj["replace"] as? Bool
+        let isReplaceNested = (obj["transcription"] as? [String: Any])?["replace"] as? Bool
+        let isReplace = isReplaceDirect ?? isReplaceNested ?? false
 
         if !resolved.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let keepTail = keepTrailingPunctuation
-            if isFinal {
+            if isReplace {
+                // 整段口语精修定稿：保留听写前已有草稿，整体替换本次听写内容（防止重复拼接）
+                if let updated = transcriptAssembler.applyReplace(resolved, keepTrailingPunctuation: keepTail) {
+                    syncLivePreviewState()
+                    emitTranscriptUpdate(updated)
+                }
+            } else if isFinal {
                 // 当前句子已定稿：提交并按末尾标点策略输出
                 if let updated = transcriptAssembler.applyFinal(resolved, keepTrailingPunctuation: keepTail) {
                     syncLivePreviewState()

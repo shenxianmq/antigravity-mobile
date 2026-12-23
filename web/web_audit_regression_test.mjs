@@ -2278,3 +2278,464 @@ test("InteractionCard single-question fallback: renders and submits questions[0]
   ]);
   assert.equal(postedPayloads[1].optionId, "staging");
 });
+
+test("PHASE2-BUG-05/07/10/11/12: nested <details>, narration fallback, guest_share_host race, hub modal dedup, and upload abort", async () => {
+  // 1. #10: media.js renderMarkdown handles nested <details>, fenced </details>, inline backticks, and trailing text
+  const mediaSrc = readWeb("js", "media.js");
+  const mediaCtx = {
+    window: { I18n: { t: (s) => s } },
+    document: { createElement: () => ({ style: {} }) },
+    location: { origin: "http://127.0.0.1:9800", protocol: "http:", host: "127.0.0.1:9800" },
+    escapeHtml: (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])),
+    isSafeURL: (u) => !String(u).trim().toLowerCase().startsWith("javascript:"),
+    activeCascadeId: "cid-md",
+    URL,
+    Map,
+    Set,
+    WeakMap,
+    RegExp,
+    String,
+    Number,
+    Array,
+    Object,
+    Math,
+    JSON,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    console,
+  };
+  vm.runInNewContext(mediaSrc, mediaCtx, { filename: "web/js/media.js#details-test" });
+
+  const nestedMd = [
+    "<details>",
+    "<summary>Outer</summary>",
+    "<details>",
+    "<summary>Inner</summary>",
+    "Inner body",
+    "</details>",
+    "Outer tail",
+    "</details> Trailing after close",
+  ].join("\n");
+  const nestedHtml = mediaCtx.renderMarkdown(nestedMd);
+  assert.equal((nestedHtml.match(/<details class="md-details"/g) || []).length, 2, "must render both outer and inner <details>");
+  assert.match(nestedHtml, /Inner body/);
+  assert.match(nestedHtml, /Outer tail/);
+  assert.match(nestedHtml, /Trailing after close/, "trailing text after closing </details> must not be dropped");
+
+  const fencedMd = [
+    "<details>",
+    "<summary>Code</summary>",
+    "```html",
+    "</details>",
+    "```",
+    "Still inside details with `</details>` inline",
+    "</details>",
+  ].join("\n");
+  const fencedHtml = mediaCtx.renderMarkdown(fencedMd);
+  assert.equal((fencedHtml.match(/<details class="md-details"/g) || []).length, 1);
+  assert.match(fencedHtml, /Still inside details/, "</details> inside fenced code block or inline code must not prematurely close <details>");
+
+  // 2. #7: phase3.js narrateText falls back to speechSynthesis when audio.play() rejects (and stopDictation closes CONNECTING WS)
+  const phase3Src = readWeb("js", "phase3.js");
+  const spokenTexts = [];
+  const revokedUrls = [];
+  let wsClosed = false;
+  let procDisconnected = false;
+  let srcDisconnected = false;
+  const p3Ctx = {
+    window: { addEventListener: () => {}, isWebDarkTheme: () => true, I18n: { isZhHans: () => true } },
+    document: { readyState: "loading", addEventListener: () => {}, getElementById: () => ({ classList: { remove: () => {}, add: () => {} }, textContent: "" }), querySelectorAll: () => [] },
+    location: { origin: "https://app.example.com", host: "app.example.com", protocol: "https:" },
+    navigator: { language: "zh-CN" },
+    URL: { createObjectURL: () => "blob:narr-1", revokeObjectURL: (u) => revokedUrls.push(u) },
+    Audio: class {
+      constructor(u) { this.src = u; }
+      play() { return Promise.reject(new Error("NotAllowedError")); }
+      pause() {}
+      removeAttribute() {}
+    },
+    SpeechSynthesisUtterance: class { constructor(txt) { this.text = txt; } },
+    speechSynthesis: { cancel: () => {}, speak: (u) => spokenTexts.push(u.text) },
+    fetch: async () => ({ ok: true, blob: async () => ({ size: 12 }) }),
+    activeCascadeId: "cid-1",
+    activeModel: "m1",
+    showToast: () => {},
+    Intl,
+    URLSearchParams,
+    encodeURIComponent,
+    WeakMap,
+    Map,
+    Set,
+    Date,
+    Promise,
+    console,
+  };
+  vm.runInNewContext(phase3Src, p3Ctx, { filename: "web/js/phase3.js#narr-fallback" });
+  await p3Ctx.window.Phase3.narrateText("Fallback voice check");
+  assert.deepEqual(spokenTexts, ["Fallback voice check"], "rejected audio.play() must fall back to speechSynthesis");
+  assert.deepEqual(revokedUrls, ["blob:narr-1"], "failed Audio blob URL must still be revoked");
+
+  // stopDictation closes CONNECTING (readyState === 0) WS immediately and disconnects retained audio nodes
+  p3Ctx.window.Phase3.isDictating = true;
+  p3Ctx.window.Phase3.dictateWs = { readyState: 0, close: () => { wsClosed = true; } };
+  p3Ctx.window.Phase3._dictateAudioProc = { onaudioprocess: () => {}, disconnect: () => { procDisconnected = true; } };
+  p3Ctx.window.Phase3._dictateAudioSource = { disconnect: () => { srcDisconnected = true; } };
+  p3Ctx.window.Phase3.stopDictation();
+  assert.equal(wsClosed, true, "stopDictation must immediately close a CONNECTING WebSocket");
+  assert.equal(procDisconnected, true, "stopDictation must disconnect ScriptProcessorNode");
+  assert.equal(srcDisconnected, true, "stopDictation must disconnect MediaStreamAudioSourceNode");
+
+  // 3. #5: guest_share_host.js drops stale refreshForCascade and assigns stable #mgy-share-anchor-divider id
+  const guestHostSrc = readWeb("js", "guest_share_host.js");
+  const shareResolvers = [];
+  const clearedIntervals = [];
+  const barEl = { id: "mgy-guest-share-bar", className: "mgy-share-bar hidden", innerHTML: "", classList: { _s: new Set(["hidden"]), add(c) { this._s.add(c); }, remove(c) { this._s.delete(c); }, contains(c) { return this._s.has(c); } } };
+  const targetRow = {
+    parentNode: null,
+    inserted: [],
+  };
+  const streamNode = {
+    children: [targetRow],
+    querySelector: (sel) => (sel === '.message-row[data-step-index="2"]' ? targetRow : null),
+    querySelectorAll: () => [],
+    insertBefore: (node) => { targetRow.inserted.push(node); },
+  };
+  targetRow.parentNode = streamNode;
+  const hostCtx = {
+    window: {},
+    document: {
+      head: { appendChild: () => {} },
+      body: { appendChild: () => {} },
+      getElementById: (id) => (id === "mgy-guest-share-bar" ? barEl : id === "messages-stream" ? streamNode : null),
+      createElement: (tag) => ({ tag, id: "", className: "", innerHTML: "", style: {}, querySelector: () => null, remove: () => {} }),
+    },
+    activeCascadeId: "cid-B",
+    fetch: () => new Promise((res) => shareResolvers.push(res)),
+    setInterval: () => 42,
+    clearInterval: (id) => clearedIntervals.push(id),
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    encodeURIComponent,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Object,
+    Date,
+    Promise,
+    console,
+  };
+  vm.runInNewContext(guestHostSrc, hostCtx, { filename: "web/js/guest_share_host.js#audit" });
+  const pOldShare = hostCtx.window.GuestShareHost.refreshForCascade("cid-A");
+  const pNewShare = hostCtx.window.GuestShareHost.refreshForCascade("cid-B");
+  shareResolvers[1]({ ok: true, json: async () => ({ share: { share_id: "sh-B", cascade_id: "cid-B", from_step_index: 2, status: "active", remaining_seconds: 120 } }) });
+  await pNewShare;
+  shareResolvers[0]({ ok: true, json: async () => ({ share: { share_id: "sh-A", cascade_id: "cid-A", from_step_index: 0, status: "active", remaining_seconds: 60 } }) });
+  await pOldShare;
+  assert.equal(hostCtx.window.GuestShareHost.hasActiveShare("cid-B"), true, "stale refreshForCascade(cid-A) must not overwrite cid-B share");
+  assert.equal(targetRow.inserted.at(-1)?.id, "mgy-share-anchor-divider", "anchor divider must use stable id #mgy-share-anchor-divider");
+  hostCtx.window.GuestShareHost.reset();
+  assert.equal(hostCtx.window.GuestShareHost.hasActiveShare("cid-B"), false);
+  assert.ok(clearedIntervals.includes(42), "reset() must stop active countdown interval");
+
+  // 4. #11: hub_devices.js deduplicates concurrent openHostsAndHubModal overlays
+  const hubSrc = readWeb("js", "shared", "hub_devices.js");
+  const hubFetchResolvers = [];
+  const appendedModals = [];
+  const hubCtx = {
+    window: { location: { origin: "http://127.0.0.1:9800" }, showToast: () => {}, loadConversations: () => {} },
+    location: { origin: "http://127.0.0.1:9800" },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    document: {
+      readyState: "loading",
+      addEventListener: () => {},
+      querySelector: () => null,
+      head: { appendChild: () => {} },
+      body: {
+        appendChild: (el) => { appendedModals.push(el); },
+      },
+      getElementById: (id) => (id === "mgy-hub-modal-overlay" ? appendedModals.find((m) => !m._removed) || null : null),
+      createElement: (tag) => ({
+        tag,
+        id: "",
+        className: "",
+        innerHTML: "",
+        _removed: false,
+        setAttribute: () => {},
+        addEventListener: () => {},
+        querySelector: () => ({ innerHTML: "", addEventListener: () => {}, onclick: null }),
+        querySelectorAll: () => [],
+        remove() { this._removed = true; },
+      }),
+    },
+    fetch: () => new Promise((res) => hubFetchResolvers.push(res)),
+    URL,
+    URLSearchParams,
+    encodeURIComponent,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    JSON,
+    Promise,
+    console,
+  };
+  vm.runInNewContext(hubSrc, hubCtx, { filename: "web/js/shared/hub_devices.js#dedup" });
+  const m1 = hubCtx.window.MgyHubDevices.openHostsAndHubModal();
+  const m2 = hubCtx.window.MgyHubDevices.openHostsAndHubModal();
+  assert.equal(hubFetchResolvers.length, 2);
+  hubFetchResolvers[0]({ ok: true, json: async () => ({ enabled: true, nodes: [] }) });
+  hubFetchResolvers[1]({ ok: true, json: async () => ({ enabled: true, nodes: [] }) });
+  await Promise.all([m1, m2]);
+  assert.equal(appendedModals.filter((m) => !m._removed).length, 1, "concurrent openHostsAndHubModal must mount at most 1 overlay");
+
+  // 5. #12: core.js removePendingAttachment & clearPendingMedia abort in-flight upload fetch without error toast
+  const coreSrc = readWeb("js", "core.js");
+  const uploadSignals = [];
+  const coreToasts = [];
+  const coreCtx = {
+    window: { addEventListener: () => {}, MgyDraftsSync: null, V233: null },
+    document: {
+      addEventListener: () => {},
+      getElementById: () => null,
+      documentElement: { style: { setProperty: () => {} } },
+    },
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    location: { origin: "http://127.0.0.1:9800", protocol: "http:", host: "127.0.0.1:9800", href: "http://127.0.0.1:9800/" },
+    fetch: (url, opts) => {
+      if (url === "/api/v1/attachments") {
+        uploadSignals.push(opts.signal);
+        return new Promise((_res, rej) => {
+          opts.signal?.addEventListener("abort", () => {
+            const err = new Error("Aborted");
+            err.name = "AbortError";
+            rej(err);
+          });
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({}) });
+    },
+    showToast: (m) => coreToasts.push(m),
+    renderImagePreviews: () => {},
+    AbortController,
+    URL,
+    Headers,
+    Response,
+    Promise,
+    Map,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    JSON,
+    Math,
+    Date,
+    RegExp,
+    Error,
+    encodeURIComponent,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    requestAnimationFrame: () => 0,
+    console,
+  };
+  coreCtx.self = coreCtx.window;
+  vm.createContext(coreCtx);
+  vm.runInContext(coreSrc, coreCtx, { filename: "web/js/core.js#upload-abort" });
+  coreCtx.handleFilesSelected([{ name: "report.pdf", size: 1024, type: "application/pdf" }]);
+  assert.equal(uploadSignals.length, 1, "attachment upload must attach AbortController signal");
+  assert.equal(uploadSignals[0].aborted, false);
+  const tempAttId = vm.runInContext("pendingAttachments[0].id", coreCtx);
+  coreCtx.removePendingAttachment(tempAttId);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(uploadSignals[0].aborted, true, "removing an uploading attachment must abort its in-flight fetch");
+  assert.equal(coreToasts.length, 0, "user-cancelled upload abort must not show error toast");
+});
+
+test("E2EE decrypt rate-limit respects Retry-After cooldown across RPC + WS and 1008 e2ee_open_decrypt_failed clears stale creds", async () => {
+  const e2eeSrc = readWeb("js", "e2ee.js");
+  const rawKey = webcrypto.getRandomValues(new Uint8Array(32));
+  const keyB64 = Buffer.from(rawKey).toString("base64");
+  const storage = new Map([
+    ["agy_e2ee_device_id", "dev-rl"],
+    ["agy_e2ee_key_b64", keyB64],
+    ["agy_e2ee_bearer", "tok-rl"],
+  ]);
+  const sessionStore = new Map();
+  let rpcNetworkCalls = 0;
+  let wsNetworkDials = 0;
+  const wsInstances = [];
+
+  class MockNativeWS extends EventTarget {
+    constructor(url) {
+      super();
+      wsNetworkDials++;
+      this.url = url;
+      this.readyState = 0;
+      wsInstances.push(this);
+    }
+    send() {}
+    close() { this.readyState = 3; }
+  }
+  MockNativeWS.CONNECTING = 0;
+  MockNativeWS.OPEN = 1;
+  MockNativeWS.CLOSING = 2;
+  MockNativeWS.CLOSED = 3;
+
+  class MockCloseEvent extends Event {
+    constructor(type, init = {}) {
+      super(type);
+      Object.assign(this, init);
+    }
+  }
+
+  const sandbox = {
+    console, URL, URLSearchParams, Request, Response, Headers, Blob, Uint8Array, ArrayBuffer, DataView,
+    TextEncoder, TextDecoder, ReadableStream, Event, EventTarget, MessageEvent, CloseEvent: MockCloseEvent, Promise, Map, Set,
+    setTimeout, clearTimeout,
+    atob: (s) => Buffer.from(s, "base64").toString("binary"),
+    btoa: (s) => Buffer.from(s, "binary").toString("base64"),
+    crypto: webcrypto,
+    location: new URL("https://r-deadbeef.tw2.multigravity.app/"),
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
+    },
+    sessionStorage: {
+      getItem: (k) => (sessionStore.has(k) ? sessionStore.get(k) : null),
+      setItem: (k, v) => sessionStore.set(k, String(v)),
+      removeItem: (k) => sessionStore.delete(k),
+    },
+    navigator: { language: "en-US" },
+    document: { cookie: "" },
+    WebSocket: MockNativeWS,
+    fetch: async (input) => {
+      if (input === "/api/v1/e2ee/rpc") {
+        rpcNetworkCalls++;
+        return new Response(JSON.stringify({ error: "e2ee_decrypt_rate_limited" }), {
+          status: 429,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Mgy-Error": "e2ee_decrypt_rate_limited",
+            "Retry-After": "45",
+          },
+        });
+      }
+      return new Response("ok", { status: 200 });
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.self = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(e2eeSrc, sandbox, { filename: "web/js/e2ee.js#decrypt-rl" });
+
+  // 1. First RPC hits network, gets 429 e2ee_decrypt_rate_limited (Retry-After: 45)
+  const r1 = await sandbox.fetch("/gateway/status");
+  assert.equal(r1.status, 429);
+  assert.equal(rpcNetworkCalls, 1);
+
+  // 2. Immediate second RPC MUST fail fast locally with synthetic 429 without hitting network
+  const r2 = await sandbox.fetch("/gateway/status");
+  assert.equal(r2.status, 429);
+  assert.equal(r2.headers.get("X-Mgy-Error"), "e2ee_decrypt_rate_limited");
+  assert.ok(parseInt(r2.headers.get("Retry-After"), 10) >= 1);
+  assert.equal(rpcNetworkCalls, 1, "RPC during active Retry-After cooldown must not hit network");
+
+  // 3. Opening a WebSocket during active cooldown must fail locally with 4429 e2ee_decrypt_rate_limited:<sec> without dialing network
+  const wsCooldown = new sandbox.WebSocket("wss://r-deadbeef.tw2.multigravity.app/gateway/events");
+  const cooldownClose = await new Promise((resolve) => { wsCooldown.onclose = resolve; });
+  assert.equal(cooldownClose.code, 4429);
+  assert.match(cooldownClose.reason, /^e2ee_decrypt_rate_limited:\d+$/);
+  assert.equal(wsNetworkDials, 0, "WS during active decrypt cooldown must not open network socket");
+
+  // 4. Rotating to a fresh deviceId bypasses old cooldown; server closing 1008 e2ee_open_decrypt_failed clears stored creds
+  storage.set("agy_e2ee_device_id", "dev-fresh");
+  const wsFresh = new sandbox.WebSocket("wss://r-deadbeef.tw2.multigravity.app/gateway/events");
+  assert.equal(wsNetworkDials, 1);
+  const rawSock = wsInstances[0];
+  rawSock.dispatchEvent(new MockCloseEvent("close", { code: 1008, reason: "e2ee_open_decrypt_failed", wasClean: true }));
+  assert.equal(storage.has("agy_e2ee_device_id"), false, "1008 e2ee_open_decrypt_failed must clear stale stored creds");
+  assert.equal(wsFresh.readyState, MockNativeWS.CLOSED);
+});
+
+test("AUDIT-WEB-L10N-RTL-2026: Dev Preview height, CI RTL/sys-dark/lang-switch, Auto-Compact, Quote split, Share theme, BrowserViewer OAuth & SW cache invariants", () => {
+  const indexHtml = readWeb("index.html");
+  const shareHtml = readWeb("share.html");
+  const swSrc = readWeb("sw.js");
+  const bootSrc = readWeb("js", "boot.js");
+  const i18nSrc = readWeb("js", "i18n.js");
+  const coreSrc = readWeb("js", "core.js");
+  const chatSrc = readWeb("js", "chat.js");
+  const slashSrc = readWeb("js", "slash.js");
+  const tiSrc = readWeb("js", "shared", "text_interactions.js");
+  const phase3Src = readWeb("js", "phase3.js");
+  const phase4Src = readWeb("js", "phase4.js");
+  const initSrc = readWeb("js", "init.js");
+  const workflowsSrc = readWeb("js", "workflows.js");
+  const styleCss = readWeb("style.css");
+
+  // 1. Dev Preview sheet explicit height & RTL logical margin
+  assert.match(styleCss, /\.ios-sheet-card\.p3-sidecar-card\s*\{[^}]*height:\s*88dvh;/s);
+  assert.match(styleCss, /\.p3-el-picker-clear\s*\{[^}]*margin-inline-start:\s*auto;/s);
+
+  // 2. CI Card RTL logical positioning + System-Dark failed/completed CTA + live language switch + localized step duration
+  assert.match(styleCss, /\.ci-gear-menu\s*\{[^}]*inset-inline-end:\s*0;/s);
+  assert.match(styleCss, /\.ci-gear-menu-item\s*\{[^}]*text-align:\s*start;/s);
+  assert.ok(styleCss.includes(':root:not([data-theme="light"]) .ci-cta-btn.is-failed'), "CI failed CTA must adapt in system-dark");
+  assert.ok(styleCss.includes(':root:not([data-theme="light"]) .ci-status-text-failure'), "CI failure status text must adapt in system-dark");
+  assert.ok(styleCss.includes(':root:not([data-theme="light"]) .ci-step-row.is-failure .ci-step-name'), "CI failed step name must adapt in system-dark");
+  assert.ok(chatSrc.includes('window.addEventListener("mgy:languagechange"'), "CI card must subscribe to mgy:languagechange");
+  assert.ok(!chatSrc.includes('return `${m}m ${rem}s`;'), "CI step duration must not hardcode English m/s suffixes");
+  assert.ok(chatSrc.includes('"1 行 · {chars} 字"'), "Long user prompt meta must handle singular 1-line label");
+
+  // 3. Auto-Compact Off label + 350K option + Quiet Hours LTR time input + Youdao RTL placeholder
+  assert.ok(indexHtml.includes('<option value="off">已关闭</option>'), "Auto-Compact off option must use 已关闭");
+  assert.ok(indexHtml.includes('<option value="350000">350K</option>'), "Auto-Compact custom tokens must include 350K");
+  assert.match(styleCss, /\.ios-cell input\[type="time"\]\.ai-engine-select\s*\{[^}]*direction:\s*ltr;/s);
+  assert.ok(styleCss.includes('html[dir="rtl"] #settings-ai-app-id::placeholder'), "Youdao AppKey placeholder must have RTL override");
+
+  // 4. Quote vs Mention split + Dev Preview localized Element Picker quote
+  assert.ok(tiSrc.includes('_t("引用回复")'), "text_interactions quote button must use 引用回复");
+  assert.ok(slashSrc.includes('tr("引用回复")'), "slash quote header must use 引用回复");
+  assert.ok(phase3Src.includes('_t("[网页元素]")') && phase3Src.includes('_t("元素:")') && phase3Src.includes('_t("样式:")'));
+
+  // 5. Share page explicit data-theme light/dark support
+  assert.ok(shareHtml.includes(':root[data-theme="light"]'), "share.html must honor explicit data-theme=light");
+  assert.ok(shareHtml.includes(':root:not([data-theme="dark"])'), "share.html prefers-color-scheme light must respect data-theme=dark");
+
+  // 6. BrowserViewer OAuth cascadeId guard, multi-tab wrap, RTL dir=auto, aligned builtin browser copy
+  assert.ok(phase4Src.includes('canUseBuiltinBrowser'), "openOAuthHybrid must gate built-in browser takeover on active cascadeId");
+  assert.ok(phase4Src.includes('id="p4-bv-tabs" class="p4-bv-tabs hidden" dir="auto"'), "BrowserViewer tabs select must declare dir=auto");
+  assert.ok(!phase3Src.includes('本地预览与宿主机浏览器'), "Tasks header must not use legacy host browser copy");
+  assert.ok(!phase3Src.includes('本地预览与内置浏览器'), "Tasks header must only show local preview");
+  assert.ok(!phase3Src.includes('btn-host-browser-takeover') && !phase3Src.includes('Antigravity 内置浏览器'), "Tasks tab must not render built-in browser entry");
+  assert.ok(!tiSrc.includes('在宿主机浏览器中接管查看'), "Link popover must use aligned builtin browser copy");
+  assert.match(styleCss, /\.p4-bv-actions\s+\.p3-mini-btn\s*\{[^}]*white-space:\s*nowrap;/s);
+
+  // 7. zh-Hant typo & RTL arrow fix + voice audio toast + workflows slate backward compat
+  assert.ok(!initSrc.includes("宿主持閘道"), "zh-Hant gateway typo must be fixed");
+  assert.ok(initSrc.includes("تهيئة المحرك الرئيسي لمساعد AI ←"), "Arabic arrow must point left");
+  assert.ok(initSrc.includes("הגדרת המנוע הראשי של עוזר AI ←"), "Hebrew arrow must point left");
+  assert.ok(chatSrc.includes('t("无法初始化音频设备")'), "voice audio error toast must be localized");
+  assert.ok(!workflowsSrc.includes('label: "紫色"'), "workflows catalog must replace 紫色 label");
+  assert.ok(workflowsSrc.includes('colorKey === "purple" ? "slate" : colorKey'), "workflows must preserve purple backward compatibility");
+
+  // 8. SW cache & PACK_VERSION bump parity
+  const swCacheVer = Number((swSrc.match(/const CACHE_NAME = "antigravity-mobile-v(\d+)";/) || [])[1] || 0);
+  assert.ok(swCacheVer >= 237, `expected SW CACHE_NAME >= v237, got v${swCacheVer}`);
+  const packVer = (i18nSrc.match(/const PACK_VERSION = "(\d+)";/) || [])[1];
+  assert.ok(Number(packVer) >= 34, `expected PACK_VERSION >= 34, got ${packVer}`);
+  assert.ok(bootSrc.includes(`.json?v=${packVer}"`), "boot.js preload version must match PACK_VERSION");
+  for (const assetPath of ["/style.css", "/js/boot.js", "/js/i18n.js", "/js/shared/text_interactions.js", "/js/core.js", "/js/chat.js", "/js/slash.js", "/js/phase3.js", "/js/init.js"]) {
+    const htmlVer = (indexHtml.match(new RegExp(`${assetPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\?v=(\\d+)`)) || [])[1];
+    assert.ok(htmlVer && swSrc.includes(`${assetPath}?v=${htmlVer}`), `sw.js must match index.html version for ${assetPath}?v=${htmlVer}`);
+  }
+  const p4Ver = (coreSrc.match(/\/js\/phase4\.js\?v=(\d+)/) || [])[1];
+  const wfVer = (coreSrc.match(/\/js\/workflows\.js\?v=(\d+)/) || [])[1];
+  assert.ok(p4Ver && swSrc.includes(`/js/phase4.js?v=${p4Ver}`), "sw.js must match core.js phase4.js version");
+  assert.ok(wfVer && swSrc.includes(`/js/workflows.js?v=${wfVer}`), "sw.js must match core.js workflows.js version");
+});

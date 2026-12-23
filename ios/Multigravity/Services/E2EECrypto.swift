@@ -42,6 +42,7 @@ public nonisolated final class E2EECrypto: Sendable {
     private let binaryRequestHostsLock = OSAllocatedUnfairLock(initialState: Set<String>())
     private let wsSeqHostsLock = OSAllocatedUnfairLock(initialState: Set<String>())
     private let clockOffsetsLock = OSAllocatedUnfairLock(initialState: [String: Int64]())
+    private let decryptRateLimitUntilLock = OSAllocatedUnfairLock(initialState: [String: Date]())
     private let upgradeInFlightLock = OSAllocatedUnfairLock(initialState: false)
     private let lastUpgradeAttemptLock = OSAllocatedUnfairLock(initialState: Date.distantPast)
 
@@ -86,6 +87,7 @@ public nonisolated final class E2EECrypto: Sendable {
         } else {
             KeychainHelper.shared.save(key: .e2eeKey, value: encoded)
         }
+        clearDecryptRateLimits()
     }
 
     public func markHostRequiresE2EE(_ host: String) {
@@ -105,6 +107,7 @@ public nonisolated final class E2EECrypto: Sendable {
         binaryRequestHostsLock.withLock { $0.removeAll() }
         wsSeqHostsLock.withLock { $0.removeAll() }
         clockOffsetsLock.withLock { $0.removeAll() }
+        decryptRateLimitUntilLock.withLock { $0.removeAll() }
         lastUpgradeAttemptLock.withLock { $0 = .distantPast }
     }
 
@@ -205,6 +208,116 @@ public nonisolated final class E2EECrypto: Sendable {
             return false
         }
         return errCode == "e2ee_replay_detected"
+    }
+
+    private static let wsE2EEAuthCloseReasons: Set<String> = [
+        "e2ee_open_decrypt_failed",
+        "e2ee_decrypt_failed",
+        "device_revoked",
+        "devices_cleared",
+        "invalid_auth",
+        "missing_auth"
+    ]
+
+    public static func isWebSocketE2EEAuthClose(closeCode: Int, reason: String?) -> Bool {
+        if closeCode == 4001 || closeCode == 4003 {
+            return true
+        }
+        guard closeCode == 1008, let reason else {
+            return false
+        }
+        let normalized = reason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return !normalized.isEmpty && wsE2EEAuthCloseReasons.contains(normalized)
+    }
+
+    public static func parseRetryAfterSeconds(from response: HTTPURLResponse?, defaultSeconds: Int = 60) -> Int {
+        let raw = response?.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsed = raw.flatMap { Int($0) }
+        let effective = (parsed != nil && parsed! > 0) ? parsed! : defaultSeconds
+        return min(max(effective, 1), 120)
+    }
+
+    public static func isDecryptRateLimitedResponse(
+        statusCode: Int,
+        response: HTTPURLResponse?,
+        data: Data?
+    ) -> Bool {
+        guard statusCode == 429 else { return false }
+        if let hdr = response?.value(forHTTPHeaderField: "X-Mgy-Error")?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           hdr == "e2ee_decrypt_rate_limited" {
+            return true
+        }
+        if let data, !data.isEmpty,
+           let snippet = String(data: data.prefix(512), encoding: .utf8)?.lowercased(),
+           snippet.contains("e2ee_decrypt_rate_limited") {
+            return true
+        }
+        return false
+    }
+
+    private static func decryptRateLimitKey(host: String, deviceID: String) -> String {
+        let cleanHost = NetworkTransport.extractHost(from: host)
+        let cleanDev = deviceID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(cleanHost)|\(cleanDev)"
+    }
+
+    @discardableResult
+    public func recordDecryptRateLimit(
+        host: String,
+        deviceID: String,
+        retryAfterSeconds: Int,
+        now: Date = Date()
+    ) -> Int {
+        let clamped = min(max(retryAfterSeconds, 1), 120)
+        let key = Self.decryptRateLimitKey(host: host, deviceID: deviceID)
+        guard key != "|" else { return clamped }
+        let until = now.addingTimeInterval(TimeInterval(clamped))
+        decryptRateLimitUntilLock.withLock { map in
+            if let existing = map[key], existing > until {
+                return
+            }
+            map[key] = until
+        }
+        return clamped
+    }
+
+    public func remainingDecryptRateLimit(
+        host: String,
+        deviceID: String,
+        now: Date = Date()
+    ) -> TimeInterval {
+        let key = Self.decryptRateLimitKey(host: host, deviceID: deviceID)
+        return decryptRateLimitUntilLock.withLock { map in
+            guard let until = map[key] else { return 0 }
+            let rem = until.timeIntervalSince(now)
+            if rem <= 0 {
+                map.removeValue(forKey: key)
+                return 0
+            }
+            return rem
+        }
+    }
+
+    public func clearDecryptRateLimits() {
+        decryptRateLimitUntilLock.withLock { $0.removeAll() }
+    }
+
+    public func makeSyntheticDecryptRateLimitResponse(url: URL, remainingSeconds: TimeInterval) -> (Data, HTTPURLResponse) {
+        let retryAfter = min(max(Int(ceil(remainingSeconds)), 1), 120)
+        let data = Data("{\"error\":\"e2ee_decrypt_rate_limited\"}".utf8)
+        let headers: [String: String] = [
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store",
+            "X-Mgy-Error": "e2ee_decrypt_rate_limited",
+            "Retry-After": "\(retryAfter)"
+        ]
+        let resp = HTTPURLResponse(
+            url: url,
+            statusCode: 429,
+            httpVersion: "HTTP/1.1",
+            headerFields: headers
+        ) ?? HTTPURLResponse(url: url, statusCode: 429, httpVersion: nil, headerFields: nil)!
+        return (data, resp)
     }
 
     public func isRelayHost(_ host: String) -> Bool {
@@ -651,15 +764,60 @@ public nonisolated final class E2EECrypto: Sendable {
             }
         }
 
+        let sanitizedHeaders: [String: String]? = headerFields.map { rawHeaders in
+            var clean: [String: String] = [:]
+            clean.reserveCapacity(rawHeaders.count)
+            for (rawName, rawValue) in rawHeaders {
+                guard Self.isValidHTTPHeaderToken(rawName) else { continue }
+                clean[rawName] = Self.stripHeaderControlChars(rawValue)
+            }
+            return clean
+        }
+
         guard let httpResp = HTTPURLResponse(
             url: originalURL,
             statusCode: statusCode,
             httpVersion: "HTTP/1.1",
-            headerFields: headerFields
+            headerFields: sanitizedHeaders
         ) else {
             throw E2EEError.invalidEnvelope
         }
         return (bodyData, httpResp)
+    }
+
+    private static func isValidHTTPHeaderToken(_ name: String) -> Bool {
+        guard !name.isEmpty else { return false }
+        for scalar in name.unicodeScalars {
+            guard scalar.isASCII else { return false }
+            let c = scalar.value
+            if (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A) {
+                continue
+            }
+            switch c {
+            case 0x21, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2A, 0x2B, 0x2D, 0x2E,
+                 0x5E, 0x5F, 0x60, 0x7C, 0x7E:
+                continue
+            default:
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func stripHeaderControlChars(_ value: String) -> String {
+        guard value.unicodeScalars.contains(where: { ($0.value < 0x20 && $0.value != 0x09) || $0.value == 0x7F }) else {
+            return value
+        }
+        var out = String.UnicodeScalarView()
+        out.reserveCapacity(value.unicodeScalars.count)
+        for scalar in value.unicodeScalars {
+            let v = scalar.value
+            if (v < 0x20 && v != 0x09) || v == 0x7F {
+                continue
+            }
+            out.append(scalar)
+        }
+        return String(out)
     }
 
     // MARK: - Encrypted Pairing Helpers

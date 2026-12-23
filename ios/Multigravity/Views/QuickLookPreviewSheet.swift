@@ -26,7 +26,17 @@ public struct QuickLookPreviewSheet: View {
     @State private var retainedCacheURL: URL? = nil
 
     private static let compactDeliveryArchiveOrCadExtensions: Set<String> = [
-        "dwg", "dxf", "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz"
+        "dwg", "dxf",
+        "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst", "lz4", "cab",
+        "apk", "xapk", "apks", "apkm", "aab", "ipa",
+        "dmg", "pkg", "exe", "msi", "deb", "rpm", "appimage",
+        "iso", "img", "jar", "war", "vsix", "crx", "xpi",
+        "mobi", "azw3", "fb2", "djvu", "cbz", "cbr",
+        "stl", "step", "stp", "iges", "igs", "fbx", "glb", "gltf", "obj", "blend", "3mf",
+        "psd", "ai", "sketch", "fig", "xd", "indd",
+        "db", "sqlite", "sqlite3", "parquet",
+        "mrs", "srs", "har", "pcap", "pcapng",
+        "ttf", "otf", "woff", "woff2"
     ]
 
     public static func usesCompactDeliverySheet(for url: URL) -> Bool {
@@ -1067,16 +1077,7 @@ private struct QuickLookPlainTextPreviewView: View {
     @State private var isLoading: Bool = true
 
     private var truncatedCaption: String {
-        switch AppUILanguage.current {
-        case .zhHans:
-            return "文件较大，仅展示前 512 KB 预览；存储到“文件”或分享将导出完整原文件。"
-        case .zhHant:
-            return "檔案較大，僅顯示前 512 KB 預覽；儲存到「檔案」或分享將匯出完整原檔。"
-        case .ja:
-            return "ファイルが大きいため先頭 512 KB のみ表示しています。保存・共有時は完全な元ファイルが出力されます。"
-        default:
-            return "Showing first 512 KB preview. Save to Files or Share exports the full original file."
-        }
+        String(localized: "文件较大，仅展示前 512 KB 预览；存储到“文件”或分享将导出完整原文件。")
     }
 
     var body: some View {
@@ -1215,9 +1216,15 @@ private struct QuickLookUnsupportedFileView: View {
     let onShare: () -> Void
     @Environment(\.colorScheme) private var colorScheme
 
-    private static let archiveExtensions: Set<String> = ["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz"]
-    private static let model3DExtensions: Set<String> = ["stl", "step", "stp", "iges", "igs", "fbx", "glb", "gltf", "obj", "blend"]
-    private static let fullBleedSquareIcons: Set<String> = ["file_icon_cad_dwg", "file_icon_cad_dxf", "file_icon_wechat"]
+    private static let archiveExtensions: Set<String> = ["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst", "lz4", "cab"]
+    private static let installerExtensions: Set<String> = [
+        "apk", "xapk", "apks", "apkm", "aab", "ipa",
+        "dmg", "pkg", "exe", "msi", "deb", "rpm", "appimage",
+        "jar", "war", "vsix", "crx", "xpi"
+    ]
+    private static let diskImageExtensions: Set<String> = ["iso", "img"]
+    private static let ebookExtensions: Set<String> = ["epub", "mobi", "azw3", "fb2", "djvu", "cbz", "cbr"]
+    private static let model3DExtensions: Set<String> = ["stl", "step", "stp", "iges", "igs", "fbx", "glb", "gltf", "obj", "blend", "3mf", "usdz"]
 
     private var fileExt: String {
         let fromURL = url.pathExtension.lowercased()
@@ -1232,7 +1239,7 @@ private struct QuickLookUnsupportedFileView: View {
               bytes >= 0 else {
             return nil
         }
-        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        return AppUILanguage.formatByteCount(bytes)
     }
 
     private var formatAccentColor: Color {
@@ -1244,10 +1251,27 @@ private struct QuickLookUnsupportedFileView: View {
             return isDark ? Color(red: 0.176, green: 0.831, blue: 0.749) : Color(red: 0.051, green: 0.580, blue: 0.533)
         case let e where Self.archiveExtensions.contains(e):
             return isDark ? Color(red: 0.984, green: 0.749, blue: 0.141) : Color(red: 0.851, green: 0.467, blue: 0.024)
+        case let e where Self.installerExtensions.contains(e):
+            switch e {
+            case "apk", "xapk", "apks", "apkm", "aab":
+                return isDark ? Color(red: 0.290, green: 0.871, blue: 0.502) : Color(red: 0.086, green: 0.639, blue: 0.290)
+            case "ipa", "vsix", "crx", "xpi":
+                return isDark ? Color(red: 0.376, green: 0.647, blue: 0.980) : Color(red: 0.145, green: 0.388, blue: 0.922)
+            case "exe", "msi":
+                return isDark ? Color(red: 0.220, green: 0.741, blue: 0.973) : Color(red: 0.012, green: 0.412, blue: 0.631)
+            case "deb", "rpm", "appimage", "jar", "war":
+                return isDark ? Color(red: 0.984, green: 0.573, blue: 0.235) : Color(red: 0.918, green: 0.345, blue: 0.047)
+            default:
+                return isDark ? Color(red: 0.580, green: 0.639, blue: 0.722) : Color(red: 0.278, green: 0.333, blue: 0.412)
+            }
+        case let e where Self.diskImageExtensions.contains(e):
+            return isDark ? Color(red: 0.580, green: 0.639, blue: 0.722) : Color(red: 0.200, green: 0.255, blue: 0.333)
+        case let e where Self.ebookExtensions.contains(e):
+            return isDark ? Color(red: 0.176, green: 0.831, blue: 0.749) : Color(red: 0.059, green: 0.463, blue: 0.431)
         case let e where Self.model3DExtensions.contains(e):
             return isDark ? Color(red: 0.220, green: 0.741, blue: 0.973) : Color(red: 0.008, green: 0.518, blue: 0.780)
         default:
-            return Color.indigo
+            return fileExt.isEmpty ? Color.indigo : FileIconResolver.resolve(for: "f.\(fileExt)").color
         }
     }
 
@@ -1260,6 +1284,12 @@ private struct QuickLookUnsupportedFileView: View {
             return String(localized: "DXF 图纸")
         case let e where Self.archiveExtensions.contains(e):
             return String(format: String(localized: "%@ 压缩包"), upper)
+        case let e where Self.installerExtensions.contains(e):
+            return String(format: String(localized: "%@ 安装包"), upper)
+        case let e where Self.diskImageExtensions.contains(e):
+            return String(format: String(localized: "%@ 磁盘镜像"), upper)
+        case let e where Self.ebookExtensions.contains(e):
+            return String(format: String(localized: "%@ 电子书"), upper)
         case let e where Self.model3DExtensions.contains(e):
             return String(localized: "3D 模型")
         default:
@@ -1281,7 +1311,7 @@ private struct QuickLookUnsupportedFileView: View {
     @ViewBuilder
     private var fileIconBadge: some View {
         let resolvedName = FileIconResolver.resolveIcon(for: title) ?? FileIconResolver.resolveIcon(for: url.lastPathComponent)
-        if let icon = resolvedName, Self.fullBleedSquareIcons.contains(icon), UIImage(named: icon) != nil {
+        if let icon = resolvedName, FileIconResolver.isFullBleedSquareIcon(icon), UIImage(named: icon) != nil {
             Image(icon)
                 .resizable()
                 .scaledToFit()
@@ -1337,7 +1367,7 @@ private struct QuickLookUnsupportedFileView: View {
             HStack(alignment: .center, spacing: 12) {
                 fileIconBadge
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(title)
+                    Text("\u{2066}\(title)\u{2069}")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundColor(.primary)
                         .lineLimit(3)
@@ -1347,6 +1377,7 @@ private struct QuickLookUnsupportedFileView: View {
                             .font(.system(size: 12, weight: .medium))
                             .foregroundColor(formatAccentColor)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                         if let sizeText = formattedFileSize {
                             Text("·")
                                 .font(.system(size: 12))
@@ -1355,6 +1386,8 @@ private struct QuickLookUnsupportedFileView: View {
                                 .font(.system(size: 12))
                                 .foregroundColor(.secondary)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                                .environment(\.layoutDirection, .leftToRight)
                         }
                         Text("·")
                             .font(.system(size: 12))
@@ -1363,6 +1396,7 @@ private struct QuickLookUnsupportedFileView: View {
                             .font(.system(size: 12))
                             .foregroundColor(.green)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.75)
                     }
                 }
                 Spacer(minLength: 0)
@@ -1386,7 +1420,10 @@ private struct QuickLookUnsupportedFileView: View {
                 Button(action: onShare) {
                     Label(String(localized: "一键转发 / 分享原文件"), systemImage: "square.and.arrow.up")
                         .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.76)
                         .foregroundColor(.white)
+                        .padding(.horizontal, 12)
                         .frame(maxWidth: .infinity)
                         .frame(height: 50)
                         .background(
@@ -1399,7 +1436,10 @@ private struct QuickLookUnsupportedFileView: View {
                 Button(action: onSaveToFiles) {
                     Label(String(localized: "存储到“文件”"), systemImage: "square.and.arrow.down")
                         .font(.system(size: 14, weight: .medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.76)
                         .foregroundColor(.primary)
+                        .padding(.horizontal, 12)
                         .frame(maxWidth: .infinity)
                         .frame(height: 44)
                         .background(
@@ -2172,10 +2212,12 @@ enum MGYWebViewClipboardBridge {
         )
     }
 
-    static func handleScriptMessage(_ message: WKScriptMessage) {
+    static func handleScriptMessage(_ message: WKScriptMessage, allowVerifiedOrigin: Bool = false) {
         guard message.name == handlerName, message.frameInfo.isMainFrame else { return }
-        let scheme = message.frameInfo.request.url?.scheme?.lowercased() ?? ""
-        guard scheme.isEmpty || scheme == "about" || scheme == "file" else { return }
+        if !allowVerifiedOrigin {
+            let scheme = message.frameInfo.request.url?.scheme?.lowercased() ?? ""
+            guard scheme.isEmpty || scheme == "about" || scheme == "file" else { return }
+        }
         let text: String?
         if let dict = message.body as? [String: Any], let value = dict["text"] as? String {
             text = value
@@ -2294,8 +2336,8 @@ enum MGYWebViewClipboardBridge {
         alert.addAction(UIAlertAction(title: String(localized: "取消"), style: .cancel) { _ in
             once.resolve(nil)
         })
-        alert.addAction(UIAlertAction(title: String(localized: "确定"), style: .default) { _ in
-            once.resolve(alert.textFields?.first?.text ?? "")
+        alert.addAction(UIAlertAction(title: String(localized: "确定"), style: .default) { [weak alert] _ in
+            once.resolve(alert?.textFields?.first?.text ?? "")
         })
         presenter.present(alert, animated: true)
     }

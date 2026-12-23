@@ -28,7 +28,7 @@ function isNonSessionAuth401Path(rawUrl, response = null) {
       return true;
     }
     if (
-      /^\/gateway\/(?:plugins|mcp|oauth|marketplace|desktop|self|sidecar-ui)(?:\/|$)/.test(pathname) ||
+      /^\/gateway\/(?:plugins|mcp|oauth|marketplace|desktop|self|sidecar-ui|dev-preview)(?:\/|$)/.test(pathname) ||
       /^\/api\/v1\/cockpit(?:\/|$)/.test(pathname)
     ) {
       return !hasExplicitGatewayAuthError(response);
@@ -147,12 +147,12 @@ const sessionStepsLRU = [];
 // Keeps secondary modal/feature JS (~400 KB raw) off the critical boot path while
 // preserving strict script-src 'self' CSP and exact sw.js ?v=N Cache-First parity.
 const LAZY_SCRIPT_URLS = {
-  cockpit: "/js/cockpit.js?v=66",
-  phase4: "/js/phase4.js?v=14",
-  workflows: "/js/workflows.js?v=7",
-  hub_devices: "/js/shared/hub_devices.js?v=7",
-  share_card: "/js/shared/share_card.js?v=5",
-  git: "/js/git.js?v=18",
+  cockpit: "/js/cockpit.js?v=68",
+  phase4: "/js/phase4.js?v=16",
+  workflows: "/js/workflows.js?v=8",
+  hub_devices: "/js/shared/hub_devices.js?v=8",
+  share_card: "/js/shared/share_card.js?v=11",
+  git: "/js/git.js?v=19",
   changes: "/js/changes.js?v=5",
   scan: "/js/scan.js?v=4",
   revert_sheet: "/js/shared/revert_sheet.js?v=6",
@@ -547,9 +547,20 @@ async function purgeAuthSessionData(clearDrafts = false) {
   if (typeof SwarmManager !== "undefined" && SwarmManager.toggleSwarmModal) {
     try { SwarmManager.toggleSwarmModal(false); } catch (_) {}
   }
+  if (window.GuestShareHost && typeof window.GuestShareHost.reset === "function") {
+    try { window.GuestShareHost.reset(); } catch (_) {}
+  }
+  if (window.MgyComposerExtras && typeof window.MgyComposerExtras.stopAudioClipRecording === "function") {
+    try { window.MgyComposerExtras.stopAudioClipRecording(true); } catch (_) {}
+  }
+  if (typeof abortAllPendingUploads === "function") {
+    try { abortAllPendingUploads(); } catch (_) {}
+  }
   sessionStepsCache = {};
   sessionStepsLRU.length = 0;
   currentTrajectories = {};
+  _gatewayBootstrapPromise = null;
+  _gatewayBootstrapFetchedAt = 0;
   if (typeof streamResumeCache !== "undefined" && streamResumeCache?.clear) streamResumeCache.clear();
   if (typeof mdContentCache !== "undefined" && mdContentCache?.clear) mdContentCache.clear();
   if (typeof agentEmbedContentCache !== "undefined" && agentEmbedContentCache?.clear) agentEmbedContentCache.clear();
@@ -723,9 +734,9 @@ const DraftManager = {
 // Active model & Image attachments state
 let activeModel = (() => {
   try {
-    return localStorage.getItem("agy_active_model") || (typeof getFavoriteModel === "function" ? getFavoriteModel(1) : "gemini-3.8-flash-high");
+    return localStorage.getItem("agy_active_model") || (typeof getFavoriteModel === "function" ? getFavoriteModel(1) : "gemini-4-neon-high");
   } catch (_) {
-    return typeof getFavoriteModel === "function" ? getFavoriteModel(1) : "gemini-3.8-flash-high";
+    return typeof getFavoriteModel === "function" ? getFavoriteModel(1) : "gemini-4-neon-high";
   }
 })();
 let hasUserManuallySelectedModel = false;
@@ -777,7 +788,8 @@ function updateModelSwitchUI() {
   const kind = typeof modelProviderKind === "function" ? modelProviderKind(activeModel) : "gemini";
   const label = typeof compactModelDisplayName === "function" ? compactModelDisplayName(activeModel) : modelProviderLabel(activeModel);
   const name = modelDisplayName(activeModel);
-  const isXHigh = typeof modelEffortRank === "function" && modelEffortRank(activeModel) === 3;
+  const xhighRank = typeof EFFORT_RANK_XHIGH === "number" ? EFFORT_RANK_XHIGH : 5;
+  const isXHigh = typeof modelEffortRank === "function" && modelEffortRank(activeModel) === xhighRank;
   const activeQuotaPct = typeof activeModelQuotaPercent === "function" ? activeModelQuotaPercent(activeModel) : null;
   const isLowQuota = activeQuotaPct !== null && activeQuotaPct <= 20;
   const chipClass = kind === "claude" ? "chip-claude" : (kind === "orchestrator" ? "chip-orchestrator" : (kind === "other" ? "chip-other" : "chip-gemini"));
@@ -863,6 +875,25 @@ function formatAttachmentBytes(bytes) {
 }
 
 const cancelledTempUploadIds = new Set();
+const pendingUploadControllers = new Map();
+
+function abortPendingUpload(id) {
+  if (!id) return;
+  cancelledTempUploadIds.add(id);
+  const ctrl = pendingUploadControllers.get(id);
+  if (ctrl) {
+    pendingUploadControllers.delete(id);
+    try { ctrl.abort(); } catch (_) {}
+  }
+}
+
+function abortAllPendingUploads() {
+  for (const [id, ctrl] of pendingUploadControllers.entries()) {
+    cancelledTempUploadIds.add(id);
+    try { ctrl.abort(); } catch (_) {}
+  }
+  pendingUploadControllers.clear();
+}
 
 function resolveUploadImageFilename(file, uploadBlob) {
   const rawName = String(file?.name || "").trim();
@@ -890,9 +921,11 @@ function revokeMediaBlobUrl(urlOrItem) {
 
 function clearPendingMedia() {
   for (const img of pendingImages) {
+    if (img && img.uploading && img.id) abortPendingUpload(img.id);
     revokeMediaBlobUrl(img);
   }
   for (const att of pendingAttachments) {
+    if (att && att.uploading && att.id) abortPendingUpload(att.id);
     revokeMediaBlobUrl(att);
   }
   pendingImages = [];
@@ -1170,7 +1203,11 @@ function renderImagePreviews() {
     `;
   }).join("");
   const filesHtml = docAtts.map(att => {
-    const icon = att.kind === "audio" ? "🎵" : "📎";
+    const rawIcon = (typeof resolveFileIcon === "function" && att.name) ? resolveFileIcon(att.name) : null;
+    const svgIcon = (typeof rawIcon === "string" && /^[A-Za-z0-9_-]+$/.test(rawIcon)) ? rawIcon : null;
+    const iconHtml = svgIcon
+      ? `<img src="/icons/files/${escapeHtml(svgIcon)}.svg" class="v233-attachment-file-icon" alt="" />`
+      : `<span>${att.kind === "audio" ? "🎵" : "📎"}</span>`;
     const estTok = Number(att.estimatedTokens) || 0;
     const tokSuffix = (!att.uploading && estTok >= 10000)
       ? ` · ~${typeof formatTokensCompact === "function" ? formatTokensCompact(estTok) : Math.round(estTok / 1000) + "k"} tok`
@@ -1178,7 +1215,7 @@ function renderImagePreviews() {
     const meta = att.uploading ? "上传中…" : (formatAttachmentBytes(att.size || att.sizeBytes) + tokSuffix);
     return `
       <div class="v233-attachment-chip" data-id="${escapeHtml(att.id)}">
-        <span>${icon}</span>
+        ${iconHtml}
         <span class="v233-attachment-name">${escapeHtml(att.name)}</span>
         ${meta ? `<span style="color:var(--ios-secondary-label);font-size:11px;flex-shrink:0;">${escapeHtml(meta)}</span>` : ""}
         <button type="button" class="v233-mini-link" aria-label="删除附件" data-action="remove-pending-attachment" data-id="${escapeHtml(att.id)}">✕</button>
@@ -1205,7 +1242,7 @@ function renderImagePreviews() {
 function removePendingImage(id) {
   const img = pendingImages.find(i => i.id === id);
   if (img && img.uploading) {
-    cancelledTempUploadIds.add(id);
+    abortPendingUpload(id);
   }
   if (img && img.previewUrl && String(img.previewUrl).startsWith("blob:")) {
     try { URL.revokeObjectURL(img.previewUrl); } catch (_) {}
@@ -1222,7 +1259,7 @@ function removePendingImage(id) {
 function removePendingAttachment(id) {
   const att = pendingAttachments.find(a => a.id === id);
   if (att && att.uploading) {
-    cancelledTempUploadIds.add(id);
+    abortPendingUpload(id);
   }
   revokeMediaBlobUrl(att);
   pendingAttachments = pendingAttachments.filter(item => item.id !== id);
@@ -1246,21 +1283,30 @@ async function shrinkImageForUpload(file) {
   }
   try {
     const bitmap = await createImageBitmap(file); // applies EXIF orientation
-    const scale = Math.min(1, UPLOAD_IMAGE_MAX_DIM / Math.max(bitmap.width, bitmap.height));
-    if (scale === 1 && file.size <= UPLOAD_IMAGE_KEEP_BELOW_BYTES) {
-      bitmap.close();
-      return file;
+    try {
+      const scale = Math.min(1, UPLOAD_IMAGE_MAX_DIM / Math.max(bitmap.width, bitmap.height));
+      if (scale === 1 && file.size <= UPLOAD_IMAGE_KEEP_BELOW_BYTES) {
+        return file;
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        canvas.width = 0;
+        canvas.height = 0;
+        return file;
+      }
+      ctx.fillStyle = "#fff"; // JPEG has no alpha: keep transparent PNGs readable
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", UPLOAD_IMAGE_JPEG_QUALITY));
+      canvas.width = 0;
+      canvas.height = 0;
+      return blob && blob.size < file.size ? blob : file;
+    } finally {
+      try { bitmap.close(); } catch (_) {}
     }
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-    const ctx = canvas.getContext("2d");
-    ctx.fillStyle = "#fff"; // JPEG has no alpha: keep transparent PNGs readable
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    bitmap.close();
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", UPLOAD_IMAGE_JPEG_QUALITY));
-    return blob && blob.size < file.size ? blob : file;
   } catch (_) {
     return file;
   }
@@ -1299,14 +1345,18 @@ function handleFilesSelected(files) {
       shrinkImageForUpload(file).then(async (upload) => {
         if (cancelledTempUploadIds.has(tempId)) {
           cancelledTempUploadIds.delete(tempId);
+          revokeMediaBlobUrl(previewUrl);
           return;
         }
         const uploadName = resolveUploadImageFilename(file, upload);
+        const uploadCtrl = typeof AbortController === "function" ? new AbortController() : null;
+        if (uploadCtrl) pendingUploadControllers.set(tempId, uploadCtrl);
         try {
           const res = await fetch("/api/v1/attachments", {
             method: "POST",
             headers: { "X-File-Name": encodeURIComponent(uploadName) },
             body: upload,
+            signal: uploadCtrl?.signal,
           });
           if (res.status === 404 || res.status === 405 || res.status === 501) {
             // Fallback for older gateways without /api/v1/attachments
@@ -1343,6 +1393,7 @@ function handleFilesSelected(files) {
           }
           if (cancelledTempUploadIds.has(tempId)) {
             cancelledTempUploadIds.delete(tempId);
+            revokeMediaBlobUrl(previewUrl);
             return;
           }
           const descriptor = {
@@ -1392,6 +1443,7 @@ function handleFilesSelected(files) {
             window.MgyDraftsSync.addAttachment(targetScopeKey, descriptor, targetMeta);
           }
         } catch (err) {
+          const wasCancelled = err?.name === "AbortError" || cancelledTempUploadIds.has(tempId);
           cancelledTempUploadIds.delete(tempId);
           const idx = pendingImages.findIndex((i) => i.id === tempId);
           if (idx >= 0) {
@@ -1403,8 +1455,12 @@ function handleFilesSelected(files) {
           } else {
             try { URL.revokeObjectURL(previewUrl); } catch (_) {}
           }
-          const imgErrPrefix = typeof t === "function" ? t("图片上传失败") : "图片上传失败";
-          if (typeof showToast === "function") showToast(`${imgErrPrefix}: ${err.message}`, 3200);
+          if (!wasCancelled) {
+            const imgErrPrefix = typeof t === "function" ? t("图片上传失败") : "图片上传失败";
+            if (typeof showToast === "function") showToast(`${imgErrPrefix}: ${err.message}`, 3200);
+          }
+        } finally {
+          pendingUploadControllers.delete(tempId);
         }
       });
       continue;
@@ -1456,10 +1512,13 @@ function handleFilesSelected(files) {
     });
     renderImagePreviews();
 
+    const uploadCtrl = typeof AbortController === "function" ? new AbortController() : null;
+    if (uploadCtrl) pendingUploadControllers.set(tempId, uploadCtrl);
     fetch("/api/v1/attachments", {
       method: "POST",
       headers: { "X-File-Name": encodeURIComponent(file.name) },
-      body: file
+      body: file,
+      signal: uploadCtrl?.signal,
     })
       .then(async (res) => {
         const data = await res.json().catch(() => ({}));
@@ -1519,12 +1578,16 @@ function handleFilesSelected(files) {
         }
       })
       .catch((err) => {
+        const wasCancelled = err?.name === "AbortError" || cancelledTempUploadIds.has(tempId);
         cancelledTempUploadIds.delete(tempId);
         const failed = pendingAttachments.find((a) => a.id === tempId);
         revokeMediaBlobUrl(failed?.previewUrl || localPreviewUrl);
         pendingAttachments = pendingAttachments.filter((a) => a.id !== tempId);
         renderImagePreviews();
-        if (typeof showToast === "function") showToast(`上传失败: ${err.message}`, 3200);
+        if (!wasCancelled && typeof showToast === "function") showToast(`上传失败: ${err.message}`, 3200);
+      })
+      .finally(() => {
+        pendingUploadControllers.delete(tempId);
       });
   }
 }
@@ -1722,23 +1785,55 @@ async function rpc(method, body = {}, extraHeaders = {}, options = {}) {
 }
 
 let settingsUpstreamLaunching = false;
+let settingsUpstreamStopping = false;
 
 function updateSettingsUpstreamLaunchUI(data) {
   const launchBtn = document.getElementById("btn-launch-upstream-settings");
+  const stopBtn = document.getElementById("btn-stop-upstream-settings");
   const feedbackEl = document.getElementById("settings-launch-feedback");
-  if (!launchBtn) return;
+  if (!launchBtn && !stopBtn) return;
   const _t = (s) => (typeof t === "function" ? t(s) : s);
 
   if (data && (data.status === "connected" || data.upstream?.is_healthy)) {
-    launchBtn.classList.add("hidden");
-    launchBtn.disabled = false;
-    launchBtn.dataset.launchTarget = "";
-    if (feedbackEl) {
+    if (launchBtn) {
+      launchBtn.classList.add("hidden");
+      launchBtn.disabled = false;
+      launchBtn.dataset.launchTarget = "";
+    }
+    if (stopBtn) {
+      const canStop = Boolean(data.can_stop_upstream);
+      const stopTarget = String(data.stop_target || "").trim().toLowerCase();
+      if (canStop || settingsUpstreamStopping) {
+        stopBtn.classList.remove("hidden");
+        if (stopTarget) stopBtn.dataset.stopTarget = stopTarget;
+        if (!settingsUpstreamStopping) {
+          stopBtn.disabled = false;
+          const label = stopTarget === "cli"
+            ? _t("退出电脑端 Antigravity CLI")
+            : _t("退出电脑端 Antigravity");
+          const span = stopBtn.querySelector("span");
+          if (span) span.textContent = label;
+          else stopBtn.textContent = label;
+        }
+      } else {
+        stopBtn.classList.add("hidden");
+        stopBtn.disabled = false;
+        stopBtn.dataset.stopTarget = "";
+      }
+    }
+    if (feedbackEl && !settingsUpstreamStopping && (!stopBtn || stopBtn.classList.contains("hidden"))) {
       feedbackEl.textContent = "";
       feedbackEl.classList.add("hidden");
     }
     return;
   }
+
+  if (stopBtn && !settingsUpstreamStopping) {
+    stopBtn.classList.add("hidden");
+    stopBtn.disabled = false;
+    stopBtn.dataset.stopTarget = "";
+  }
+  if (!launchBtn) return;
 
   const reason = String(data?.upstream_reason || "").trim().toLowerCase();
   const canLaunch = Boolean(data?.can_launch_upstream) && (!reason || reason === "antigravity_not_running");
@@ -1757,9 +1852,80 @@ function updateSettingsUpstreamLaunchUI(data) {
   } else {
     launchBtn.classList.add("hidden");
     launchBtn.dataset.launchTarget = "";
-    if (feedbackEl) {
+    if (feedbackEl && !settingsUpstreamStopping) {
       feedbackEl.textContent = "";
       feedbackEl.classList.add("hidden");
+    }
+  }
+}
+
+async function stopUpstreamFromSettings() {
+  const stopBtn = document.getElementById("btn-stop-upstream-settings");
+  const feedbackEl = document.getElementById("settings-launch-feedback");
+  if (!stopBtn || settingsUpstreamStopping || stopBtn.disabled) return;
+  const _t = (s) => (typeof t === "function" ? t(s) : s);
+  const target = String(stopBtn.dataset.stopTarget || "").trim().toLowerCase();
+  const origLabel = target === "cli" ? _t("退出电脑端 Antigravity CLI") : _t("退出电脑端 Antigravity");
+  const confirmMsg = target === "cli"
+    ? _t("确定要停止电脑端 Antigravity CLI 吗？网关会保持运行，稍后可随时重新启动。")
+    : _t("确定要退出电脑端 Antigravity 吗？网关会保持运行，如存在运行中的 Agent 任务或未保存弹窗将自动中止退出以保护数据。");
+
+  const confirmed = window.MgyDialog?.confirm
+    ? await window.MgyDialog.confirm(confirmMsg, {
+        title: origLabel,
+        confirmText: _t("确认退出"),
+        destructive: true
+      })
+    : false;
+  if (!confirmed) return;
+
+  const setLabel = (msg) => {
+    const span = stopBtn.querySelector("span");
+    if (span) span.textContent = msg;
+    else stopBtn.textContent = msg;
+  };
+
+  settingsUpstreamStopping = true;
+  stopBtn.disabled = true;
+  if (feedbackEl) {
+    feedbackEl.textContent = "";
+    feedbackEl.classList.add("hidden");
+  }
+
+  try {
+    const runner = window.ErrorDiagnostics?.stopUpstreamAndWait;
+    const result = typeof runner === "function"
+      ? await runner({
+          targetHint: target,
+          onStatus: (msg) => setLabel(msg)
+        })
+      : { ok: false, message: _t("退出电脑端 Antigravity 失败，请检查电脑状态后重试") };
+
+    settingsUpstreamStopping = false;
+    stopBtn.disabled = false;
+
+    if (result?.ok) {
+      stopBtn.classList.add("hidden");
+      setLabel(origLabel);
+      if (feedbackEl) {
+        feedbackEl.textContent = "";
+        feedbackEl.classList.add("hidden");
+      }
+      await checkGatewayStatus();
+      return;
+    }
+    setLabel(origLabel);
+    if (feedbackEl && !result?.cancelled) {
+      feedbackEl.textContent = result?.message || _t("退出电脑端 Antigravity 失败，请检查电脑状态后重试");
+      feedbackEl.classList.remove("hidden");
+    }
+  } catch (err) {
+    settingsUpstreamStopping = false;
+    stopBtn.disabled = false;
+    setLabel(origLabel);
+    if (feedbackEl) {
+      feedbackEl.textContent = err?.message || _t("退出电脑端 Antigravity 失败，请检查电脑状态后重试");
+      feedbackEl.classList.remove("hidden");
     }
   }
 }

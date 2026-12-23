@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallSplit
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.automirrored.outlined.LiveHelp
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.UnfoldLess
 import androidx.compose.material.icons.filled.SubdirectoryArrowLeft
+import androidx.compose.material.icons.filled.SubdirectoryArrowRight
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material.icons.filled.Videocam
@@ -47,6 +49,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
@@ -58,11 +62,17 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -105,7 +115,7 @@ import com.antigravity.mobile.data.service.FileIconResolver
 
 private val ATTEMPT_COUNT_REGEX = Regex("""(?i)\(attempt\s+(\d+)(?:\s*(?:of|/)\s*(\d+))?(?:\s*[·,]\s*[^)]*)?\)""")
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun MessageBubble(
     message: GatewayMessageItem,
@@ -133,6 +143,9 @@ fun MessageBubble(
     onQuoteClick: ((String) -> Unit)? = null,
     onSideQuestionQuoteClick: ((Int?, String) -> Unit)? = null,
     onInsertToParentClick: ((String) -> Unit)? = null,
+    onPromoteToStandaloneClick: (() -> Unit)? = null,
+    isPromoteDisabled: Boolean = false,
+    isPromotingSideQuestion: Boolean = false,
     onShareFromHereClick: ((GatewayMessageItem) -> Unit)? = null
 ) {
     val colors = AntigravityTheme.colors
@@ -543,7 +556,7 @@ fun MessageBubble(
                             if (item.bitmap != null) {
                                 Image(
                                     bitmap = item.bitmap.asImageBitmap(),
-                                    contentDescription = "Attached image",
+                                    contentDescription = "附件图片".loc,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
                                 )
@@ -575,7 +588,7 @@ fun MessageBubble(
                                         .memoryCacheKey(bubbleKey)
                                         .crossfade(fallbackThumb == null)
                                         .build(),
-                                    contentDescription = "Attached image",
+                                    contentDescription = "附件图片".loc,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
                                 ) {
@@ -586,7 +599,7 @@ fun MessageBubble(
                                             if (thumb != null) {
                                                 Image(
                                                     bitmap = thumb.asImageBitmap(),
-                                                    contentDescription = "Attached image",
+                                                    contentDescription = "附件图片".loc,
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier.fillMaxSize()
                                                 )
@@ -601,7 +614,7 @@ fun MessageBubble(
                                         .size(256)
                                         .crossfade(true)
                                         .build(),
-                                    contentDescription = "Attached image",
+                                    contentDescription = "附件图片".loc,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
                                 )
@@ -768,6 +781,11 @@ fun MessageBubble(
                         )
                         .clip(RoundedCornerShape(18.dp))
                         .background(colors.userBubbleBg)
+                        .then(
+                            colors.userBubbleBorder?.let { borderColor ->
+                                Modifier.border(0.6.dp, borderColor, RoundedCornerShape(18.dp))
+                            } ?: Modifier
+                        )
                         .animateContentSize()
                         .combinedClickable(
                             onClick = {
@@ -921,8 +939,25 @@ fun MessageBubble(
             } else if (userBodyText.isNotBlank() || !message.quotes.isNullOrEmpty()) {
                 var showContextMenu by remember { mutableStateOf(false) }
                 val messageQuotes = message.quotes.orEmpty()
+                val longPromptMeta = remember(userBodyText) { LongUserPromptPolicy.analyze(userBodyText) }
+                val isCollapsibleLongPrompt = longPromptMeta.shouldCollapse
+                var isLongPromptExpanded by remember(message.id) { mutableStateOf(false) }
+                val stickyTracker = LocalChatStickyCollapseTracker.current
+                val stickyKey = remember(message.id) { "user_long_prompt_${message.id}" }
+                val density = LocalDensity.current
+                val currentLang = com.antigravity.mobile.ui.util.L10n.currentLang
+                val stickyTitle = remember(longPromptMeta.stickyTitle, currentLang) {
+                    longPromptMeta.stickyTitle.ifBlank { "长提示词".loc }
+                }
 
-                // User Bubble: Apple Indigo, white text, 18.dp continuous corner radius
+                DisposableEffect(stickyTracker, stickyKey, isCollapsibleLongPrompt, isLongPromptExpanded) {
+                    if (!isCollapsibleLongPrompt || !isLongPromptExpanded) {
+                        stickyTracker?.remove(stickyKey)
+                    }
+                    onDispose { stickyTracker?.remove(stickyKey) }
+                }
+
+                // User Bubble: themed preset background, adaptive text, 18.dp continuous corner radius
                 Box(
                     modifier = Modifier
                         .widthIn(max = 320.dp)
@@ -934,11 +969,42 @@ fun MessageBubble(
                         )
                         .clip(RoundedCornerShape(18.dp))
                         .background(colors.userBubbleBg)
+                        .then(
+                            colors.userBubbleBorder?.let { borderColor ->
+                                Modifier.border(0.6.dp, borderColor, RoundedCornerShape(18.dp))
+                            } ?: Modifier
+                        )
+                        .then(if (isCollapsibleLongPrompt) Modifier.animateContentSize() else Modifier)
+                        .then(
+                            if (isCollapsibleLongPrompt && isLongPromptExpanded && stickyTracker != null) {
+                                Modifier.onGloballyPositioned { coords ->
+                                    val minY = coords.positionInWindow().y - stickyTracker.viewportTopY
+                                    val height = coords.size.height.toFloat()
+                                    stickyTracker.update(
+                                        id = stickyKey,
+                                        title = stickyTitle,
+                                        depth = 0,
+                                        minY = minY,
+                                        height = height,
+                                        densityPx = density.density,
+                                        onCollapse = { isLongPromptExpanded = false }
+                                    )
+                                }
+                            } else {
+                                Modifier
+                            }
+                        )
                         .combinedClickable(
                             onClick = { focusManager.clearFocus() },
                             onLongClick = { showContextMenu = true }
                         )
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .then(
+                            if (isCollapsibleLongPrompt) {
+                                Modifier
+                            } else {
+                                Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                            }
+                        )
                 ) {
                     val (userAnnotatedText, inlineContentMap) = remember(
                         userBodyText,
@@ -970,91 +1036,220 @@ fun MessageBubble(
                     var userTextLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
                     val userHaptic = rememberHaptic()
                     val latestUserTextCallbacks by rememberUpdatedState(LocalTextInteractionCallbacks.current)
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (messageQuotes.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                messageQuotes.forEach { q ->
-                                    UserBubbleQuotedTextCard(
-                                        quote = q,
-                                        textColor = colors.userBubbleText,
-                                        bodyScale = bodyScale
+                    val userTextLinkModifier = if ((hasSkillDefLinks && onPlanClick != null) || hasWebUrlLinks) {
+                        Modifier.pointerInput(userAnnotatedText, onPlanClick) {
+                            detectTapGestures(
+                                onTap = { pos ->
+                                    val layout = userTextLayoutResult
+                                    if (layout != null) {
+                                        val offset = layout.getOffsetForPosition(pos)
+                                        val webHit = userAnnotatedText.getStringAnnotations(
+                                            tag = SlashCommandTextRenderer.WEB_URL_ANNOTATION_TAG,
+                                            start = offset,
+                                            end = offset
+                                        ).firstOrNull()
+                                        if (webHit != null) {
+                                            val canonicalUrl = canonicalWebUrlString(webHit.item)
+                                            if (isExternalWebUrl(canonicalUrl) && isSafeExternalHttpUrl(canonicalUrl)) {
+                                                val onExternalTap = latestUserTextCallbacks.onExternalLinkTapped
+                                                if (onExternalTap != null) {
+                                                    userHaptic.light()
+                                                    onExternalTap(PendingExternalLinkAction(url = canonicalUrl, label = null))
+                                                } else {
+                                                    try {
+                                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(canonicalUrl)).apply {
+                                                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                                                        }
+                                                        context.startActivity(intent)
+                                                    } catch (_: Exception) {}
+                                                }
+                                            } else if (isSafeExternalHttpUrl(canonicalUrl)) {
+                                                try {
+                                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(canonicalUrl)).apply {
+                                                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                                                    }
+                                                    context.startActivity(intent)
+                                                } catch (_: Exception) {}
+                                            }
+                                            return@detectTapGestures
+                                        }
+                                        if (onPlanClick != null) {
+                                            val hit = userAnnotatedText.getStringAnnotations(
+                                                tag = SlashCommandTextRenderer.SKILL_DEF_ANNOTATION_TAG,
+                                                start = offset,
+                                                end = offset
+                                            ).firstOrNull()
+                                            if (hit != null) {
+                                                val parts = hit.item.split("\n", limit = 2)
+                                                val defPath = parts.getOrNull(0).orEmpty()
+                                                val skillName = parts.getOrNull(1).orEmpty().ifBlank { "SKILL.md" }
+                                                if (defPath.isNotBlank()) {
+                                                    onPlanClick(defPath, "$skillName · SKILL.md")
+                                                    return@detectTapGestures
+                                                }
+                                            }
+                                        }
+                                    }
+                                    focusManager.clearFocus()
+                                },
+                                onLongPress = { showContextMenu = true }
+                            )
+                        }
+                    } else {
+                        Modifier
+                    }
+
+                    if (isCollapsibleLongPrompt) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        start = 14.dp,
+                                        end = 14.dp,
+                                        top = 10.dp,
+                                        bottom = if (isLongPromptExpanded) 10.dp else 4.dp
+                                    ),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (messageQuotes.isNotEmpty()) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        messageQuotes.forEach { q ->
+                                            UserBubbleQuotedTextCard(
+                                                quote = q,
+                                                textColor = colors.userBubbleText,
+                                                bodyScale = bodyScale
+                                            )
+                                        }
+                                    }
+                                }
+                                if (userBodyText.isNotBlank()) {
+                                    if (isLongPromptExpanded) {
+                                        Text(
+                                            text = userAnnotatedText,
+                                            inlineContent = inlineContentMap,
+                                            color = colors.userBubbleText,
+                                            fontSize = (15.5f * bodyScale).sp,
+                                            lineHeight = (21f * bodyScale).sp,
+                                            onTextLayout = { userTextLayoutResult = it },
+                                            modifier = userTextLinkModifier
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(max = (136f * bodyScale).dp)
+                                                .clipToBounds()
+                                        ) {
+                                            Text(
+                                                text = userAnnotatedText,
+                                                inlineContent = inlineContentMap,
+                                                color = colors.userBubbleText,
+                                                fontSize = (15.5f * bodyScale).sp,
+                                                lineHeight = (21f * bodyScale).sp,
+                                                onTextLayout = { userTextLayoutResult = it },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .then(userTextLinkModifier)
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomCenter)
+                                                    .fillMaxWidth()
+                                                    .height((44f * bodyScale).dp)
+                                                    .background(
+                                                        Brush.verticalGradient(
+                                                            0.0f to Color.Transparent,
+                                                            0.58f to colors.userBubbleBg.copy(alpha = 0.72f),
+                                                            1.0f to colors.userBubbleBg
+                                                        )
+                                                    )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                                thickness = 0.5.dp,
+                                color = colors.userBubbleText.copy(alpha = 0.16f)
+                            )
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        focusManager.clearFocus()
+                                        userHaptic.light()
+                                        isLongPromptExpanded = !isLongPromptExpanded
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 8.5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "%1\$d 行 · %2\$s 字".loc(
+                                        longPromptMeta.lineCount,
+                                        longPromptMeta.formattedCharCount
+                                    ),
+                                    color = colors.userBubbleText.copy(alpha = 0.76f),
+                                    fontSize = (11.5f * bodyScale).sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(colors.userBubbleText.copy(alpha = 0.18f))
+                                        .padding(horizontal = 9.dp, vertical = 3.5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = if (isLongPromptExpanded) "收起".loc else "展开全文".loc,
+                                        color = colors.userBubbleText,
+                                        fontSize = (12f * bodyScale).sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                    Icon(
+                                        imageVector = if (isLongPromptExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = null,
+                                        tint = colors.userBubbleText,
+                                        modifier = Modifier.size((14f * bodyScale).dp)
                                     )
                                 }
                             }
                         }
-                        if (userBodyText.isNotBlank()) {
-                            Text(
-                                text = userAnnotatedText,
-                                inlineContent = inlineContentMap,
-                                color = colors.userBubbleText,
-                                fontSize = (15.5f * bodyScale).sp,
-                                lineHeight = (21f * bodyScale).sp,
-                                onTextLayout = { userTextLayoutResult = it },
-                                modifier = if ((hasSkillDefLinks && onPlanClick != null) || hasWebUrlLinks) {
-                                    Modifier.pointerInput(userAnnotatedText, onPlanClick) {
-                                        detectTapGestures(
-                                            onTap = { pos ->
-                                                val layout = userTextLayoutResult
-                                                if (layout != null) {
-                                                    val offset = layout.getOffsetForPosition(pos)
-                                                    val webHit = userAnnotatedText.getStringAnnotations(
-                                                        tag = SlashCommandTextRenderer.WEB_URL_ANNOTATION_TAG,
-                                                        start = offset,
-                                                        end = offset
-                                                    ).firstOrNull()
-                                                    if (webHit != null) {
-                                                        val canonicalUrl = canonicalWebUrlString(webHit.item)
-                                                        if (isExternalWebUrl(canonicalUrl) && isSafeExternalHttpUrl(canonicalUrl)) {
-                                                            val onExternalTap = latestUserTextCallbacks.onExternalLinkTapped
-                                                            if (onExternalTap != null) {
-                                                                userHaptic.light()
-                                                                onExternalTap(PendingExternalLinkAction(url = canonicalUrl, label = null))
-                                                            } else {
-                                                                try {
-                                                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(canonicalUrl)).apply {
-                                                                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                                                                    }
-                                                                    context.startActivity(intent)
-                                                                } catch (_: Exception) {}
-                                                            }
-                                                        } else if (isSafeExternalHttpUrl(canonicalUrl)) {
-                                                            try {
-                                                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(canonicalUrl)).apply {
-                                                                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                                                                }
-                                                                context.startActivity(intent)
-                                                            } catch (_: Exception) {}
-                                                        }
-                                                        return@detectTapGestures
-                                                    }
-                                                    if (onPlanClick != null) {
-                                                        val hit = userAnnotatedText.getStringAnnotations(
-                                                            tag = SlashCommandTextRenderer.SKILL_DEF_ANNOTATION_TAG,
-                                                            start = offset,
-                                                            end = offset
-                                                        ).firstOrNull()
-                                                        if (hit != null) {
-                                                            val parts = hit.item.split("\n", limit = 2)
-                                                            val defPath = parts.getOrNull(0).orEmpty()
-                                                            val skillName = parts.getOrNull(1).orEmpty().ifBlank { "SKILL.md" }
-                                                            if (defPath.isNotBlank()) {
-                                                                onPlanClick(defPath, "$skillName · SKILL.md")
-                                                                return@detectTapGestures
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                                focusManager.clearFocus()
-                                            },
-                                            onLongPress = { showContextMenu = true }
+                    } else {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (messageQuotes.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    messageQuotes.forEach { q ->
+                                        UserBubbleQuotedTextCard(
+                                            quote = q,
+                                            textColor = colors.userBubbleText,
+                                            bodyScale = bodyScale
                                         )
                                     }
-                                } else {
-                                    Modifier
                                 }
-                            )
+                            }
+                            if (userBodyText.isNotBlank()) {
+                                Text(
+                                    text = userAnnotatedText,
+                                    inlineContent = inlineContentMap,
+                                    color = colors.userBubbleText,
+                                    fontSize = (15.5f * bodyScale).sp,
+                                    lineHeight = (21f * bodyScale).sp,
+                                    onTextLayout = { userTextLayoutResult = it },
+                                    modifier = userTextLinkModifier
+                                )
+                            }
                         }
                     }
 
@@ -1063,6 +1258,21 @@ fun MessageBubble(
                         onDismissRequest = { showContextMenu = false },
                         containerColor = colors.surface
                     ) {
+                        if (isCollapsibleLongPrompt) {
+                            DropdownMenuItem(
+                                text = { Text(if (isLongPromptExpanded) "折叠提示词".loc else "展开提示词".loc) },
+                                leadingIcon = {
+                                    Icon(
+                                        if (isLongPromptExpanded) Icons.Default.UnfoldLess else Icons.Default.UnfoldMore,
+                                        contentDescription = null
+                                    )
+                                },
+                                onClick = {
+                                    showContextMenu = false
+                                    isLongPromptExpanded = !isLongPromptExpanded
+                                }
+                            )
+                        }
                         if (userBodyText.isNotBlank()) {
                             DropdownMenuItem(
                                 text = { Text("选择文本".loc) },
@@ -1191,33 +1401,46 @@ fun MessageBubble(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (displayText.isNotBlank()) {
-                        if (allowDirectSelection) {
-                            BlankLongPressHost(onBlankLongPress = { showAgentMenu = true }) {
+                        val detailsOwnerId = "${LocalCurrentCascadeId.current.orEmpty()}|${message.id}"
+                        CompositionLocalProvider(LocalMarkdownDetailsOwnerId provides detailsOwnerId) {
+                            if (allowDirectSelection) {
+                                val effectiveStepIdx = message.effectiveStepIndex
+                                val bubbleSideQuestionSelection = remember(onSideQuestionQuoteClick, effectiveStepIdx) {
+                                    if (onSideQuestionQuoteClick != null && effectiveStepIdx != null) {
+                                        { snippet: String -> onSideQuestionQuoteClick(effectiveStepIdx, snippet) }
+                                    } else null
+                                }
+                                BlankLongPressHost(onBlankLongPress = { showAgentMenu = true }) {
+                                    MarkdownContentView(
+                                        content = effectiveAgentText,
+                                        onPlanClick = onPlanClick,
+                                        urlResolver = urlResolver,
+                                        onImageClick = { url -> onImageClick?.invoke(url, null) },
+                                        selectable = true,
+                                        onLongPress = null,
+                                        isStreaming = isStreaming,
+                                        onQuoteSelection = onQuoteClick,
+                                        onSideQuestionSelection = bubbleSideQuestionSelection
+                                    )
+                                }
+                            } else {
                                 MarkdownContentView(
                                     content = effectiveAgentText,
                                     onPlanClick = onPlanClick,
                                     urlResolver = urlResolver,
                                     onImageClick = { url -> onImageClick?.invoke(url, null) },
-                                    selectable = true,
-                                    onLongPress = null,
+                                    selectable = false,
+                                    onLongPress = { showAgentMenu = true },
                                     isStreaming = isStreaming
                                 )
                             }
-                        } else {
-                            MarkdownContentView(
-                                content = effectiveAgentText,
-                                onPlanClick = onPlanClick,
-                                urlResolver = urlResolver,
-                                onImageClick = { url -> onImageClick?.invoke(url, null) },
-                                selectable = false,
-                                onLongPress = { showAgentMenu = true },
-                                isStreaming = isStreaming
+                        }
+                        if (!isStreaming) {
+                            InlineGitHubPRPillsSection(
+                                content = displayText,
+                                onOpenPR = { prUrl -> onPlanClick?.invoke(prUrl, "Pull Request") }
                             )
                         }
-                        InlineGitHubPRPillsSection(
-                            content = displayText,
-                            onOpenPR = { prUrl -> onPlanClick?.invoke(prUrl, "Pull Request") }
-                        )
                     }
 
                     if (standaloneAgentImages.isNotEmpty()) {
@@ -1256,7 +1479,7 @@ fun MessageBubble(
                                 ) {
                                     SubcomposeAsyncImage(
                                         model = imageRequest,
-                                        contentDescription = "Agent image",
+                                        contentDescription = "Agent 图片".loc,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
                                     )
@@ -1271,16 +1494,40 @@ fun MessageBubble(
                         containerColor = colors.surface
                     ) {
                         if (displayText.isNotBlank()) {
-                            if (onInsertToParentClick != null) {
-                                DropdownMenuItem(
-                                    text = { Text("插入主对话".loc) },
-                                    leadingIcon = { Icon(Icons.Default.SubdirectoryArrowLeft, contentDescription = "插入主对话".loc) },
-                                    onClick = {
-                                        showAgentMenu = false
-                                        val plain = MarkdownPlainText.convert(effectiveAgentText)
-                                        onInsertToParentClick(plain.ifEmpty { effectiveAgentText })
-                                    }
-                                )
+                            if (onInsertToParentClick != null || onPromoteToStandaloneClick != null) {
+                                if (onInsertToParentClick != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("插入主对话".loc) },
+                                        leadingIcon = {
+                                            val isRtlInsert = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+                                            Icon(
+                                                if (isRtlInsert) Icons.Default.SubdirectoryArrowRight else Icons.Default.SubdirectoryArrowLeft,
+                                                contentDescription = "插入主对话".loc
+                                            )
+                                        },
+                                        onClick = {
+                                            showAgentMenu = false
+                                            val plain = MarkdownPlainText.convert(effectiveAgentText)
+                                            onInsertToParentClick(plain.ifEmpty { effectiveAgentText })
+                                        }
+                                    )
+                                }
+                                if (onPromoteToStandaloneClick != null) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (isPromotingSideQuestion) "转换中…".loc else "转为独立对话".loc) },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.AutoMirrored.Filled.OpenInNew,
+                                                contentDescription = "转为独立对话".loc
+                                            )
+                                        },
+                                        enabled = !isPromoteDisabled,
+                                        onClick = {
+                                            showAgentMenu = false
+                                            onPromoteToStandaloneClick()
+                                        }
+                                    )
+                                }
                                 HorizontalDivider(color = colors.border.copy(alpha = 0.4f))
                             }
                             val hasGroup1 = onNarrateClick != null
@@ -1380,31 +1627,80 @@ fun MessageBubble(
                         }
                     }
 
-                    if (onInsertToParentClick != null && displayText.isNotBlank()) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(colors.accentIndigo.copy(alpha = 0.10f))
-                                .clickable {
-                                    val plain = MarkdownPlainText.convert(effectiveAgentText)
-                                    onInsertToParentClick(plain.ifEmpty { effectiveAgentText })
-                                }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    if ((onInsertToParentClick != null || onPromoteToStandaloneClick != null) && displayText.isNotBlank()) {
+                        val promoteHaptic = rememberHaptic()
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.SubdirectoryArrowLeft,
-                                contentDescription = null,
-                                tint = colors.accentIndigo,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = "插入主对话".loc,
-                                color = colors.accentIndigo,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            if (onInsertToParentClick != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(colors.accentIndigo.copy(alpha = 0.10f))
+                                        .clickable {
+                                            val plain = MarkdownPlainText.convert(effectiveAgentText)
+                                            onInsertToParentClick(plain.ifEmpty { effectiveAgentText })
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    val isRtlInsertBtn = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+                                    Icon(
+                                        imageVector = if (isRtlInsertBtn) Icons.Default.SubdirectoryArrowRight else Icons.Default.SubdirectoryArrowLeft,
+                                        contentDescription = null,
+                                        tint = colors.accentIndigo,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "插入主对话".loc,
+                                        color = colors.accentIndigo,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                            if (onPromoteToStandaloneClick != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .alpha(if (isPromoteDisabled) 0.45f else 1f)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(colors.accentIndigo)
+                                        .clickable(enabled = !isPromoteDisabled) {
+                                            promoteHaptic.medium()
+                                            onPromoteToStandaloneClick()
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    if (isPromotingSideQuestion) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(11.dp),
+                                            strokeWidth = 1.6.dp,
+                                            color = Color.White
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = if (isPromotingSideQuestion) "转换中…".loc else "转为独立对话".loc,
+                                        color = Color.White,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1763,20 +2059,22 @@ private fun formatVoiceDurationLabel(
     }
 }
 
-private fun formatVoiceClockHHMM(isoRaw: String?): String? {
+private val voiceClockFormatterCache = java.util.concurrent.ConcurrentHashMap<String, java.time.format.DateTimeFormatter>()
+
+internal fun formatVoiceClockHHMM(isoRaw: String?): String? {
     val trimmed = isoRaw?.trim().orEmpty()
     if (trimmed.isEmpty()) return null
-    val patterns = listOf("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", "yyyy-MM-dd'T'HH:mm:ss'Z'")
-    for (pat in patterns) {
-        runCatching {
-            val inFmt = java.text.SimpleDateFormat(pat, java.util.Locale.US)
-            inFmt.timeZone = java.util.TimeZone.getTimeZone("UTC")
-            val date = inFmt.parse(trimmed) ?: return@runCatching
-            val outFmt = java.text.SimpleDateFormat("HH:mm", com.antigravity.mobile.ui.util.L10n.numberLocale())
-            return outFmt.format(date)
-        }
+    val epochMs = com.antigravity.mobile.data.model.ConversationItem.parseIsoDate(trimmed)
+    if (epochMs <= 0L) return null
+    val locale = com.antigravity.mobile.ui.util.L10n.numberLocale()
+    val fmt = voiceClockFormatterCache.computeIfAbsent(locale.toLanguageTag()) {
+        java.time.format.DateTimeFormatter.ofPattern("HH:mm", locale)
     }
-    return null
+    return runCatching {
+        java.time.Instant.ofEpochMilli(epochMs)
+            .atZone(java.time.ZoneId.systemDefault())
+            .format(fmt)
+    }.getOrNull()
 }
 
 /**
@@ -1921,6 +2219,11 @@ fun VoicePlanABubble(
             )
             .clip(RoundedCornerShape(18.dp))
             .background(colors.userBubbleBg)
+            .then(
+                colors.userBubbleBorder?.let { borderColor ->
+                    Modifier.border(0.6.dp, borderColor, RoundedCornerShape(18.dp))
+                } ?: Modifier
+            )
             .animateContentSize()
             .combinedClickable(
                 onClick = {
@@ -2090,18 +2393,27 @@ fun VoicePlanABubble(
                                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
                                         val isUserLine = line.role == "user"
+                                        val isLightSurfaceBubble = colors.userBubbleText != Color.White
+                                        val pillBg = when {
+                                            isLightSurfaceBubble && isUserLine -> colors.userBubbleText.copy(alpha = 0.14f)
+                                            isLightSurfaceBubble -> colors.userBubbleText.copy(alpha = 0.08f)
+                                            isUserLine -> colors.userBubbleText.copy(alpha = 0.92f)
+                                            else -> colors.userBubbleText.copy(alpha = 0.22f)
+                                        }
+                                        val pillFg = when {
+                                            isLightSurfaceBubble -> colors.userBubbleText
+                                            isUserLine -> colors.userBubbleBg
+                                            else -> colors.userBubbleText
+                                        }
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(999.dp))
-                                                .background(
-                                                    if (isUserLine) colors.userBubbleText.copy(alpha = 0.92f)
-                                                    else colors.userBubbleText.copy(alpha = 0.22f)
-                                                )
+                                                .background(pillBg)
                                                 .padding(horizontal = 6.dp, vertical = 1.5.dp)
                                         ) {
                                             Text(
                                                 text = if (isUserLine) "我".loc else "AI",
-                                                color = if (isUserLine) colors.userBubbleBg else colors.userBubbleText,
+                                                color = pillFg,
                                                 fontSize = (10.5f * bodyScale).sp,
                                                 fontWeight = FontWeight.Bold
                                             )
@@ -2198,13 +2510,13 @@ private fun UserBubbleQuotedTextCard(
     var expanded by remember(quote.content) { mutableStateOf(false) }
     val preview = quote.content.trim().ifEmpty { quote.content }
     val isLong = preview.length > 120 || preview.contains('\n')
-    val labelText = quote.displayLabel?.takeIf { it.isNotBlank() } ?: "引用".loc
+    val labelText = quote.displayLabel?.takeIf { it.isNotBlank() } ?: "引用回复".loc
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(Color.White.copy(alpha = 0.14f))
+            .background(textColor.copy(alpha = if (textColor == Color.White) 0.14f else 0.08f))
             .then(
                 if (isLong) {
                     Modifier.clickable { expanded = !expanded }
