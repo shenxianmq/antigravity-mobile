@@ -1,0 +1,58 @@
+name = "antigravity-mobile"
+dist_dir = "web"
+mock_module = "scripts/ui_verify_mock.py"
+themes = ["dark", "light"]
+settle_ms = 500
+block_external_hosts = true
+ignore_console_errors = ["WebSocket", "ws://", "wss://", "ERR_CONNECTION_REFUSED", "serviceWorker"]
+ignore_http_errors = ["404 .*/mgy-i18n/"]
+
+[theme]
+storage_key = "antigravity_theme"
+dark_class = "dark"
+light_class = "light"
+data_attr = "data-theme"
+enforce_after_load = true
+
+[local_storage]
+antigravity_language = "zh-CN"
+
+[assertions]
+min_text_len = 15
+min_luma_std = 6.0
+min_contrast = 2.4
+max_dark_luma = 125.0
+min_light_luma = 135.0
+min_theme_delta = 35.0
+forbid_login_redirect = false
+ignore_contrast_selectors = [".mgy-sync-pill", ".badge", ".context-ring-text"]
+
+[[viewports]]
+name = "desktop"
+width = 1440
+height = 900
+
+[[viewports]]
+name = "mobile"
+width = 390
+height = 844
+
+[[routes]]
+name = "conversations"
+path = "/"
+wait_for = "#view-conversations"
+require_selectors = ["#ios-navbar", "#view-conversations", "#btn-settings"]
+
+  [[routes.probes]]
+  name = "search-input-border"
+  type = "focus_blur"
+  selector = "#search-input, .ios-search-bar input"
+  viewport = "desktop"
+  theme = "light"
+
+  [[routes.probes]]
+  name = "settings-btn-hover"
+  type = "hover"
+  selector = "#btn-settings"
+  viewport = "desktop"
+  theme = "dark"

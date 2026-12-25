@@ -72,6 +72,8 @@ fcm-sa.json
 Makefile.local
 
 # --- Temporary & Swap Files ---
+.cache/
+__pycache__/
 tmp/
 temp/
 *.tmp

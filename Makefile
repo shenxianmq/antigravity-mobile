@@ -1,4 +1,9 @@
-.PHONY: build run test clean tmux-start tmux-stop pair list clear clear-all install-local
+.PHONY: verify ui-verify ui-verify-live diag build run test clean tmux-start tmux-stop pair list clear clear-all install-local
+
+PYTHON := /Users/shenxian/Python/envs/shencode/bin/python
+UI_VERIFY := /Users/shenxian/.gemini/config/scripts/ui_verify.py
+UI_REDLINES := /Users/shenxian/.gemini/config/scripts/check_ui_redlines.py
+LIVE_URL ?=
 
 BIN_NAME := mgy
 # Optional untracked local overrides (e.g. CODESIGN_IDENTITY, VERSION). Never commit personal certificate names.
@@ -97,6 +102,38 @@ run: build
 # Run all unit and integration tests
 test:
 	go test -v ./cmd/... ./internal/...
+
+# 一键完整验真闸门（Go 网关 + Web 静态红线 + 10 秒昼夜/双视口实拍；严守不碰 android/）
+verify:
+	go vet ./cmd/... ./internal/...
+	go test -short ./cmd/... ./internal/...
+	@CHANGED=$$(git status --porcelain web/ | awk '{print $$NF}' | grep -E '\.(html|css|js|mjs)$$' || true); \
+	if [ -n "$$CHANGED" ]; then \
+		echo "[redlines] 检查本轮变更 web/ 文件..."; \
+		$(PYTHON) $(UI_REDLINES) $$CHANGED; \
+	else \
+		echo "[redlines] 无 web/ 变更，跳过增量静态红线"; \
+	fi
+	$(PYTHON) $(UI_VERIFY) --config .verify.toml
+
+# 10 秒昼夜双主题 + 桌面/移动双视口无头实拍验真
+ui-verify:
+	$(PYTHON) $(UI_VERIFY) --config .verify.toml
+
+# 直连运行中真网关实弹验真: make ui-verify-live LIVE_URL=http://127.0.0.1:58900
+ui-verify-live:
+	@test -n "$(LIVE_URL)" || (echo "请传入 LIVE_URL，例如: make ui-verify-live LIVE_URL=http://127.0.0.1:58900" && exit 2)
+	$(PYTHON) $(UI_VERIFY) --config .verify.toml --live "$(LIVE_URL)"
+
+# 一眼诊断：查本地安装二进制签名、launchd 活态与最近 UI 验真报告
+diag:
+	@echo "=== 1. Git 与本地 mgy 二进制 ==="
+	@git status -sb
+	@test -f $(HOME)/.local/bin/mgy && (ls -lh $(HOME)/.local/bin/mgy && codesign -dv $(HOME)/.local/bin/mgy 2>&1 | grep -E 'Identifier=|Authority=' | head -n 4) || echo "(未安装 ~/.local/bin/mgy)"
+	@echo "=== 2. launchd 服务状态 ==="
+	@launchctl list 2>/dev/null | grep -i multigravity || echo "(未加载 com.multigravity.gateway)"
+	@echo "=== 3. 最近一次 UI 验真摘要 ==="
+	@$(PYTHON) -c 'import json, pathlib; p = pathlib.Path(".cache/ui-verify/report.json"); d = json.loads(p.read_text()) if p.is_file() else None; print("尚无报告，请先跑 make ui-verify" if not d else "status=%s head=%s elapsed=%ss cases=%s/%s fails=%s" % ("PASS" if d["passed"] else "FAIL", d["git_head"], d["elapsed_s"], d["passed_cases"], d["total_cases"], len(d["failures"])))'
 
 # Clean artifacts
 clean:
