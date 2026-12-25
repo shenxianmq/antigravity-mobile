@@ -1337,6 +1337,11 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 	if zombies := p.filterDeletedZombieSummaries(summariesView); len(zombies) > 0 {
 		p.evictExternallyDeletedCascades(zombies, true)
 	}
+	for id, s := range summariesView {
+		if p.shouldHideCLITrajectoryMap(s) {
+			delete(summariesView, id)
+		}
+	}
 
 	now := time.Now()
 	// Build parent map for running/waiting subagent and Swarm propagation (including in-memory subagent links).

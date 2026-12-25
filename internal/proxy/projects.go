@@ -140,6 +140,13 @@ func (p *Proxy) buildProjectsList(port int, token string) ([]ProjectItem, error)
 		trajectories, err := p.fetchTrajectoriesSummary(port, token)
 		if err == nil {
 			for cid, sum := range trajectories {
+				var metaPID string
+				if sum.TrajectoryMetadata != nil {
+					metaPID = sum.TrajectoryMetadata.ProjectID
+				}
+				if !p.IsCLIUpstream() && isCLIOnlySourceOrProject(sum.Source, metaPID) {
+					continue
+				}
 				// Exclude internal subagents and sidecar/automation tasks from project statistics
 				if sum.TrajectoryMetadata != nil {
 					meta := sum.TrajectoryMetadata
@@ -243,6 +250,9 @@ func (p *Proxy) buildProjectsList(port int, token string) ([]ProjectItem, error)
 
 	mergeProject := func(prj ProjectItem, authoritativeArchive bool) {
 		pid := strings.TrimSpace(prj.ID)
+		if p.shouldHideCLIProjectID(pid) {
+			return
+		}
 		if pid == "outside-of-project" {
 			pid = ""
 		}

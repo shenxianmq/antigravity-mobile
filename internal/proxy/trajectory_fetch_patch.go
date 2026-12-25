@@ -1195,6 +1195,10 @@ func (p *Proxy) FetchWatcherCascadeSnapshot(maxAge time.Duration, now time.Time)
 			delete(summaries, id)
 			continue
 		}
+		if p.shouldHideCLITrajectoryMap(s) {
+			delete(summaries, id)
+			continue
+		}
 		if isSubagentTrajectoryMap(s, id) || subagentIDs[id] {
 			ancestor := resolveVisibleAncestor(id)
 			if ancestor != "" {

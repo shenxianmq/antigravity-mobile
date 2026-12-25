@@ -22,6 +22,7 @@ type archivedCandidate struct {
 }
 
 type archivedSummaryProbe struct {
+	Source               string   `json:"source"`
 	Summary              string   `json:"summary"`
 	Status               string   `json:"status"`
 	StepCount            int      `json:"stepCount"`
@@ -251,6 +252,13 @@ func (p *Proxy) HandleGetArchivedConversations(w http.ResponseWriter, r *http.Re
 		}
 		var probe archivedSummaryProbe
 		if err := json.Unmarshal(raw, &probe); err != nil {
+			continue
+		}
+		var probeProjectID string
+		if probe.TrajectoryMetadata != nil {
+			probeProjectID = probe.TrajectoryMetadata.ProjectID
+		}
+		if !p.IsCLIUpstream() && isCLIOnlySourceOrProject(probe.Source, probeProjectID) {
 			continue
 		}
 		if probe.isSideQuestion(id) || probe.isSubagent() {

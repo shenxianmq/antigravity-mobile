@@ -423,6 +423,51 @@ func isSubagentTrajectoryMap(s map[string]interface{}, id string) bool {
 	return false
 }
 
+const (
+	cortexTrajectorySourceCLI = "CORTEX_TRAJECTORY_SOURCE_CLI"
+	defaultCLIProjectID       = "default-cli-project"
+)
+
+func isCLIOnlySourceOrProject(source, projectID string) bool {
+	if strings.EqualFold(strings.TrimSpace(source), cortexTrajectorySourceCLI) {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(projectID), defaultCLIProjectID) {
+		return true
+	}
+	return false
+}
+
+// isCLIOnlyTrajectoryMap reports whether a trajectory summary originates from
+// Antigravity CLI (source == CORTEX_TRAJECTORY_SOURCE_CLI or projectId == default-cli-project).
+// Desktop Antigravity's language_server may list these summaries from shared metadata,
+// but cannot open their bodies (GetCascadeTrajectory returns 404).
+func isCLIOnlyTrajectoryMap(s map[string]interface{}) bool {
+	if s == nil {
+		return false
+	}
+	src, _ := s["source"].(string)
+	var pid string
+	if meta, _ := s["trajectoryMetadata"].(map[string]interface{}); meta != nil {
+		pid, _ = meta["projectId"].(string)
+	}
+	return isCLIOnlySourceOrProject(src, pid)
+}
+
+func (p *Proxy) shouldHideCLITrajectoryMap(s map[string]interface{}) bool {
+	if p != nil && p.IsCLIUpstream() {
+		return false
+	}
+	return isCLIOnlyTrajectoryMap(s)
+}
+
+func (p *Proxy) shouldHideCLIProjectID(projectID string) bool {
+	if p != nil && p.IsCLIUpstream() {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(projectID), defaultCLIProjectID)
+}
+
 const deletedZombieGracePeriod = 10 * time.Second
 
 // filterDeletedZombieSummaries removes in-memory zombie trajectories that upstream

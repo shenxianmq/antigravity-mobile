@@ -1866,6 +1866,7 @@ func fetchProjectsFromStateDB() []ProjectItem {
 }
 
 type upstreamTrajectorySummaryItem struct {
+	Source           string `json:"source,omitempty"`
 	LastModifiedTime string `json:"lastModifiedTime"`
 	Annotations      *struct {
 		ProjectID string `json:"projectId,omitempty"`
