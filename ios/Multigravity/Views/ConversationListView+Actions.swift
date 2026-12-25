@@ -88,6 +88,7 @@ extension ConversationListView {
             || showNewConversation
             || showQRScanner
             || showManualInput
+            || showDemoDesktopSetupSheet
             || shareInbox.showSheet
             || showEasterEgg
             || workspaceToRemove != nil
@@ -140,6 +141,8 @@ extension ConversationListView {
         }
         if showQRScanner { showQRScanner = false; hadModal = true }
         if showManualInput { showManualInput = false; hadModal = true }
+        if showDemoDesktopSetupSheet { showDemoDesktopSetupSheet = false; hadModal = true }
+        showExitDemoAlert = false
         if shareInbox.showSheet {
             pendingShareItem = nil
             shareInbox.showSheet = false
@@ -276,11 +279,19 @@ extension ConversationListView {
         } else if includeSideQuestionParent,
                   let parentItem = resolveParentConversationItem(for: item),
                   navigationPath.last?.id != parentItem.id {
+            DiagnosticLogStore.shared.record(
+                tag: "Nav",
+                message: "push chat depth=\(navigationPath.count)->2 split=false sideQuestion=true"
+            )
             navigationPath = [parentItem, item]
         } else {
             if navigationPath.last?.id == item.id {
                 return
             }
+            DiagnosticLogStore.shared.record(
+                tag: "Nav",
+                message: "push chat depth=\(navigationPath.count)->\(navigationPath.count + 1) split=false"
+            )
             navigationPath.append(item)
         }
     }
@@ -303,6 +314,8 @@ extension ConversationListView {
     }
 
     func handleDidSwitchGatewayProfile() {
+        pendingControlDeepLinkTask?.cancel()
+        pendingControlDeepLinkTask = nil
         dismissAllModals()
         conversationDragState.reset()
         if !navigationPath.isEmpty { suppressNextReturnedHighlight = true }
@@ -389,6 +402,10 @@ extension ConversationListView {
     func selectConversationSortOrder(_ order: AppSettings.ConversationSortOrder) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         settings.conversationSortOrder = order
+    }
+
+    func dismissHomeDiscoveryTooltips() {
+        // Local build keeps the home screen free of workspace-filter discovery tooltips.
     }
 
     func selectWorkspaceFilter(_ filter: ConversationListViewModel.WorkspaceFilter) {
@@ -894,6 +911,8 @@ extension ConversationListView {
     }
 
     func handleAllGatewaysCleared() {
+        pendingControlDeepLinkTask?.cancel()
+        pendingControlDeepLinkTask = nil
         isPairingInProgress = false
         navTitleState.isCollapsed = false
         navTitleState.isPressed = false
@@ -1070,16 +1089,41 @@ extension ConversationListView {
             return
         }
 
-        // Handle antigravity://quota deep link (from Lock Screen / Home Screen / CarPlay Quota Widget / Quota Alert)
+        // Handle antigravity://quota deep link (from Lock Screen / Home Screen / CarPlay Quota Widget / Control Center / Quota Alert)
         if normalizedHost == "quota" {
+            guard !isPairingInProgress else { return }
+            guard settings.isPaired else {
+                presentQuickActionUnpairedAlertIfNeeded()
+                return
+            }
             switchGatewayIfNeeded(gatewayId: gwParam)
             openAccountQuotaSheet()
             return
         }
 
-        // Handle Home Screen Quick Actions & Shortcuts URLs (new-chat / new-workspace / camera / scan)
+        // Handle semantic iOS Control Center / Lock Screen deep links (pending-approval / active-session)
+        if let controlRoute = ControlDeepLinkPolicy.parseControlRoute(from: url) {
+            switch controlRoute {
+            case .pendingApproval(let routeGw):
+                handlePendingApprovalDeepLink(gatewayId: routeGw)
+            case .activeSession(let routeGw):
+                handleActiveSessionDeepLink(gatewayId: routeGw)
+            }
+            return
+        }
+
+        // Handle Home Screen Quick Actions, Control Center New Chat & Shortcuts URLs (new-chat / new-workspace / camera / scan)
         if let host = normalizedHost, let quickAction = HomeScreenQuickAction(urlHost: host) {
-            handleQuickAction(quickAction)
+            guard !isPairingInProgress else { return }
+            guard settings.isPaired else {
+                presentQuickActionUnpairedAlertIfNeeded()
+                return
+            }
+            switchGatewayIfNeeded(gatewayId: gwParam)
+            handleQuickAction(
+                quickAction,
+                newChatTarget: quickAction == .newChat ? ControlDeepLinkPolicy.parseNewChatTarget(from: url) : nil
+            )
             return
         }
         
@@ -1130,27 +1174,226 @@ extension ConversationListView {
         openConversationById(cascadeId)
     }
 
-    func handleQuickAction(_ action: HomeScreenQuickAction) {
-        guard !isPairingInProgress else { return }
-        guard settings.isPaired else {
-            if showQRScanner { return }
-            let hadOtherModal = dismissAllModals()
-            if hadOtherModal {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) {
-                    guard !settings.isPaired, !isPairingInProgress else { return }
-                    showQuickActionUnpairedAlert = true
-                }
-            } else {
+    func presentQuickActionUnpairedAlertIfNeeded() {
+        if showQRScanner { return }
+        let hadOtherModal = dismissAllModals()
+        if hadOtherModal {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) {
+                guard !settings.isPaired, !isPairingInProgress else { return }
                 showQuickActionUnpairedAlert = true
             }
+        } else {
+            showQuickActionUnpairedAlert = true
+        }
+    }
+
+    private func controlSessionCandidates(from items: [ConversationItem]) -> [ControlSessionCandidate] {
+        items.map { item in
+            ControlSessionCandidate(
+                id: item.id,
+                needsAction: item.status.needsAction,
+                isWorking: item.isWorking,
+                isArchived: item.isArchived,
+                isSubagent: item.isSubagent,
+                isSideQuestion: item.isSideQuestion,
+                isDraft: item.isDraft,
+                lastModified: item.lastModified
+            )
+        }
+    }
+
+    private func currentControlSessionCandidates() -> [ControlSessionCandidate] {
+        let source = viewModel.conversations.isEmpty
+            ? CacheManager.shared.loadConversations()
+            : viewModel.conversations
+        return controlSessionCandidates(from: source)
+    }
+
+    private func widgetSnapshotControlCandidates(matchingActiveGateway: Bool) -> [ControlSessionCandidate] {
+        guard matchingActiveGateway,
+              let snap = QuotaWidgetStore.shared.loadConversationsSnapshot(),
+              Date().timeIntervalSince(snap.syncedAt) < 120 else {
+            return []
+        }
+        let activeGw = GatewayRuntimeState.shared.activeGatewayId ?? GatewayRuntimeState.shared.activeProfileId
+        if let snapGw = snap.gatewayId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !snapGw.isEmpty,
+           let activeGw,
+           !activeGw.isEmpty,
+           snapGw != activeGw {
+            return []
+        }
+        return snap.items.map { item in
+            ControlSessionCandidate(
+                id: item.id,
+                needsAction: item.needsAction,
+                isWorking: item.isWorking,
+                isArchived: false,
+                isSubagent: false,
+                isSideQuestion: false,
+                isDraft: false,
+                lastModified: item.lastModified
+            )
+        }
+    }
+
+    func handlePendingApprovalDeepLink(gatewayId: String?) {
+        guard !isPairingInProgress else { return }
+        guard settings.isPaired else {
+            presentQuickActionUnpairedAlertIfNeeded()
+            return
+        }
+        pendingControlDeepLinkTask?.cancel()
+        pendingControlDeepLinkTask = nil
+
+        let cleanGw = ControlDeepLinkPolicy.normalizeGatewayId(gatewayId)
+        switchGatewayIfNeeded(gatewayId: cleanGw)
+
+        let localCandidates = currentControlSessionCandidates()
+        let localKnownIDs = Set(localCandidates.map(\.id))
+        if let targetId = ControlDeepLinkPolicy.selectNextPendingApprovalId(from: localCandidates) {
+            openConversationById(targetId)
+            return
+        }
+
+        let unseenWidgetCandidates = widgetSnapshotControlCandidates(matchingActiveGateway: true)
+            .filter { !localKnownIDs.contains($0.id) }
+        if let widgetTargetId = ControlDeepLinkPolicy.selectNextPendingApprovalId(from: unseenWidgetCandidates) {
+            openConversationById(widgetTargetId)
+            return
+        }
+
+        // If no explicit host was requested and another paired host currently reports pending approvals, switch there.
+        if cleanGw == nil, GatewayProfileStore.shared.hasMultipleGateways {
+            let store = GatewayProfileStore.shared
+            let activeId = store.activeProfileId
+            let pendingOtherProfileId = store.summaries
+                .filter { $0.key != activeId && $0.value.actionCount > 0 }
+                .sorted { lhs, rhs in
+                    if lhs.value.actionCount != rhs.value.actionCount {
+                        return lhs.value.actionCount > rhs.value.actionCount
+                    }
+                    return lhs.value.updatedAt > rhs.value.updatedAt
+                }
+                .first?
+                .key
+            if let otherProfileId = pendingOtherProfileId,
+               GatewaySwitcher.shared.switchTo(
+                   profileId: otherProfileId,
+                   currentConversations: viewModel.conversations,
+                   showToast: true
+               ) {
+                let switchedCandidates = currentControlSessionCandidates()
+                if let switchedTarget = ControlDeepLinkPolicy.selectNextPendingApprovalId(from: switchedCandidates) {
+                    openConversationById(switchedTarget)
+                    return
+                }
+            }
+        }
+
+        dismissAllModals()
+        clearNavigationPathSafely()
+        let epoch = GatewayRuntimeState.shared.epoch
+        pendingControlDeepLinkTask = Task { @MainActor in
+            await viewModel.fetchConversations(isBackgroundPoll: false, bypassETag: true)
+            guard !Task.isCancelled,
+                  GatewayRuntimeState.shared.epoch == epoch,
+                  navigationPath.isEmpty,
+                  !hasBlockingModalPresented else {
+                return
+            }
+            pendingControlDeepLinkTask = nil
+            let refreshedCandidates = currentControlSessionCandidates()
+            if let targetId = ControlDeepLinkPolicy.selectNextPendingApprovalId(from: refreshedCandidates) {
+                openConversationById(targetId)
+                return
+            }
+            if settings.showHomeStatusFilterBar,
+               viewModel.conversations.contains(where: {
+                   ConversationListViewModel.StatusQuickFilter.needsAction.matches($0, hasLocalDraft: false)
+               }) {
+                viewModel.selectedStatusFilter = .needsAction
+            }
+            showCopyToast(String(localized: "当前暂无待审批操作"), isWarning: false, durationNs: 2_000_000_000)
+        }
+    }
+
+    func handleActiveSessionDeepLink(gatewayId: String?) {
+        guard !isPairingInProgress else { return }
+        guard settings.isPaired else {
+            presentQuickActionUnpairedAlertIfNeeded()
+            return
+        }
+        pendingControlDeepLinkTask?.cancel()
+        pendingControlDeepLinkTask = nil
+
+        let cleanGw = ControlDeepLinkPolicy.normalizeGatewayId(gatewayId)
+        switchGatewayIfNeeded(gatewayId: cleanGw)
+
+        let localCandidates = currentControlSessionCandidates()
+        let localKnownIDs = Set(localCandidates.map(\.id))
+        if ControlDeepLinkPolicy.hasLiveActiveSession(in: localCandidates),
+           let liveId = ControlDeepLinkPolicy.selectActiveSessionId(from: localCandidates) {
+            openConversationById(liveId)
+            return
+        }
+
+        let unseenWidgetCandidates = widgetSnapshotControlCandidates(matchingActiveGateway: true)
+            .filter { !localKnownIDs.contains($0.id) }
+        if ControlDeepLinkPolicy.hasLiveActiveSession(in: unseenWidgetCandidates),
+           let widgetLiveId = ControlDeepLinkPolicy.selectActiveSessionId(from: unseenWidgetCandidates) {
+            openConversationById(widgetLiveId)
+            return
+        }
+
+        if let recentId = ControlDeepLinkPolicy.selectActiveSessionId(from: localCandidates) {
+            openConversationById(recentId)
+            return
+        }
+
+        dismissAllModals()
+        clearNavigationPathSafely()
+        let epoch = GatewayRuntimeState.shared.epoch
+        pendingControlDeepLinkTask = Task { @MainActor in
+            await viewModel.fetchConversations(isBackgroundPoll: false, bypassETag: true)
+            guard !Task.isCancelled,
+                  GatewayRuntimeState.shared.epoch == epoch,
+                  navigationPath.isEmpty,
+                  !hasBlockingModalPresented else {
+                return
+            }
+            pendingControlDeepLinkTask = nil
+            let refreshedCandidates = currentControlSessionCandidates()
+            if let targetId = ControlDeepLinkPolicy.selectActiveSessionId(from: refreshedCandidates) {
+                openConversationById(targetId)
+                return
+            }
+            showCopyToast(String(localized: "当前暂无活跃会话"), isWarning: false, durationNs: 2_000_000_000)
+        }
+    }
+
+    func handleQuickAction(_ action: HomeScreenQuickAction, newChatTarget: ControlNewChatTarget? = nil) {
+        guard !isPairingInProgress else { return }
+        guard settings.isPaired else {
+            presentQuickActionUnpairedAlertIfNeeded()
             return
         }
 
         switch action {
         case .newChat:
-            dismissAllModals()
-            let session = CacheManager.shared.createLocalDraftSession(project: .pureChat)
-            navigationPath = [session.toConversationItem()]
+            switch newChatTarget {
+            case .picker:
+                handleQuickAction(.newWorkspace)
+            case .defaultWorkspace:
+                dismissAllModals()
+                let projects = availableQuickNewChatProjects()
+                let resolved = settings.resolveQuickNewChatProject(from: projects) ?? .pureChat
+                openQuickNewConversation(for: resolved, replaceStack: true)
+            case .pureChat, .none:
+                dismissAllModals()
+                let session = CacheManager.shared.createLocalDraftSession(project: .pureChat)
+                navigationPath = [session.toConversationItem()]
+            }
 
         case .newWorkspace:
             let hadOtherModal = dismissAllModals(excludingNewConversation: true)

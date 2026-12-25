@@ -34,6 +34,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -100,7 +104,8 @@ internal fun ParagraphBlockView(
                             colors = colors,
                             onClick = {
                                 onPlanClick?.invoke(segment.uri, segment.title)
-                            }
+                            },
+                            modifier = Modifier.markdownMessageMenuSemantics()
                         )
                     }
                 }
@@ -233,7 +238,8 @@ internal fun RichTextRenderer(
     baseFontSize: TextUnit = 15.sp,
     baseFontWeight: FontWeight = FontWeight.Normal,
     onPlanClick: ((String, String) -> Unit)? = null,
-    interactive: Boolean = true
+    interactive: Boolean = true,
+    isHeading: Boolean = false
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -247,6 +253,7 @@ internal fun RichTextRenderer(
     val isSelectable = LocalMarkdownSelectable.current
     val isExport = LocalShareExport.current
     val onLongPress = if (isSelectable) null else LocalMarkdownLongPress.current
+    val messageMenuAction = LocalMarkdownMessageMenuAction.current
 
     val effectiveFontScale = if (isExport) 1.0f else density.fontScale.coerceIn(0.75f, 1.8f)
     val mathFontSizeDp = baseFontSize.value * effectiveFontScale
@@ -542,6 +549,12 @@ internal fun RichTextRenderer(
                                     return@let
                                 }
 
+                                val planClick = latestOnPlanClick
+                                if (url.startsWith("conversation://", ignoreCase = true)) {
+                                    planClick?.invoke(url, decodedTitle)
+                                    return@let
+                                }
+
                                 // Script and code files do not need to be accessible (safety filter).
                                 // Only inspect decodedTitle when the URL itself has no filename segment, so descriptive
                                 // link labels mentioning a source filename don't block opening .html / .md / .pdf targets.
@@ -552,7 +565,6 @@ internal fun RichTextRenderer(
                                     return@let
                                 }
 
-                                val planClick = latestOnPlanClick
                                 if (url.startsWith("sidecar://")) {
                                     if (planClick != null) {
                                         planClick(url, decodedTitle)
@@ -649,6 +661,24 @@ internal fun RichTextRenderer(
                 }
             )
                     }
+                }
+            )
+            .then(
+                if (isHeading || (messageMenuAction != null && !isExport)) {
+                    val menuLabel = "更多操作".loc
+                    Modifier.semantics {
+                        if (isHeading) heading()
+                        if (messageMenuAction != null && !isExport) {
+                            customActions = listOf(
+                                CustomAccessibilityAction(menuLabel) {
+                                    messageMenuAction()
+                                    true
+                                }
+                            )
+                        }
+                    }
+                } else {
+                    Modifier
                 }
             ),
         style = TextStyle(
@@ -1472,7 +1502,8 @@ private fun scanMarkdownLinkEnd(text: String, start: Int): Int? {
 
 private fun scanAngleUrlEnd(text: String, start: Int): Int? {
     if (start >= text.length || text[start] != '<') return null
-    val hasScheme = text.startsWith("https://", start + 1, ignoreCase = true) ||
+    val hasScheme = text.startsWith("conversation://", start + 1, ignoreCase = true) ||
+        text.startsWith("https://", start + 1, ignoreCase = true) ||
         text.startsWith("http://", start + 1, ignoreCase = true) ||
         text.startsWith("file://", start + 1, ignoreCase = true) ||
         text.startsWith("sidecar://", start + 1, ignoreCase = true)
@@ -1813,6 +1844,7 @@ private fun scanBareUrlEnd(text: String, start: Int): Int? {
         if (prev.isLetterOrDigit() || prev == '_') return null
     }
     val schemeLen = when {
+        text.startsWith("conversation://", start, ignoreCase = true) -> 15
         text.startsWith("sidecar://", start, ignoreCase = true) -> 10
         text.startsWith("https://", start, ignoreCase = true) -> 8
         text.startsWith("http://", start, ignoreCase = true) || text.startsWith("file://", start, ignoreCase = true) -> 7

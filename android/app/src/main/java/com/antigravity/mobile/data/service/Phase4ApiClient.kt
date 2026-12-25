@@ -1,10 +1,8 @@
 package com.antigravity.mobile.data.service
 
 import com.antigravity.mobile.data.model.*
-import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
 import java.net.URLEncoder
 
 private fun urlEnc(s: String): String = URLEncoder.encode(s, "UTF-8")
@@ -428,22 +426,6 @@ suspend fun ApiClient.setCascadeMuted(cascadeId: String, muted: Boolean): Result
         put("muted", muted)
     }).mapCatching { json.decodeFromString(it) }
 
-suspend fun ApiClient.fetchCascadeWorkspaceOverrides(): Result<MoveCascadeOverridesResponse> =
-    p3Get("/gateway/cascade/move").mapCatching { json.decodeFromString(it) }
-
-suspend fun ApiClient.moveCascades(
-    cascadeIds: List<String>,
-    projectId: String,
-    reset: Boolean = false
-): Result<MoveCascadeResponse> =
-    p3PostJson("/gateway/cascade/move", buildJsonObject {
-        putJsonArray("cascadeIds") {
-            cascadeIds.forEach { add(it) }
-        }
-        if (!reset) put("projectId", projectId)
-        put("reset", reset)
-    }).mapCatching { json.decodeFromString(it) }
-
 suspend fun ApiClient.fetchFileTransferLimits(): Result<FileTransferLimits> =
     p3Get("/gateway/file-limits").mapCatching {
         val parsed = json.decodeFromString<FileTransferLimits>(it)
@@ -512,7 +494,7 @@ suspend fun ApiClient.updateConversationOrder(
         if (ifUnsetOnly) put("ifUnsetOnly", true)
     }).mapCatching { json.decodeFromString(it) }
 
-suspend fun ApiClient.dismissAttentionWithRev(
+suspend fun ApiClient.dismissAttention(
     cascadeId: String,
     kind: String = "all",
     totalSteps: Int = 0,
@@ -523,7 +505,12 @@ suspend fun ApiClient.dismissAttentionWithRev(
         put("kind", kind)
         if (totalSteps > 0) put("totalSteps", totalSteps)
         if (restore) put("restore", true)
-    }).mapCatching { json.decodeFromString<AttentionDismissResponse>(it).attentionRev }
+    }).map { raw ->
+        runCatching {
+            val obj = json.parseToJsonElement(raw) as? kotlinx.serialization.json.JsonObject
+            (obj?.get("attentionRev") as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull() ?: 0L
+        }.getOrDefault(0L)
+    }
 
 suspend fun ApiClient.fetchAIAssistLogs(
     limit: Int = 100,

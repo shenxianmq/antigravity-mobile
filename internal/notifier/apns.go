@@ -318,6 +318,23 @@ func (c *APNsRelayClient) Send(ctx context.Context, payload PushPayload) error {
 					threadID = "multigravity-" + gw
 				}
 			}
+			if !c.Redact() {
+				payloadSubtitle := ""
+				if payload.LocalizeSubtitle != nil && t.Lang != "" {
+					payloadSubtitle = strings.TrimSpace(payload.LocalizeSubtitle(t.Lang))
+				}
+				if payloadSubtitle == "" {
+					payloadSubtitle = strings.TrimSpace(payload.Subtitle)
+				}
+				if payloadSubtitle != "" {
+					cleanSub := SanitizePushText(payloadSubtitle)
+					if targetSubtitle != "" {
+						targetSubtitle = truncateString(targetSubtitle+" · "+cleanSub, 64)
+					} else {
+						targetSubtitle = truncateString(cleanSub, 64)
+					}
+				}
+			}
 			req := APNsRelayAlertRequest{
 				DeviceToken:       t.Token,
 				Env:               t.Env,
@@ -563,7 +580,7 @@ func (c *APNsRelayClient) SendLiveActivity(ctx context.Context, target APNsLiveA
 			c.store.ClearLiveActivityStartToken(target.DeviceID, target.Token)
 		} else {
 			slog.Info("[APNs] 🧹 Clearing stale Live Activity token", "device_id", target.DeviceID, "cascade_id", shortID(target.CascadeID), "reason", resp.Reason)
-			c.store.RemoveLiveActivityToken(target.DeviceID, target.CascadeID)
+			c.store.RemoveLiveActivityTokenIfMatch(target.DeviceID, target.CascadeID, target.Token)
 		}
 		return errAPNsTokenUnregistered
 	}

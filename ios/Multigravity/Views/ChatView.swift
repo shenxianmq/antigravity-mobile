@@ -21,7 +21,8 @@ public struct ChatView: View {
     @State var currentViewportHeight: CGFloat = 0
     /// Message at the center of the rendered history. nil follows the latest slice.
     @State var focusMessageId: String? = nil
-    @State var gestureWindow: ChatMessageWindow?
+    /// Bumped only on scroll idle when live updates were suppressed during a frozen gesture.
+    @State var gestureReleaseTick: UInt64 = 0
     /// Two-phase entry window: push frame 0 renders a compact bootstrap slice around the entry anchor
     /// so NavigationStack starts sliding immediately, then expands to the full ChatMessageWindow once settled.
     @State var hasExpandedInitialMessageWindow: Bool
@@ -450,12 +451,19 @@ public struct ChatView: View {
                                     GuestShareControlBar(
                                         share: share,
                                         livePermissionMode: viewModel.effectiveConversationPermissionMode,
+                                        effectiveGlobalPermissionMode: viewModel.permissionState.effectiveGlobalMode,
+                                        isPermissionOverridden: viewModel.isConversationPermissionOverridden,
+                                        isTurnRunning: viewModel.isRunning,
                                         isBusy: viewModel.isGuestShareBusy,
                                         onSelectCollaborate: {
                                             Task { await viewModel.switchGuestShareMode("collaborate") }
                                         },
                                         onSelectReadOnly: {
                                             Task { await viewModel.switchGuestShareMode("readonly") }
+                                        },
+                                        onSelectPermissionMode: { mode in
+                                            markChatToolsPermissionTipSeen()
+                                            Task { await viewModel.updateConversationPermissionMode(mode) }
                                         },
                                         onCopyLink: {
                                             viewModel.copyActiveGuestShareURL()

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -69,8 +70,9 @@ func (p *Proxy) GetAllProjects() ([]ProjectItem, error) {
 	token := p.activeToken
 	p.mu.RUnlock()
 
-	cacheKey := fmt.Sprintf("%d|%s|%s|%s|%s|%s|%s|%s|%s",
+	cacheKey := fmt.Sprintf("%d|%t|%s|%s|%s|%s|%s|%s|%s|%s",
 		port,
+		p.isCLIUpstreamForVisibility(),
 		os.Getenv("MGY_INCLUDE_WORKSPACE_CACHE"),
 		os.Getenv("HOME"),
 		os.Getenv("APPDATA"),
@@ -130,6 +132,7 @@ type projectSessionStat struct {
 func (p *Proxy) buildProjectsList(port int, token string) ([]ProjectItem, error) {
 
 	// 1. Fetch active/historical sessions statistics if upstream is connected
+	isCLIUpstream := p.isCLIUpstreamForVisibility()
 	sessionStats := make(map[string]projectSessionStat)
 	unassignedURIStats := make(map[string]projectSessionStat)
 	projectIDStats := make(map[string]projectSessionStat)
@@ -140,14 +143,10 @@ func (p *Proxy) buildProjectsList(port int, token string) ([]ProjectItem, error)
 		trajectories, err := p.fetchTrajectoriesSummary(port, token)
 		if err == nil {
 			for cid, sum := range trajectories {
-				var metaPID string
-				if sum.TrajectoryMetadata != nil {
-					metaPID = sum.TrajectoryMetadata.ProjectID
-				}
-				if !p.IsCLIUpstream() && isCLIOnlySourceOrProject(sum.Source, metaPID) {
+				// Exclude internal subagents, hidden/one-shot CLI tasks, and sidecar/automation tasks from project statistics
+				if isUpstreamSummaryItemHidden(cid, sum, isCLIUpstream) {
 					continue
 				}
-				// Exclude internal subagents and sidecar/automation tasks from project statistics
 				if sum.TrajectoryMetadata != nil {
 					meta := sum.TrajectoryMetadata
 					if meta.ParentConversationID != "" ||
@@ -250,9 +249,6 @@ func (p *Proxy) buildProjectsList(port int, token string) ([]ProjectItem, error)
 
 	mergeProject := func(prj ProjectItem, authoritativeArchive bool) {
 		pid := strings.TrimSpace(prj.ID)
-		if p.shouldHideCLIProjectID(pid) {
-			return
-		}
 		if pid == "outside-of-project" {
 			pid = ""
 		}
@@ -509,6 +505,11 @@ func (p *Proxy) buildProjectsList(port int, token string) ([]ProjectItem, error)
 	discoveredPaths := make([]string, 0, len(collected))
 
 	for _, prj := range collected {
+		// On Desktop upstreams, hide Antigravity CLI's synthetic "default-cli-project" ("CLI Project")
+		// unless there are visible non-CLI-hidden sessions assigned to it, matching Desktop's native sidebar.
+		if !isCLIUpstream && prj.ID == defaultCLIProjectID && projectIDStats[defaultCLIProjectID].count == 0 {
+			continue
+		}
 		var realActive time.Time
 		if prj.ID != "" {
 			pstat := projectIDStats[prj.ID]
@@ -979,29 +980,97 @@ func (p *Proxy) FindProjectIDForWorkspaces(workspaceURIs []string) string {
 	return matchProjectIDFromProjects(workspaceURIs, projects, cfgProjects)
 }
 
+func parseRemoteURIAuthorityAndPath(raw string) (scheme, authority, pathPart string, ok bool) {
+	s := strings.TrimSpace(raw)
+	idx := strings.Index(s, "://")
+	if idx <= 0 {
+		return "", "", "", false
+	}
+	scheme = strings.ToLower(s[:idx])
+	if scheme != "vscode-remote" && scheme != "ssh" {
+		return "", "", "", false
+	}
+	rest := s[idx+3:]
+	slash := strings.IndexByte(rest, '/')
+	if slash <= 0 {
+		return "", "", "", false
+	}
+	authority = rest[:slash]
+	pathPart = rest[slash:]
+	if authority == "" || pathPart == "" {
+		return "", "", "", false
+	}
+	return scheme, authority, pathPart, true
+}
+
+func sameRemoteURI(a, b string) bool {
+	if !isRemoteURI(a) || !isRemoteURI(b) {
+		return false
+	}
+	normA := normalizeURI(a)
+	normB := normalizeURI(b)
+	if normA == normB {
+		return true
+	}
+	schemeA, authA, pathA, okA := parseRemoteURIAuthorityAndPath(normA)
+	schemeB, authB, pathB, okB := parseRemoteURIAuthorityAndPath(normB)
+	if !okA || !okB || schemeA != schemeB {
+		return false
+	}
+	unescape := func(s string) string {
+		if u, err := url.PathUnescape(s); err == nil {
+			return u
+		}
+		return s
+	}
+	splitAuth := func(auth string) (user, host string) {
+		if at := strings.LastIndexByte(auth, '@'); at >= 0 {
+			return unescape(auth[:at]), strings.ToLower(unescape(auth[at+1:]))
+		}
+		return "", strings.ToLower(unescape(auth))
+	}
+	userA, hostA := splitAuth(authA)
+	userB, hostB := splitAuth(authB)
+	if userA != userB || hostA != hostB {
+		return false
+	}
+	return strings.TrimSuffix(unescape(pathA), "/") == strings.TrimSuffix(unescape(pathB), "/")
+}
+
 func matchProjectIDFromProjects(workspaceURIs []string, projects []ProjectItem, cfgProjects []ProjectItem) string {
+	matchList := func(wsURI string, targetNorm, targetPath, cleanTarget string, targetRemote bool, list []ProjectItem) string {
+		for _, prj := range list {
+			if prj.ID == "" {
+				continue
+			}
+			if targetRemote {
+				if sameRemoteURI(prj.URI, wsURI) {
+					return prj.ID
+				}
+				continue
+			}
+			if isRemoteURI(prj.URI) {
+				continue
+			}
+			if normalizeURI(prj.URI) == targetNorm || sameLocalPath(uriToPath(prj.URI), targetPath) || (prj.Path != "" && canonicalLocalPathKey(prj.Path) == cleanTarget) {
+				return prj.ID
+			}
+		}
+		return ""
+	}
 	for _, wsURI := range workspaceURIs {
 		if wsURI == "" {
 			continue
 		}
+		targetRemote := isRemoteURI(wsURI)
 		targetNorm := normalizeURI(wsURI)
 		targetPath := uriToPath(targetNorm)
 		cleanTarget := canonicalLocalPathKey(targetPath)
-		for _, prj := range projects {
-			if prj.ID == "" {
-				continue
-			}
-			if normalizeURI(prj.URI) == targetNorm || sameLocalPath(uriToPath(prj.URI), targetPath) || (prj.Path != "" && canonicalLocalPathKey(prj.Path) == cleanTarget) {
-				return prj.ID
-			}
+		if id := matchList(wsURI, targetNorm, targetPath, cleanTarget, targetRemote, projects); id != "" {
+			return id
 		}
-		for _, prj := range cfgProjects {
-			if prj.ID == "" {
-				continue
-			}
-			if normalizeURI(prj.URI) == targetNorm || sameLocalPath(uriToPath(prj.URI), targetPath) || (prj.Path != "" && canonicalLocalPathKey(prj.Path) == cleanTarget) {
-				return prj.ID
-			}
+		if id := matchList(wsURI, targetNorm, targetPath, cleanTarget, targetRemote, cfgProjects); id != "" {
+			return id
 		}
 	}
 	return ""

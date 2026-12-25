@@ -480,22 +480,20 @@ internal fun ConversationListQuotaHeaderSlot(
     selectedQuotaBucketFlow: kotlinx.coroutines.flow.StateFlow<com.antigravity.mobile.data.model.QuotaBucketKind>,
     showWeeklyPaceCursorFlow: kotlinx.coroutines.flow.StateFlow<Boolean>,
     linkSnapshot: com.antigravity.mobile.data.service.LinkSnapshot?,
-    showHomeStatusFilterBar: Boolean,
-    groupConversationsByWorkspace: Boolean,
-    showConversationBranchBadge: Boolean,
+    showActiveHostAsHomeTitle: Boolean,
     onQuotaTap: () -> Unit,
-    onToggleStatusFilterBar: () -> Unit,
-    onToggleGrouping: () -> Unit,
-    onToggleBranchBadge: () -> Unit
+    onToggleShowActiveHostAsHomeTitle: () -> Unit,
+    onToggleWeeklyPaceCursor: () -> Unit
 ) {
     val quotaData by quotaDataFlow.collectAsStateWithLifecycle()
     val selectedQuotaBucket by selectedQuotaBucketFlow.collectAsStateWithLifecycle()
     val showWeeklyPaceCursor by showWeeklyPaceCursorFlow.collectAsStateWithLifecycle()
     val acc = quotaData?.currentAccount ?: return
     if (acc.resolvedQuotaDisplay(selectedQuotaBucket) == null) return
+
     val colors = AntigravityTheme.colors
     val haptic = rememberHaptic()
-    var quickFilterMenuExpanded by remember { mutableStateOf(false) }
+    var quickSettingsMenuExpanded by remember { mutableStateOf(false) }
 
     Box(modifier = Modifier.fillMaxWidth()) {
         QuotaStatusBar(
@@ -503,7 +501,7 @@ internal fun ConversationListQuotaHeaderSlot(
             onTap = onQuotaTap,
             onLongPress = {
                 haptic.medium()
-                quickFilterMenuExpanded = true
+                quickSettingsMenuExpanded = true
             },
             selectedBucket = selectedQuotaBucket,
             showPaceCursor = showWeeklyPaceCursor,
@@ -512,16 +510,124 @@ internal fun ConversationListQuotaHeaderSlot(
                 .fillMaxWidth()
                 .padding(top = 6.dp)
         )
+
         DropdownMenu(
-            expanded = quickFilterMenuExpanded,
-            onDismissRequest = { quickFilterMenuExpanded = false },
+            expanded = quickSettingsMenuExpanded,
+            onDismissRequest = { quickSettingsMenuExpanded = false },
             containerColor = colors.surface,
             shape = RoundedCornerShape(12.dp)
         ) {
             DropdownMenuItem(
                 text = {
                     Text(
-                        text = "列表分组".loc,
+                        text = "首页大标题显示当前主机名".loc,
+                        color = if (showActiveHostAsHomeTitle) colors.accentIndigo else colors.textPrimary,
+                        fontWeight = if (showActiveHostAsHomeTitle) FontWeight.SemiBold else FontWeight.Normal,
+                        fontSize = 14.sp
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (showActiveHostAsHomeTitle) Icons.Default.Check else Icons.Default.WebAsset,
+                        contentDescription = null,
+                        tint = if (showActiveHostAsHomeTitle) colors.accentIndigo else colors.textSecondary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                },
+                onClick = {
+                    quickSettingsMenuExpanded = false
+                    onToggleShowActiveHostAsHomeTitle()
+                }
+            )
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = "配额条匀速刻度针".loc,
+                        color = if (showWeeklyPaceCursor) colors.accentIndigo else colors.textPrimary,
+                        fontWeight = if (showWeeklyPaceCursor) FontWeight.SemiBold else FontWeight.Normal,
+                        fontSize = 14.sp
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (showWeeklyPaceCursor) Icons.Default.Check else Icons.Default.Speed,
+                        contentDescription = null,
+                        tint = if (showWeeklyPaceCursor) colors.accentIndigo else colors.textSecondary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                },
+                onClick = {
+                    quickSettingsMenuExpanded = false
+                    onToggleWeeklyPaceCursor()
+                }
+            )
+        }
+    }
+}
+
+@Composable
+internal fun HomeQuickViewMenuButton(
+    groupConversationsByWorkspace: Boolean,
+    conversationGroupBy: com.antigravity.mobile.data.service.ConversationGroupBy = if (groupConversationsByWorkspace) com.antigravity.mobile.data.service.ConversationGroupBy.PROJECT else com.antigravity.mobile.data.service.ConversationGroupBy.NONE,
+    showHomeStatusFilterBar: Boolean,
+    showConversationBranchBadge: Boolean,
+    cardIconWorkspaceFilterEnabled: Boolean,
+    showFloatingQuickNewChatButton: Boolean,
+    archivedCount: Int,
+    onToggleGrouping: () -> Unit,
+    onToggleStatusFilterBar: () -> Unit,
+    onToggleBranchBadge: () -> Unit,
+    onToggleCardIconWorkspaceFilter: () -> Unit,
+    onToggleFloatingQuickNewChat: () -> Unit,
+    onOpenArchived: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = AntigravityTheme.colors
+    val haptic = rememberHaptic()
+    var menuExpanded by remember { mutableStateOf(false) }
+    val hasActiveOption = groupConversationsByWorkspace || showHomeStatusFilterBar || showConversationBranchBadge || showFloatingQuickNewChatButton
+    val archivedLabel = if (archivedCount > 0) "${"已归档".loc} ($archivedCount)" else "已归档".loc
+
+    Box(modifier = modifier) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(colors.surface)
+                .border(
+                    width = 0.8.dp,
+                    color = if (hasActiveOption) colors.accentIndigo.copy(alpha = 0.35f) else colors.border,
+                    shape = CircleShape
+                )
+                .clickable {
+                    haptic.light()
+                    menuExpanded = true
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.FilterList,
+                contentDescription = "列表展示".loc,
+                tint = if (hasActiveOption) colors.accentIndigo else colors.textSecondary,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = { menuExpanded = false },
+            containerColor = colors.surface,
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            DropdownMenuItem(
+                text = {
+                    val label = if (groupConversationsByWorkspace && conversationGroupBy != com.antigravity.mobile.data.service.ConversationGroupBy.PROJECT) {
+                        "${"列表分组".loc} · ${conversationGroupBy.displayName}"
+                    } else {
+                        "列表分组".loc
+                    }
+                    Text(
+                        text = label,
                         color = if (groupConversationsByWorkspace) colors.accentIndigo else colors.textPrimary,
                         fontWeight = if (groupConversationsByWorkspace) FontWeight.SemiBold else FontWeight.Normal,
                         fontSize = 14.sp
@@ -536,7 +642,7 @@ internal fun ConversationListQuotaHeaderSlot(
                     )
                 },
                 onClick = {
-                    quickFilterMenuExpanded = false
+                    menuExpanded = false
                     onToggleGrouping()
                 }
             )
@@ -558,7 +664,7 @@ internal fun ConversationListQuotaHeaderSlot(
                     )
                 },
                 onClick = {
-                    quickFilterMenuExpanded = false
+                    menuExpanded = false
                     onToggleStatusFilterBar()
                 }
             )
@@ -580,8 +686,84 @@ internal fun ConversationListQuotaHeaderSlot(
                     )
                 },
                 onClick = {
-                    quickFilterMenuExpanded = false
+                    menuExpanded = false
                     onToggleBranchBadge()
+                }
+            )
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = "项目聚合".loc,
+                        color = if (cardIconWorkspaceFilterEnabled) colors.accentIndigo else colors.textPrimary,
+                        fontWeight = if (cardIconWorkspaceFilterEnabled) FontWeight.SemiBold else FontWeight.Normal,
+                        fontSize = 14.sp
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (cardIconWorkspaceFilterEnabled) Icons.Default.Check else Icons.Default.FolderSpecial,
+                        contentDescription = null,
+                        tint = if (cardIconWorkspaceFilterEnabled) colors.accentIndigo else colors.textSecondary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                },
+                onClick = {
+                    menuExpanded = false
+                    onToggleCardIconWorkspaceFilter()
+                }
+            )
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = colors.border,
+                modifier = Modifier.padding(vertical = 2.dp)
+            )
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = "悬浮快捷新建按钮".loc,
+                        color = if (showFloatingQuickNewChatButton) colors.accentIndigo else colors.textPrimary,
+                        fontWeight = if (showFloatingQuickNewChatButton) FontWeight.SemiBold else FontWeight.Normal,
+                        fontSize = 14.sp
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (showFloatingQuickNewChatButton) Icons.Default.Check else Icons.Default.AddCircleOutline,
+                        contentDescription = null,
+                        tint = if (showFloatingQuickNewChatButton) colors.accentIndigo else colors.textSecondary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                },
+                onClick = {
+                    menuExpanded = false
+                    onToggleFloatingQuickNewChat()
+                }
+            )
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = colors.border,
+                modifier = Modifier.padding(vertical = 2.dp)
+            )
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = archivedLabel,
+                        color = colors.textPrimary,
+                        fontWeight = FontWeight.Normal,
+                        fontSize = 14.sp
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Inventory2,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                },
+                onClick = {
+                    menuExpanded = false
+                    onOpenArchived()
                 }
             )
         }

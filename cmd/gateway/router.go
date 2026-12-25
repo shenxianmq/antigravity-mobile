@@ -321,6 +321,12 @@ func buildRouterWithOptions(
 	}
 
 	// Wire ephemeral single-conversation guest share store into Proxy (and CLIProxy if present).
+	if maxTTL := config.GetShareMaxTTL(); maxTTL > 0 {
+		authStore.GuestShares().SetMaxTTL(maxTTL)
+	}
+	if maxTurns := config.GetShareMaxTurns(); maxTurns > 0 {
+		authStore.GuestShares().SetMaxTurns(maxTurns)
+	}
 	explicitShareBaseURL := config.GetShareBaseURL()
 	shareBaseURLFn := func(r *http.Request) string {
 		if explicitShareBaseURL != "" {
@@ -490,6 +496,56 @@ func buildRouterWithOptions(
 				_ = store.UpdateGatewayLabel(deviceID, req.ShowGatewayLabel, req.GatewayLabel)
 			}
 
+			if tokenType == "live_activity_update" {
+				if la := sink.LiveActivity(); la != nil && strings.TrimSpace(req.CascadeID) != "" {
+					cid := strings.TrimSpace(req.CascadeID)
+					devID := deviceID
+					tok := pushToken
+					cliP := opts.CLIProxy
+					la.ScheduleReconcileLateUpdateToken(
+						opts.ShutdownCtx,
+						devID,
+						cid,
+						tok,
+						func(reconcileCtx context.Context, id string) (*proxy.TrajectoryDetails, error) {
+							var (
+								owner   *proxy.Proxy
+								details *proxy.TrajectoryDetails
+								err     error
+							)
+							if p != nil {
+								details, err = p.FetchTrajectoryDetailsContext(reconcileCtx, id, 250*time.Millisecond)
+								if err == nil && details != nil {
+									owner = p
+								}
+							}
+							if owner == nil && cliP != nil {
+								details, err = cliP.FetchTrajectoryDetailsContext(reconcileCtx, id, 250*time.Millisecond)
+								if err == nil && details != nil {
+									owner = cliP
+								}
+							}
+							if owner == nil || details == nil {
+								return details, err
+							}
+							if !details.HasRunningSubagents && owner.HasActiveSubagentOrSwarm(id, 2*time.Second) {
+								details.HasRunningSubagents = true
+							}
+							return details, nil
+						},
+						func(id string) bool {
+							if p != nil && len(p.PeekCachedPendingImmediateMessages(id)) > 0 {
+								return true
+							}
+							if cliP != nil && len(cliP.PeekCachedPendingImmediateMessages(id)) > 0 {
+								return true
+							}
+							return false
+						},
+					)
+				}
+			}
+
 			slog.Info(fmt.Sprintf("[PushToken] 📱 Registered %s %s token (%s)", apnsPlatform, tokenType, config.RedactFCMKey(pushToken)),
 				"device_id", deviceID, "env", req.APNSEnv)
 			writeJSON(w, http.StatusOK, map[string]any{
@@ -516,7 +572,9 @@ func buildRouterWithOptions(
 			if tokenType != "preferences" {
 				cfg.FCMDeviceToken = pushToken
 				cfg.FCMEnabled = true
-				cfg.Enabled = true
+				if req.NotificationsEnabled == nil || *req.NotificationsEnabled {
+					cfg.Enabled = true
+				}
 			}
 			newNotif := notifier.NewNotifier(cfg)
 			gwID, gwName := p.GatewayIdentity()
@@ -543,6 +601,12 @@ func buildRouterWithOptions(
 		); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
+		}
+		if req.LiveActivitiesEnabled != nil {
+			if err := sink.UpdateFCMLiveActivitiesPreference(deviceID, req.LiveActivitiesEnabled); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
 		}
 
 		respPlatform := strings.TrimSpace(req.Platform)

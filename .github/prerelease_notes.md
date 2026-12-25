@@ -1,98 +1,80 @@
-> 🧪 **常驻测试版通道 / Rolling Beta Channel — `v1.3.9-beta.6`**
+> 🧪 **常驻测试版通道 / Rolling Beta Channel — `v1.4.0-beta.2`**
 >
-> - **永久测试通道地址**：[`releases/tag/beta`](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)（仅面向尝鲜与验证用户，**不会推送给正式版用户**；`mgy update`、正式版 Android 应用内检查更新、Homebrew 与 WinGet 均自动跳过测试版）。
-> - **桌面网关更新至 `v1.3.9-beta.6`**：
->   - 已安装用户：`mgy update --beta`（后续发布 `v1.3.9` 正式版后运行 `mgy update` 即可无缝升回正式版）
->   - 首次一键安装（macOS / Linux）：`MGY_CHANNEL=beta curl -fsSL https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh | bash`
->   - 首次一键安装（Windows PowerShell）：`$env:MGY_CHANNEL="beta"; irm https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.ps1 | iex`
-> - **自建中继 Docker 镜像（`mgy-relay` 测试通道）**：`ghcr.io/ghsaimo/mgy-relay:beta`（或 `:v1.3.9-beta.6`，多架构 `linux/amd64` + `linux/arm64`，与正式版 `:latest` 完全隔离）。
-> - **Android 测试安装**：直接下载下方 `Multigravity-v1.3.9-beta.6.apk` 覆盖安装（沿用正式版私有签名密钥，`versionCode=106`；测试版自动追踪滚动 Beta，正式版发布后平滑切回正式版）。
-> - **iOS / watchOS 测试与自签安装**（`1.3.9 Build 134`）：
->   - **推荐**：加入 **[TestFlight 公开测试](https://testflight.apple.com/join/YM7f4aSK)**（含长会话秒开过渡优化、零配对 iPhone 伴侣模式、20 语种 Apple Watch 独立端与完整 APNs 推送）；
->   - **自签 / 巨魔侧载**：下载下方 `Multigravity-v1.3.9-beta.6-unsigned.ipa`（自签包不含官方远程 APNs 推送；免费 Apple ID 自签时移除扩展即可）。
+> - **永久测试通道地址**：[`releases/tag/beta`](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)（与正式版 `/releases/latest`、Homebrew Tap、WinGet 及正式版应用内更新**100% 物理隔离**）。
+> - **电脑端网关升级命令**：`mgy update --beta`（待后续 `v1.4.0` 正式版发布后执行 `mgy update` 即可无缝切回正式版）。
+> - **自建多架构中继镜像**：`ghcr.io/ghsaimo/mgy-relay:beta`（或 `:v1.4.0-beta.2`，`linux/amd64` + `linux/arm64`，与 `:latest` 完全隔离）。
+> - **Android 测试版**：下载下方 `Multigravity-v1.4.0-beta.2.apk`（`versionCode=111`，沿用私有固定正式签名，可直接覆盖升级；测试版在应用内自动追踪后续滚动测试版，正式版发布后自动切回正式通道）。
+> - **iOS / watchOS 测试版（`1.4.0 Build 144`）**：推荐直接加入 **[TestFlight 公开测试](https://testflight.apple.com/join/YM7f4aSK)**（`1.4.0` 外部免审快车道已解锁，秒推至公测），亦可下载下方 `Multigravity-v1.4.0-beta.2-unsigned.ipa` 自签。
 
 ---
 
-## 🇨🇳 简体中文更新说明
+## 🇨🇳 简体中文测试说明（`v1.4.0-beta.2`）
 
-### ⚡ `v1.3.9-beta.6` 核心性能优化与问题修复
+### 🔥 本次 `v1.4.0-beta.2` 核心新增与修复（较 `v1.4.0-beta.1`）
 
-- **彻底消除 iOS 打开超长对话时的 Push 过渡卡顿（iOS，#213）**：
-  - 引入两阶段 `ChatMessageWindow` 入场窗口：转场第 0 帧仅渲染围绕锚点（尾部 / 书签 / 未读起点）的精简 12 条 / 8 KB 引导切片，转场落地后通过同步 `CATransaction` 贴底锚定与手势防抖无缝展开至完整 40 条 / 64 KB 窗口；
-  - 将 `cachedTimestampDecorations` 精准切片至可见窗口行并扩容日期缓存至 2048，消除缓存快照水合期间重复同步 `buildTurns` 开销，并在后台 `.utility` 队列预热最近 4 个缓存会话的尾部 Markdown 解析管线，大幅提升大上下文对话切换跟手度。
-- **修复自定义文件夹排序自动回退并清理残留演示路径（Go / iOS / Android，#212）**：
-  - 修复自定义文件夹排序在刷新或同步后意外回弹的问题，并清理泄露进正常列表的演示工作区路径。
-- **彻底修复 Cockpit Tools 账号直连切换、Unified 会话保护与重启保留桌面配额栏（Go 网关，#211）**：
-  - 修复 `CockpitTokenData.GrantedScopes` 类型兼容问题（同时支持 Cockpit Tools 原生空格分隔字符串与数组，并以原生字符串回写），恢复现代 Cockpit Tools 账号的本地直连切换；
-  - 加固 Cockpit WS 回退路径：当 `response.accounts_with_tokens` 缺少 OAuth 元数据且 `~/.gemini/antigravity-unified-session` 已激活时，保留 Cockpit Tools 刚写入的 Unified 凭证与钥匙串槽位，不再误删覆盖；
-  - 重启 Antigravity 时从主进程白名单提取并保留本地回环 CDP 启动参数（`--remote-debugging-port` / `--remote-debugging-address=127.0.0.1|localhost|::1`），恢复 Cockpit Tools Composer 注入的 `5h | Week | tok/s` 桌面配额栏。
-- **Apple Watch 5h/7d 额度解析、多账号总览与 20 语种同步（watchOS / iOS，#200）**：
-  - 修复手表端 5h / 7d 额度窗口解析，新增多账号总览视图、iPhone ↔ Watch 语言同步及 20 语种本地化精修。
-- **修复电脑端新建对话 `.pbtxt` 早于 Jetbox 落盘时自动标题翻译被永久跳过（Go 网关，#214）**：
-  - 将桌面端 `.pbtxt` watcher 推断出的标题差异与显式 RPC 手动改名分离，改为可自愈的暂态记录 `tentativeDiskEdits`，并加固 `isDesktopDiskTitleUserEdit` 识别原始提示词片段；当上游 `summary` 随后追平正向匹配磁盘标题时自动解除拦截并触发翻译，同时在在途 LLM 回写与列表富化回填路径下完整保留对真实桌面手动改名的保护。
-- **Android / iOS / Web 界面细节精修**：
-  - 修复 Android 全面屏（Edge-to-Edge）下 `SidecarBrowserSheet` 底部网页元素拾取操作栏被系统导航栏裁切的问题；
-  - 修复 iOS `McpSkillsSheet` 顶部异常留白与下拉刷新指示器闪烁；
-  - 精简 iOS / Android / Web 的 Tasks 标签页，移除冗余内置浏览器入口以保持界面简洁。
+- **iOS 18+ 锁屏与控制中心快捷控件（iOS，`#232`）**：
+  - 原生新增 iOS 18+ 锁屏与控制中心（Control Center）控件，支持 `?gw=` 目标宿主机深链路由与多宿主机直达；同步修复 iPad 与紧凑尺寸小组件按 `displaySize` 自适应排版及 ExtraLarge 面板折叠问题。
+- **三端首页快捷视图左移、项目聚合开关与额度栏长按菜单（iOS / Android / Web）**：
+  - 将底部搜索栏快捷视图菜单按钮统一左移（iOS 26+ 双玻璃胶囊同步适配），在 iOS / Android 补齐「项目聚合」与「悬浮快捷新建按钮」开关，并恢复顶部额度栏长按快捷菜单（支持宿主机首页标题常驻切换与额度进度线开关）；
+  - 官网手势指南升级为离线缓存优先、无感秒开；双端新手引导垂直间距按视觉光学居中微调。
+- **iOS 语音听写与实时通话音频会话加固（iOS）**：
+  - 新增 `AVAudioSession` 逐级回退阶梯、音频路由稳定重试与多声道下混（multi-channel downmix），大幅提升蓝牙耳机/外接麦克风等复杂音频场景下的语音听写与语音通话稳定性。
+- **Apple Watch 独立端体验与防演示泄露修复（watchOS）**：
+  - 新增可读会话上下文视图，并修复正式生产环境下演示数据意外泄露的问题。
+- **Android 无障碍体验、实时通知终态同步与内存回收（Android / Go 网关，`#230` / `#231`）**：
+  - 全面增强 TalkBack / 屏幕阅读器在核心控件、面板与聊天气泡中的无障碍朗读体验，修复气泡朗读裁切并暴露整条消息快捷操作（`#230`、`#231`）；
+  - 跨后台与进程被杀场景同步 Android Live Updates 终态通知，彻底防止残留卡片；自动回收闲置 Mermaid WebView 释放内存。
+- **全栈安全加固、性能提速与多租户中继升级（Go 网关 / Hub / Relay / Web，`#224`–`#229`、`#234`）**：
+  - **`mgy-relay` v1.3.0 多租户隔离（`#234`）**：支持多租户隔离、按租户 SNI 证书、`SIGHUP` 热重载及只验签备用密钥 + `401` 响应式池刷新；
+  - **全链路安全审计闭环**：集中加固 Auth/E2EE/Hub/Proxy/Relay/Web 的 SSRF、WS/RPC 主机策略、OAuth state、SVG CSS 逃逸、Markdown 哨兵注入、Unix TOCTOU 与 FFmpeg/ZIP 边界限制；
+  - **核心热路径提速与并发修复**：`LocalizeMainJS` 提速 8.6 倍，优化 Swarm `304` 快路径与纯 Go SQLite 过滤；修复 UTF-8 产物标题截断乱码与嵌入 URI 解码，合并 `#224`–`#229` 并发竞态、Windows 日志轮转与推送通知竞态修复；
+  - **陈旧会话误告警、灵动岛残留轮询与进程识别补强（`#235`）**：堵住基线/过期历史会话误触发告警、灵动岛 `ExistingOnly` 经 Hub 转发误升格 Push-to-Start 及超 12h 僵尸会话重复轮询边界；排除 `agy --hub` 误判为独立 CLI 进程（含 Windows/POSIX 进程识别）；精简桌面端 18 语种 l10n 冗余词库、对齐 6 开关设置弹窗并过滤 Swarm 翻译噪音。
 
-### 📋 包含 `v1.3.9-beta.1` ~ `beta.5` 已引入的累计更新（较 `v1.3.8` 正式版）
-
-- **Antigravity `2.43.0` 全面适配**、**全端 20 语种统一本地化与 RTL 精修**、**多账号切换 / Windows 凭据 / Cockpit Tools SQLite 同步 / iOS 自动切号解码全链路修复（#211）**、**全链路静默 `/compact` 完成通知**、**桌面等待页防闪烁与「启动 Antigravity」按钮（#208）**、**`mgy cockpit remove` 与 `cockpit/cloudflare` 英文向导（#209 / #210）**；
-- **Apple Watch 零配对 iPhone 伴侣模式、原生 watchOS 独立端、表盘组件、20 语种本地化与 watchOS APNs（#200）**；
-- **7 款可自定义用户消息气泡配色方案（#206）**、**SF Symbols Style-C 文件图标统一**、**消除 iOS 误报 `(VPN)`**、**后台完成推送愈合** 与 **双数据目录重命名自驱逐修复（#207）**；
-- **Localhost 前端开发预览与网页元素拾取器**、**iOS 跨段自由划词与精简三项菜单**、**Android 原生选字栏引用/侧边追问**、**原生有道智云文本翻译 API（#205）**、**安装包直接下载**、**Antigravity 品牌「M」彩虹弹簧下拉刷新**、**多直连延迟择优与固定 LAN 防覆写**、**网关重启额度防冻结** 与 **大视频 E2EE 分块下载修复**；
-- **可选远程优雅停止 Antigravity（#203）**、**官方多架构 `mgy-relay` GHCR Docker 镜像（#204）**、**网关级免打扰时段**、**Auto-Compact 阈值自动压缩**、**内联 GitHub Actions CI 进度卡片**、**解锁 `/generative_ui`** 与 **Gemini Helium 四端适配**。
+> 同步完整包含 `v1.4.0-beta.1` 全量更新（灵动岛僵尸卡片根治 `#222`、通知/灵动岛权限同步 `#220`、长对话扩窗贴底 `#221` 与长富文本防栈溢出、下拉刷新彩虹「M」修复 `#219`、Option A+ 新手引导、智能翻译覆盖 `/btw` `#223` 等）。
 
 ### 📦 全端版本对照
 
-- **桌面/服务端网关 `mgy`**：`1.3.9-beta.6`
-- **自建中继镜像 `mgy-relay`**：`ghcr.io/ghsaimo/mgy-relay:beta` / `:v1.3.9-beta.6`（`linux/amd64` + `linux/arm64`）
-- **Android**：`1.3.9-beta.6`（`versionCode 106`）
-- **iOS / watchOS**：`1.3.9`（Build `134`，`MGYReleaseVersion = 1.3.9-beta.6`，最低支持 iOS 17.0 / watchOS 11.0）
-- **Web / PWA**：Service Worker `v238`
+- **桌面/服务端网关 `mgy`**：`1.4.0-beta.2`
+- **自建中继镜像 `mgy-relay`**：`ghcr.io/ghsaimo/mgy-relay:beta` / `:v1.4.0-beta.2`（`linux/amd64` + `linux/arm64`）
+- **Android**：`1.4.0-beta.2`（`versionCode 111`）
+- **iOS / watchOS**：`1.4.0`（Build `144`，`MGYReleaseVersion = 1.4.0-beta.2`，最低支持 iOS 17.0 / watchOS 11.0）
+- **Web / PWA**：Service Worker `v246`
 
 ---
 
-## 🇺🇸 English Release Notes
+## 🇺🇸 English Release Notes (`v1.4.0-beta.2`)
 
 > - **Permanent Beta Channel**: [`releases/tag/beta`](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta) — completely isolated from Stable (`/releases/latest`, Homebrew, WinGet, and stable in-app updaters).
-> - **Gateway CLI**: run `mgy update --beta` (run `mgy update` once `v1.3.9` Stable ships to return seamlessly to Stable).
-> - **Self-Hosted Relay Docker Image**: `ghcr.io/ghsaimo/mgy-relay:beta` (or `:v1.3.9-beta.6`, multi-arch `linux/amd64` + `linux/arm64`, isolated from `:latest`).
-> - **Android**: install `Multigravity-v1.3.9-beta.6.apk` below (same private release signing key, `versionCode=106`; beta builds auto-track rolling betas in-app and return to Stable automatically).
-> - **iOS / watchOS (`1.3.9 Build 134`)**: join **[TestFlight Public Beta](https://testflight.apple.com/join/YM7f4aSK)** (includes stall-free long-conversation push transitions, zero-pairing iPhone companion mode & watchOS APNs), or sideload `Multigravity-v1.3.9-beta.6-unsigned.ipa` below.
+> - **Gateway CLI**: run `mgy update --beta` (run `mgy update` once `v1.4.0` Stable ships to return seamlessly to Stable).
+> - **Self-Hosted Relay Docker Image**: `ghcr.io/ghsaimo/mgy-relay:beta` (or `:v1.4.0-beta.2`, multi-arch `linux/amd64` + `linux/arm64`, isolated from `:latest`).
+> - **Android**: install `Multigravity-v1.4.0-beta.2.apk` below (same private release signing key, `versionCode=111`; beta builds auto-track rolling betas in-app and return to Stable automatically).
+> - **iOS / watchOS (`1.4.0 Build 144`)**: join **[TestFlight Public Beta](https://testflight.apple.com/join/YM7f4aSK)** (`1.4.0` fast-track external testing unlocked), or sideload `Multigravity-v1.4.0-beta.2-unsigned.ipa` below.
 
-### ⚡ Highlights & Fixes New in `v1.3.9-beta.6`
+### 🔥 What's New & Fixed in `v1.4.0-beta.2` (since `v1.4.0-beta.1`)
 
-- **Eliminate iOS Push-Transition Stall on Long Conversations (iOS, #213)**:
-  - Introduces two-phase `ChatMessageWindow` entry (compact 12-row / 8 KB bootstrap slice on frame 0 around tail, bookmark, or unread anchor, expanding cleanly to the full 40-row / 64 KB window after transition settles with synchronous `CATransaction` bottom pinning and gesture-freeze deferral);
-  - Slices `cachedTimestampDecorations` to visible window rows, expands `MessageTimestampFormatter.dateCache` to 2048, removes duplicate synchronous `buildTurns` work during cached snapshot hydration, and prewarms tail Markdown parsing for the top 4 cached sessions on a `.utility` background queue.
-- **Prevent Automatic Folder Sort Revert & Purge Leaked Demo Paths (Go / iOS / Android, #212)**:
-  - Fixes custom folder ordering reverting automatically after sync/refresh and purges leaked demo workspace paths across gateway, iOS, and Android.
-- **Fix Cockpit Direct Account Switch, Unified Session Preservation & Desktop Quota Bar Relaunch (Go Gateway, #211)**:
-  - Parses Cockpit Tools' `token.granted_scopes` via `CockpitScopeList` (accepting both its native space-delimited JSON string and string arrays while re-serializing as a space-delimited string), restoring local direct native switches;
-  - Hardens the Cockpit WS `response.accounts_with_tokens` fallback so incomplete metadata no longer deletes or overwrites an active Cockpit-written `~/.gemini/antigravity-unified-session` and `gemini:antigravity-unified` credential slot;
-  - Captures and preserves strictly whitelisted loopback CDP launch flags (`--remote-debugging-port`, `--remote-debugging-address=127.0.0.1|localhost|::1`) from the Antigravity main process across account-switch restarts so Cockpit Tools' Composer (`5h | Week | tok/s`) quota bar stays attached.
-- **Apple Watch 5h/7d Quota Parsing, Multi-Account Overview & 20-Locale Sync (watchOS / iOS, #200)**:
-  - Fixes 5h/7d quota window parsing on watchOS, adds a multi-account overview, syncs language preferences between iPhone and Watch, and polishes all 20 locales.
-- **Self-Heal Auto-Title Translation on Desktop `.pbtxt` Disk-Ahead-of-Jetbox Race (Go Gateway, #214)**:
-  - Separates watcher-inferred `.pbtxt` title divergences into a self-healing tentative guard (`tentativeDiskEdits`) rather than permanently poisoning `ts.handled`, hardens `isDesktopDiskTitleUserEdit` against raw prompt fragments, and clears the tentative guard once an authentic upstream `summary` positively matches—while continuing to protect genuine manual Desktop renames (including during in-flight LLM calls and list-enrichment backfills).
-- **Cross-Platform UI Polish**:
-  - Fixes Android edge-to-edge dialog insets clipping bottom picker action buttons in `SidecarBrowserSheet`;
-  - Fixes top blank gap and refresh spinner flicker in iOS `McpSkillsSheet`;
-  - Removes the redundant built-in browser entry from the Tasks tab across iOS, Android, and Web.
+- **iOS 18+ Lock Screen & Control Center Controls (`#232`, iOS)**:
+  - Added native iOS 18+ Lock Screen and Control Center controls with `?gw=` multi-host deep-link routing; adapted iPad & compact widget layouts to `displaySize` and fixed ExtraLarge pane collapse.
+- **Home Quick-View Leading Layout, Project Aggregation & Quota Bar Long-Press Menu (iOS / Android / Web)**:
+  - Moved the bottom quick-view menu button to the left of the search bar across all three platforms, added Project Aggregation and floating Quick New Chat toggles, restored quota bar long-press menus (with permanent language-neutral host-title toggle and quota pace marker), made embedded gesture guides cache-first, and optically balanced onboarding vertical spacing.
+- **Hardened iOS Audio Session for Dictation & Voice Calls (iOS)**:
+  - Added an `AVAudioSession` fallback ladder, route-settle retry, and multi-channel downmix for reliable voice dictation and live voice calls across Bluetooth and external microphones.
+- **Apple Watch Session Context & Production Guard (watchOS)**:
+  - Added a readable session context view on watchOS and eliminated demo data leaks in production builds.
+- **Android Accessibility (`#230`, `#231`), Live Updates End-State Sync & Memory Reclamation (Android / Gateway)**:
+  - Improved TalkBack / screen-reader accessibility across core controls, panels, and chat bubbles with whole-message actions (`#230`, `#231`);
+  - Synced Android Live Updates end-states across backgrounding and process death, and reclaimed idle Mermaid WebViews to reduce memory footprint.
+- **Full-Stack Security Hardening, Performance Gains & Multi-Tenant Relay v1.3.0 (Gateway / Hub / Relay / Web, `#224`–`#229`, `#234`)**:
+  - **`mgy-relay` v1.3.0 Multi-Tenant Isolation (`#234`)**: Added multi-tenant isolation, per-tenant SNI certs, `SIGHUP` hot-reload, verify-only extra signing secrets, and reactive `401` pool refresh;
+  - **Comprehensive Security Audit Fixes**: Hardened SSRF, WS/RPC host policies, OAuth callback state, SVG CSS escape guards, Markdown sentinel protection, Unix no-follow TOCTOU, and FFmpeg/ZIP bounds across Auth/E2EE/Hub/Proxy/Relay/Web;
+  - **Performance & Concurrency Fixes**: Sped up `LocalizeMainJS` 8.6x, optimized Swarm `304` fast path and pure-Go SQLite filtering, fixed UTF-8 artifact title slicing mojibake and embed URI decoding, and resolved concurrency/notifier/Windows log-rotation fixes (`#224`–`#229`);
+  - **Stale-Session Notification, Live Activity & Process-Classification Hardening (`#235`)**: Closed residual stale-session alert, Hub `ExistingOnly` Live Activity push-to-start, and >12h zombie polling edge cases; excluded `agy --hub` from CLI process classification across POSIX/Windows; slimmed 18-locale desktop l10n dictionaries, aligned the 6-toggle desktop settings modal, and filtered Swarm translation noise.
 
-### 📋 Cumulative `v1.3.9-beta.1` – `beta.5` Changes Included (Since `v1.3.8` Stable)
-
-- **Antigravity `2.43.0` parity**, **unified 20-locale catalogs & RTL polish**, **end-to-end Windows account switching / Cockpit SQLite sync / iOS Auto-Switch decoding fixes (#211)**, **silent `/compact` completion alerts**, **flicker-free desktop waiting screen with "Start Antigravity" (#208)**, and **`mgy cockpit remove` / English CLI wizards (#209 / #210)**;
-- **Apple Watch zero-pairing iPhone companion mode, standalone watchOS app, complications, 20-locale localization & watchOS APNs (#200)**;
-- **7 customizable user message bubble color presets (#206)**, **SF Symbols Style-C file icons**, **iOS false-positive `(VPN)` fix**, **stuck `RUNNING` push reconciliation**, and **dual data-dir rename self-eviction fix (#207)**;
-- **Localhost dev-preview proxy & Web Element Picker**, **iOS cross-paragraph inline text selection with 3-action menu**, **Android Quote / Side Question toolbar**, **native Youdao Cloud translation API (#205)**, **installer downloads**, **Antigravity brand "M" rainbow spring pull-to-refresh**, **fastest multi-direct route election & pinned LAN protection**, **quota anti-freeze across restarts**, and **chunked relay stream writes**;
-- **Opt-in graceful remote Antigravity stop (#203)**, **official multi-arch `mgy-relay` GHCR Docker image (#204)**, **gateway-level Quiet Hours**, **Auto-Compact**, **inline GitHub Actions CI progress cards**, **`/generative_ui`**, and **Gemini Helium parity**.
+> Includes all cumulative changes from `v1.4.0-beta.1` (Live Activity zombie-card elimination `#222`, notification/LA permission sync `#220`, long-chat bottom pinning `#221`, balanced rich-text concat, pull-to-refresh "M" fix `#219`, Option A+ onboarding, and Smart Translation for `/btw` `#223`).
 
 ### 📦 Version Alignment
 
-- **Gateway `mgy`**: `1.3.9-beta.6`
-- **Self-Hosted Relay Image**: `ghcr.io/ghsaimo/mgy-relay:beta` / `:v1.3.9-beta.6` (`linux/amd64` + `linux/arm64`)
-- **Android**: `1.3.9-beta.6` (`versionCode 106`)
-- **iOS / watchOS**: `1.3.9` (Build `134`, `MGYReleaseVersion = 1.3.9-beta.6`, iOS 17.0+ / watchOS 11.0+)
-- **Web / PWA**: Service Worker `v238`
+- **Gateway `mgy`**: `1.4.0-beta.2`
+- **Self-Hosted Relay Docker**: `ghcr.io/ghsaimo/mgy-relay:beta` / `:v1.4.0-beta.2` (`linux/amd64` + `linux/arm64`)
+- **Android**: `1.4.0-beta.2` (`versionCode 111`)
+- **iOS / watchOS**: `1.4.0` (Build `144`, `MGYReleaseVersion = 1.4.0-beta.2`, iOS 17.0+ / watchOS 11.0+)
+- **Web / PWA**: Service Worker `v246`

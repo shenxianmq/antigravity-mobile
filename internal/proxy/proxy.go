@@ -197,6 +197,7 @@ type Proxy struct {
 	activeToken         string
 	dataDirScope        inspector.TargetScope
 	activeDataDir       string
+	activeIsCLI         bool
 	lastConnectedPID    int
 	lastConnectedPort   int
 	lastConnectedScheme string
@@ -370,6 +371,7 @@ type Proxy struct {
 	// /gateway/mcp/oauth/start (bounded map with 15m TTL) + shared proxy-less loopback HTTP client.
 	oauthLoopbackMu      sync.Mutex
 	oauthLoopbackTargets map[oauthLoopbackKey]time.Time
+	oauthLoopbackStates  map[oauthLoopbackKey]*oauthLoopbackStateBinding
 	oauthLoopbackNow     func() time.Time
 	oauthLoopbackClient  *http.Client
 
@@ -392,9 +394,10 @@ type Proxy struct {
 	smartRoute             smartRouteState
 	aiAssistRateGuard      aiAssistRateLimiter
 	builtinPrimaryRejected atomic.Bool
-	lsModelResponseHook    func(ctx context.Context, prompt, modelEnum string) (string, error)
-	titleWriteHook         func(ctx context.Context, cascadeID, title string) error
-	ciActions              githubActionsState
+	lsModelResponseHook        func(ctx context.Context, prompt, modelEnum string) (string, error)
+	titleWriteHook             func(ctx context.Context, cascadeID, title string) error
+	sideQuestionTitleWriteHook func(ctx context.Context, parentCascadeID, sideCascadeID, title string) error
+	ciActions                  githubActionsState
 }
 
 const activeUserStatusTTL = 30 * time.Second

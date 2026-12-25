@@ -907,62 +907,60 @@ function closeQuotaSheet() {
   }
 }
 
-let quotaQuickFilterMenuEl = null;
-let quotaQuickFilterCleanup = null;
+let quotaQuickSettingsMenuEl = null;
+let quotaQuickSettingsCleanup = null;
 
-function closeQuotaQuickFilterMenu() {
-  if (typeof quotaQuickFilterCleanup === "function") {
-    quotaQuickFilterCleanup();
-    quotaQuickFilterCleanup = null;
+function closeQuotaQuickSettingsMenu() {
+  if (typeof quotaQuickSettingsCleanup === "function") {
+    quotaQuickSettingsCleanup();
+    quotaQuickSettingsCleanup = null;
   }
-  if (quotaQuickFilterMenuEl) {
-    quotaQuickFilterMenuEl.remove();
-    quotaQuickFilterMenuEl = null;
+  if (quotaQuickSettingsMenuEl) {
+    quotaQuickSettingsMenuEl.remove();
+    quotaQuickSettingsMenuEl = null;
   }
 }
+window.closeQuotaQuickSettingsMenu = closeQuotaQuickSettingsMenu;
 
-function openQuotaQuickFilterMenu(anchorEl) {
+function openQuotaQuickSettingsMenu(anchorEl) {
   if (!anchorEl || typeof document === "undefined" || typeof document.createElement !== "function") return;
-  closeQuotaQuickFilterMenu();
+  window.closeHomeQuickViewMenu?.();
+  closeQuotaQuickSettingsMenu();
 
   const tr = (s) => (typeof t === "function" ? t(s) : s);
-  const isFilterOn = Boolean(window.WorkbenchPrefs?.filterOverflow?.());
-  const isGrouped = typeof window.getGroupByWorkspace === "function" ? Boolean(window.getGroupByWorkspace()) : false;
-  const isBranchOn = Boolean(window.WorkbenchPrefs?.branchBadge?.());
+  const isPaceOn = window.CompactModePrefs?.shouldShowWeeklyPaceCursor
+    ? Boolean(window.CompactModePrefs.shouldShowWeeklyPaceCursor())
+    : (() => {
+        try { return localStorage.getItem("mgy.weeklyPaceCursorEnabled") !== "0"; } catch (_) { return true; }
+      })();
 
   const menu = document.createElement("div");
-  menu.id = "quota-quick-filter-menu";
+  menu.id = "quota-quick-settings-menu";
   menu.className = "quota-quick-filter-menu";
   menu.setAttribute("role", "menu");
 
+  const checkSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
+  const paceSvg = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 14 4-4"></path><path d="M3.34 19a10 10 0 1 1 17.32 0"></path></svg>`;
+
   const items = [
     {
-      label: tr("列表分组"),
-      checked: isGrouped,
-      iconSvg: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>`,
+      label: tr("配额条匀速刻度针"),
+      checked: isPaceOn,
+      iconSvg: paceSvg,
       onToggle: () => {
-        window.setGroupByWorkspace?.(!isGrouped);
-      },
-    },
-    {
-      label: tr("状态筛选"),
-      checked: isFilterOn,
-      iconSvg: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon></svg>`,
-      onToggle: () => {
-        window.WorkbenchPrefs?.setFilterOverflow?.(!isFilterOn);
-      },
-    },
-    {
-      label: tr("分支标签"),
-      checked: isBranchOn,
-      iconSvg: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>`,
-      onToggle: () => {
-        window.WorkbenchPrefs?.setBranchBadge?.(!isBranchOn);
+        const next = !isPaceOn;
+        if (typeof window.CompactModePrefs?.setWeeklyPaceCursor === "function") {
+          window.CompactModePrefs.setWeeklyPaceCursor(next);
+        } else {
+          try { localStorage.setItem("mgy.weeklyPaceCursorEnabled", next ? "1" : "0"); } catch (_) {}
+          if (typeof currentCockpitQuotas !== "undefined" && currentCockpitQuotas) {
+            renderQuotaStatusBar(currentCockpitQuotas);
+          }
+          window.MgyUIPrefsSync?.patch?.({ weeklyPaceCursor: next });
+        }
       },
     },
   ];
-
-  const checkSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
 
   for (const item of items) {
     const btn = document.createElement("button");
@@ -984,37 +982,39 @@ function openQuotaQuickFilterMenu(anchorEl) {
     btn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      closeQuotaQuickFilterMenu();
+      closeQuotaQuickSettingsMenu();
       item.onToggle();
     });
     menu.appendChild(btn);
   }
 
   document.body.appendChild(menu);
-  quotaQuickFilterMenuEl = menu;
+  quotaQuickSettingsMenuEl = menu;
 
   const rect = anchorEl.getBoundingClientRect();
   const menuW = Math.max(menu.offsetWidth || 210, 210);
-  const menuH = menu.offsetHeight || 136;
+  const menuH = menu.offsetHeight || 56;
   const vw = window.innerWidth || 390;
   const vh = window.innerHeight || 844;
-  const left = Math.max(12, Math.min(rect.left, vw - menuW - 12));
+  const isRtl = document.documentElement?.dir === "rtl";
+  const preferredLeft = isRtl ? rect.right - menuW : rect.left;
+  const left = Math.max(12, Math.min(preferredLeft, vw - menuW - 12));
   const top = rect.bottom + 6 + menuH <= vh - 12 ? rect.bottom + 6 : Math.max(12, rect.top - menuH - 6);
   menu.style.left = `${Math.round(left)}px`;
   menu.style.top = `${Math.round(top)}px`;
 
   const onOutsidePointer = (e) => {
     if (!menu.contains(e.target)) {
-      closeQuotaQuickFilterMenu();
+      closeQuotaQuickSettingsMenu();
     }
   };
   const onKeyDown = (e) => {
     if (e.key === "Escape") {
-      closeQuotaQuickFilterMenu();
+      closeQuotaQuickSettingsMenu();
     }
   };
   const scrollWrap = document.getElementById("conversations-scroll-wrap");
-  const onScroll = () => closeQuotaQuickFilterMenu();
+  const onScroll = () => closeQuotaQuickSettingsMenu();
 
   let disposed = false;
   const attachTimer = setTimeout(() => {
@@ -1025,7 +1025,7 @@ function openQuotaQuickFilterMenu(anchorEl) {
     window.addEventListener("resize", onScroll, { passive: true });
   }, 0);
 
-  quotaQuickFilterCleanup = () => {
+  quotaQuickSettingsCleanup = () => {
     disposed = true;
     clearTimeout(attachTimer);
     document.removeEventListener("pointerdown", onOutsidePointer, true);
@@ -1034,6 +1034,7 @@ function openQuotaQuickFilterMenu(anchorEl) {
     window.removeEventListener("resize", onScroll);
   };
 }
+window.openQuotaQuickSettingsMenu = openQuotaQuickSettingsMenu;
 
 let _quotaModuleInitialized = false;
 function initQuotaModule() {
@@ -1071,13 +1072,13 @@ function initQuotaModule() {
         e?.stopPropagation?.();
         return;
       }
-      closeQuotaQuickFilterMenu();
+      closeQuotaQuickSettingsMenu();
       openQuotaSheet();
     });
     statusBar.addEventListener("contextmenu", (e) => {
       e?.preventDefault?.();
       cancelLongPress();
-      openQuotaQuickFilterMenu(statusBar);
+      openQuotaQuickSettingsMenu(statusBar);
     });
     statusBar.addEventListener("touchstart", (e) => {
       if (!e?.touches || e.touches.length !== 1) {
@@ -1094,7 +1095,7 @@ function initQuotaModule() {
         if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
           try { navigator.vibrate(12); } catch (_) {}
         }
-        openQuotaQuickFilterMenu(statusBar);
+        openQuotaQuickSettingsMenu(statusBar);
       }, 420);
     }, { passive: true });
     statusBar.addEventListener("touchmove", (e) => {

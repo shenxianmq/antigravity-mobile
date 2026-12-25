@@ -355,12 +355,11 @@ extension ChatView {
         if audioRecorder.isRecording {
             audioRecorder.cancelRecording()
         }
-        let permission = AVAudioSession.sharedInstance().recordPermission
-        switch permission {
+        switch AVAudioApplication.shared.recordPermission {
         case .granted:
             beginLiveVoiceCall()
         case .undetermined:
-            AVAudioSession.sharedInstance().requestRecordPermission { granted in
+            AVAudioApplication.requestRecordPermission { granted in
                 DispatchQueue.main.async {
                     if granted {
                         beginLiveVoiceCall()

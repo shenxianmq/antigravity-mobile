@@ -150712,126 +150712,126 @@
         }
       }
     },
-    "在首页长按配额条，也可快速开关「列表分组」「状态筛选」与「分支标签」。": {
+    "在首页点击搜索框左侧按钮，也可快速开关「列表分组」「状态筛选」「分支标签」「项目聚合」或查看「已归档」。": {
       "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "اضغط على الزر بجانب شريط البحث في الرئيسية لتبديل تجميع القائمة وتصفية الحالة وشارة الفرع وتجميع حسب المشروع بسرعة أو عرض المؤرشفة."
+          }
+        },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Halte auf der Startseite den Kontingentbalken gedrückt, um „Liste gruppieren“, „Statusfilter“ und „Branch-Badge“ schnell umzuschalten."
+            "value": "Tippe auf der Startseite auf die Schaltfläche links neben der Suchleiste, um „Liste gruppieren“, „Statusfilter“, „Branch-Badge“, „Projektfilter per Symbol“ schnell umzuschalten oder „Archiviert“ anzuzeigen."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Long-press the quota bar on Home to quickly toggle List Grouping, Status Filter, and Branch Badge."
+            "value": "Tap the button to the left of the search bar on Home to quickly toggle List Grouping, Status Filter, Branch Badge, Project Aggregation, or view Archived."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mantén pulsada la barra de cuota en Inicio para activar o desactivar rápidamente Agrupar lista, Filtro de estado e Insignia de rama."
+            "value": "Toca el botón a la izquierda de la barra de búsqueda en Inicio para alternar rápidamente Agrupar lista, Filtro de estado, Insignia de rama, Agrupación por proyecto o ver Archivadas."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Appuyez longuement sur la barre de quota sur l'accueil pour activer ou désactiver rapidement Regrouper la liste, Filtre d'état et Badge de branche."
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tekan lama bilah kuota di Beranda untuk mengaktifkan atau menonaktifkan Kelompokkan Daftar, Filter Status, dan Lencana Branch dengan cepat."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ホーム画面のクォータバーを長押しすると、「リストをグループ化」「ステータス絞り込み」「ブランチラベル」を素早く切り替えられます。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "홈 화면의 할당량 막대를 길게 누르면 ‘목록 그룹화’, ‘상태 필터’, ‘브랜치 배지’를 빠르게 켜고 끌 수 있어요."
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Mantenha pressionada a barra de cota na tela inicial para alternar rapidamente Agrupar lista, Filtro de status e Selo de branch."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Удерживайте шкалу квоты на главной, чтобы быстро переключать «Группировка списка», «Фильтр статуса» и «Метка ветки»."
-          }
-        },
-        "th": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "กดค้างที่แถบโควตาบนหน้าหลักเพื่อเปิดหรือปิด \"จัดกลุ่มรายการ\", \"ตัวกรองสถานะ\" และ \"ป้ายสาขา\" ได้อย่างรวดเร็ว"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ana ekranda kota çubuğuna uzun basarak Liste Gruplama, Durum Filtresi ve Dal Etiketi seçeneklerini hızla açıp kapatabilirsiniz."
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Nhấn giữ thanh hạn mức trên Trang chủ để bật/tắt nhanh Nhóm danh sách, Lọc trạng thái và Nhãn nhánh."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在首页长按配额条，也可快速开关「列表分组」「状态筛选」与「分支标签」。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在首頁長按額度條，也可快速開關「列表分組」「狀態篩選」與「分支標籤」。"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Tieni premuta la barra quota nella Home per attivare o disattivare rapidamente Raggruppamento elenco, Filtro stato e Badge Branch."
-          }
-        },
-        "pl": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Przytrzymaj pasek limitu na ekranie głównym, aby szybko przełączać Grupowanie listy, Filtr statusu i Etykietę Branch."
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "اضغط مطولاً على شريط الحصة في الشاشة الرئيسية لتبديل «تجميع القائمة» و«تصفية الحالة» و«شارة Branch» بسرعة."
-          }
-        },
-        "uk": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Утримуйте смужку квоти на головній, щоб швидко перемикати «Групування списку», «Фільтр статусів» і «Бейдж гілки»."
+            "value": "Touchez le bouton à gauche de la barre de recherche sur l'accueil pour activer ou désactiver rapidement Regrouper la liste, Filtre d'état, Badge de branche, Filtrage par icône projet ou afficher Archivées."
           }
         },
         "he": {
           "stringUnit": {
             "state": "translated",
-            "value": "לחיצה ארוכה על סרגל המכסה במסך הבית מאפשרת להפעיל או לכבות במהירות את \"קיבוץ רשימה\", \"סינון סטטוס\" ו\"תגית Branch\"."
+            "value": "הקש על הכפתור לצד שורת החיפוש במסך הבית כדי להפעיל או לכבות במהירות קיבוץ רשימה, סינון סטטוס, תגית ענף, קיבוץ לפי פרויקט או לצפות בפריטים בארכיון."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ketuk tombol di sisi kiri bilah pencarian di Beranda untuk mengalihkan Kelompokkan Daftar, Filter Status, Lencana Branch, Agregasi Proyek, atau melihat Diarsipkan dengan cepat."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tocca il pulsante a sinistra della barra di ricerca nella Home per attivare o disattivare rapidamente Raggruppamento elenco, Filtro di stato, Badge Branch, Aggregazione progetto o visualizzare Archiviate."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ホーム画面の検索バー左側のボタンをタップすると、「リストをグループ化」「ステータス絞り込み」「ブランチラベル」「プロジェクト集約」の切り替えや「アーカイブ済み」の表示ができます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "홈 화면 검색창 왼쪽 버튼을 눌러 목록 그룹화, 상태 필터, 브랜치 배지, 프로젝트 모아보기를 빠르게 전환하거나 보관됨을 볼 수 있습니다."
           }
         },
         "ms": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tekan lama bar kuota di Utama untuk menogol Pengumpulan Senarai, Penapis Status dan Lencana Cabang dengan pantas."
+            "value": "Ketik butang di sebelah kiri bar carian pada Utama untuk menogol Pengumpulan Senarai, Penapis Status, Lencana Cawangan, Kumpulan Projek atau melihat Diarkibkan dengan pantas."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dotknij przycisku po lewej stronie paska wyszukiwania na ekranie głównym, aby szybko przełączać „Grupowanie listy”, „Filtr statusu”, „Znacznik gałęzi”, „Agregacja projektu” lub wyświetlić „Zarchiwizowane”."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toque no botão à esquerda da barra de busca na tela inicial para alternar rapidamente Agrupar lista, Filtro de status, Selo de branch, Agregação de projeto ou ver Arquivada."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нажмите кнопку слева от строки поиска на главной, чтобы быстро переключать «Группировка списка», «Фильтр статуса», «Метка ветки», «Агрегация по проекту» или открыть «В архиве»."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "แตะปุ่มด้านซ้ายของแถบค้นหาในหน้าแรกเพื่อสลับ จัดกลุ่มรายการ, ตัวกรองสถานะ, ป้ายสาขา, รวมตามโปรเจกต์ หรือดู เก็บถาวรแล้ว ได้อย่างรวดเร็ว"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ana ekranda arama çubuğunun solundaki düğmeye dokunarak Liste Gruplama, Durum Filtresi, Dal Etiketi, Proje Toplama seçeneklerini hızla açıp kapatabilir veya Arşivlenenler bölümünü görüntüleyebilirsiniz."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Торкніться кнопки ліворуч від рядка пошуку на головному екрані, щоб швидко перемикати «Групування списку», «Фільтр стану», «Позначка гілки», «Агрегація за проєктом» або переглянути «В архіві»."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chạm vào nút bên trái thanh tìm kiếm ở Trang chủ để bật/tắt nhanh Nhóm danh sách, Lọc trạng thái, Nhãn nhánh, Gom theo dự án hoặc xem Đã lưu trữ."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在首页点击搜索框左侧按钮，也可快速开关「列表分组」「状态筛选」「分支标签」「项目聚合」或查看「已归档」。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在首頁點擊搜尋框左側按鈕，也可快速開關「列表分組」「狀態篩選」「分支標籤」「專案聚合」或查看「已封存」。"
           }
         }
       }
@@ -205488,126 +205488,126 @@
         }
       }
     },
-    "开启后，首页顶部大标题将直接显示当前活跃主机名称；仅保留 1 台主机时自动恢复为 Multigravity。": {
+    "开启后，首页顶部大标题将直接显示当前主机名称；关闭则显示 Multigravity。": {
       "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "عند التفعيل، يعرض العنوان الرئيسي في الصفحة الرئيسية اسم المضيف الحالي؛ وعند الإيقاف يعرض Multigravity."
+          }
+        },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Wenn aktiviert, zeigt der große Titel der Startseite den Namen des aktiven Hosts an. Bei nur noch 1 Host wird automatisch wieder Multigravity angezeigt."
+            "value": "Wenn aktiviert, zeigt der große Startseiten-Titel den aktuellen Hostnamen an; deaktiviert wird Multigravity angezeigt."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "When enabled, the Home large title displays the active host name. It automatically reverts to Multigravity when only 1 host remains."
+            "value": "When enabled, the Home large title displays the current host name; when disabled, it displays Multigravity."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Al activarlo, el título grande de Inicio muestra el nombre del equipo activo. Si solo queda 1 equipo, vuelve automáticamente a Multigravity."
+            "value": "Si está activado, el título grande de Inicio muestra el nombre del equipo actual; si está desactivado, muestra Multigravity."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Une fois activé, le grand titre de l'accueil affiche le nom de l'hôte actif. Il revient automatiquement à Multigravity lorsqu'il ne reste qu'un seul hôte."
-          }
-        },
-        "id": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Jika diaktifkan, judul besar di beranda menampilkan nama host aktif. Otomatis kembali ke Multigravity saat hanya tersisa 1 host."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "オンにすると、ホーム上部の大きなタイトルに現在接続中のホスト名が表示されます。ホストが1台のみになると自動的に Multigravity に戻ります。"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "켜면 홈 상단 큰 제목에 현재 활성 호스트 이름이 표시됩니다. 호스트가 1대만 남으면 자동으로 Multigravity로 복원됩니다."
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Quando ativado, o título grande da tela inicial exibe o nome do host ativo. Ele volta automaticamente para Multigravity quando restar apenas 1 host."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Если включено, крупный заголовок главного экрана показывает имя активного хоста. При наличии только 1 хоста автоматически возвращается Multigravity."
-          }
-        },
-        "th": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "เมื่อเปิดใช้งาน ชื่อหัวข้อใหญ่ด้านบนหน้าแรกจะแสดงชื่อโฮสต์ที่ใช้งานอยู่ และจะกลับมาเป็น Multigravity อัตโนมัติเมื่อเหลือเพียง 1 โฮสต์"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Açıldığında ana sayfa büyük başlığı etkin sunucunun adını gösterir. Yalnızca 1 sunucu kaldığında otomatik olarak Multigravity olarak geri döner."
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Khi bật, tiêu đề lớn ở đầu trang chủ sẽ hiển thị tên máy chủ đang hoạt động và tự động quay về Multigravity khi chỉ còn 1 máy chủ."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "开启后，首页顶部大标题将直接显示当前活跃主机名称；仅保留 1 台主机时自动恢复为 Multigravity。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "開啟後，首頁頂部大標題將直接顯示目前活躍主機名稱；僅保留 1 台主機時自動恢復為 Multigravity。"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Se attivo, il titolo grande della Home mostra il nome dell'host attivo. Torna automaticamente a Multigravity quando resta 1 solo host."
-          }
-        },
-        "pl": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Po włączeniu duży tytuł na ekranie głównym wyświetla nazwę aktywnego hosta. Gdy zostanie tylko 1 host, automatycznie wraca do Multigravity."
-          }
-        },
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "عند التفعيل، يعرض العنوان الكبير في الشاشة الرئيسية اسم المضيف النشط، ويعود تلقائياً إلى Multigravity عند بقاء مضيف واحد فقط."
-          }
-        },
-        "uk": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Коли увімкнено, великий заголовок на головній показує назву активного хоста. Якщо залишився лише 1 хост, автоматично повертається назва Multigravity."
+            "value": "Activé : le grand titre d'accueil affiche le nom de l'hôte actuel ; désactivé : il affiche Multigravity."
           }
         },
         "he": {
           "stringUnit": {
             "state": "translated",
-            "value": "כאשר אפשרות זו פעילה, הכותרת הראשית במסך הבית מציגה את שם המארח הפעיל. כשנותר מארח 1 בלבד, היא חוזרת אוטומטית ל-Multigravity."
+            "value": "כשהאפשרות פעילה, הכותרת הראשית במסך הבית מציגה את שם המארח הנוכחי; כשהיא כבויה, מוצג Multigravity."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saat aktif, judul besar Beranda menampilkan nama host saat ini; saat nonaktif, menampilkan Multigravity."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se attivo, il titolo grande della Home mostra il nome dell'host corrente; se disattivo, mostra Multigravity."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オンにするとホーム画面の大見出しに現在のホスト名を表示し、オフにすると Multigravity を表示します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "켜면 홈 상단 큰 제목에 현재 호스트 이름이 표시되며, 끄면 Multigravity가 표시됩니다."
           }
         },
         "ms": {
           "stringUnit": {
             "state": "translated",
-            "value": "Apabila didayakan, tajuk besar Utama memaparkan nama hos aktif. Ia kembali kepada Multigravity secara automatik apabila hanya 1 hos tinggal."
+            "value": "Apabila dihidupkan, tajuk besar Utama memaparkan nama hos semasa; apabila dimatikan, ia memaparkan Multigravity."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gdy włączone, duży tytuł ekranu głównego wyświetla nazwę bieżącego hosta; gdy wyłączone, wyświetla Multigravity."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quando ativado, o título grande da tela inicial exibe o nome do host atual; quando desativado, exibe Multigravity."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Если включено, крупный заголовок на главной показывает имя текущего хоста; если выключено — Multigravity."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เมื่อเปิด หัวข้อใหญ่บนหน้าแรกจะแสดงชื่อโฮสต์ปัจจุบัน หากปิดจะแสดง Multigravity"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Açıkken ana sayfa büyük başlığı mevcut sunucu adını gösterir; kapalıyken Multigravity gösterilir."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Якщо увімкнено, великий заголовок головної показує ім'я поточного хоста; якщо вимкнено — Multigravity."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Khi bật, tiêu đề lớn ở Trang chủ hiển thị tên máy chủ hiện tại; khi tắt, hiển thị Multigravity."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开启后，首页顶部大标题将直接显示当前主机名称；关闭则显示 Multigravity。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開啟後，首頁頂部大標題將直接顯示目前主機名稱；關閉則顯示 Multigravity。"
           }
         }
       }
@@ -451332,6 +451332,131 @@
         }
       }
     },
+    "6 小时": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "6 ساعات"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "6 Std."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "6 hours"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "6 horas"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "6 heures"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "6 שעות"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "6 jam"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "6 ore"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "6 時間"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "6시간"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "6 jam"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "6 godz."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "6 horas"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "6 часов"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "6 ชม."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "6 saat"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "6 год"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "6 giờ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "6 小时"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "6 小時"
+          }
+        }
+      }
+    },
     "30 分钟": {
       "extractionState": "manual",
       "localizations": {
@@ -455332,127 +455457,127 @@
         }
       }
     },
-    "如需改回权限，随时长按右上角工具按钮": {
+    "如需改回权限，随时点击顶部协作模式标签即可调整": {
       "extractionState": "manual",
       "localizations": {
         "ar": {
           "stringUnit": {
             "state": "translated",
-            "value": "اضغط مطولًا على أيقونة الأدوات بالأعلى في أي وقت لاستعادة الأذونات"
+            "value": "انقر على شارة وضع التعاون بالأعلى في أي وقت لاستعادة الأذونات"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Halte das Werkzeug-Symbol oben rechts gedrückt, um Rechte jederzeit zurückzusetzen"
+            "value": "Tippe oben jederzeit auf das Zusammenarbeits-Badge, um Rechte zurückzusetzen"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Long-press the top-right tools icon anytime to revert permissions"
+            "value": "Tap the top collaboration mode pill anytime to revert permissions"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mantén pulsado el icono de herramientas superior derecho para cambiar permisos"
+            "value": "Toca la etiqueta de colaboración superior en cualquier momento para cambiar permisos"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Maintenez l'icône d'outils en haut à droite pour rétablir les droits"
+            "value": "Touchez le badge de collaboration en haut à tout moment pour rétablir les droits"
           }
         },
         "he": {
           "stringUnit": {
             "state": "translated",
-            "value": "ניתן ללחוץ לחיצה ארוכה על סמל הכלים בפינה העליונה בכל עת להחזרת ההרשאות"
+            "value": "ניתן להקיש על תגית מצב השיתוף למעלה בכל עת להחזרת ההרשאות"
           }
         },
         "id": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tekan lama ikon alat di kanan atas kapan saja untuk mengembalikan izin"
+            "value": "Ketuk label mode kolaborasi di atas kapan saja untuk mengembalikan izin"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tieni premuta l'icona strumenti in alto a destra per ripristinare i permessi"
+            "value": "Tocca il badge di collaborazione in alto in qualsiasi momento per ripristinare i permessi"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "権限を戻すには右上のツールアイコンを長押ししてください"
+            "value": "権限を戻すには上部の協働モードラベルをいつでもタップしてください"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "권한을 되돌리려면 우측 상단 도구 아이콘을 길게 누르세요"
+            "value": "권한을 되돌리려면 상단의 협업 모드 라벨을 언제든 탭하세요"
           }
         },
         "ms": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tekan lama ikon alat di kanan atas bila-bila masa untuk kembalikan kebenaran"
+            "value": "Ketik label mod kerjasama di atas bila-bila masa untuk kembalikan kebenaran"
           }
         },
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Przytrzymaj ikonę narzędzi w prawym górnym rogu, aby przywrócić uprawnienia"
+            "value": "Dotknij etykiety trybu współpracy u góry w dowolnym momencie, aby przywrócić uprawnienia"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Segure o ícone de ferramentas no topo direito para alterar permissões"
+            "value": "Toque no rótulo de colaboração no topo quando quiser para alterar permissões"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Удерживайте значок инструментов сверху справа, чтобы вернуть права"
+            "value": "Нажмите на значок режима доступа сверху в любой момент, чтобы вернуть права"
           }
         },
         "th": {
           "stringUnit": {
             "state": "translated",
-            "value": "กดค้างปุ่มเครื่องมือมุมขวาบนได้ตลอดเวลาเพื่อเปลี่ยนสิทธิ์กลับ"
+            "value": "แตะป้ายโหมดร่วมมือด้านบนได้ตลอดเวลาเพื่อเปลี่ยนสิทธิ์กลับ"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "İzinleri geri almak için sağ üstteki araç simgesine uzun basın"
+            "value": "İzinleri geri almak için üstteki iş birliği etiketi üzerine istediğiniz zaman dokunun"
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Утримуйте значок інструментів угорі праворуч, щоб змінити права"
+            "value": "Торкніться мітки режиму доступу угорі будь-коли, щоб змінити права"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Nhấn giữ nút công cụ ở góc trên phải bất cứ lúc nào để đổi lại quyền"
+            "value": "Chạm nhãn chế độ cộng tác ở thanh trên bất cứ lúc nào để đổi lại quyền"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "如需改回权限，随时长按右上角工具按钮"
+            "value": "如需改回权限，随时点击顶部协作模式标签即可调整"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "如需改回權限，隨時長按右上角工具按鈕"
+            "value": "如需改回權限，隨時點擊頂部協作模式標籤即可調整"
           }
         }
       }
@@ -457580,127 +457705,127 @@
         }
       }
     },
-    "本会话工具与终端操作均强制弹到你的 App 确认；分享期间可随时在顶部切「仅围观」或「撤销」，也可长按右上角调整权限。": {
+    "本会话工具与终端操作均强制弹到你的 App 确认；分享期间可随时点击顶部「审批协作」调整权限，或切「仅围观」「撤销」。": {
       "extractionState": "manual",
       "localizations": {
         "ar": {
           "stringUnit": {
             "state": "translated",
-            "value": "تتطلب إجراءات الأدوات والطرفية موافقتك في التطبيق دائمًا؛ يمكنك التبديل بالأعلى إلى «عرض فقط» أو «إلغاء» في أي وقت، أو الضغط مطولًا على أيقونة الأدوات بالأعلى لتعديل الأذونات."
+            "value": "تتطلب إجراءات الأدوات والطرفية موافقتك في التطبيق دائمًا؛ أثناء المشاركة يمكنك النقر على «تعاون بموافقة» بالأعلى لتعديل الأذونات، أو التبديل إلى «عرض فقط» أو «إلغاء التفويض»."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tool- und Terminalaktionen müssen in deiner App bestätigt werden; wechsle oben jederzeit auf „Nur Ansicht“ oder „Widerrufen“, oder halte das Werkzeug-Symbol oben rechts für Rechte gedrückt."
+            "value": "Tool- und Terminalaktionen müssen in deiner App bestätigt werden; tippe während des Teilens oben auf „Mit Prüfung“ für Berechtigungen oder wechsle zu „Nur Ansicht“ / „Widerrufen“."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tool and terminal actions always require approval in your app; switch to View Only or Revoke at the top anytime, or long-press the top-right tools icon to change permissions."
+            "value": "Tool and terminal actions always require approval in your app; while sharing, tap \"Review\" at the top to adjust permissions, or switch to View Only / Revoke."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Las acciones de herramientas y terminal requerirán aprobación en tu app; cambia arriba a «Solo ver» o «Revocar» en cualquier momento, o mantén pulsado el icono de herramientas superior derecho."
+            "value": "Las acciones de herramientas y terminal requerirán aprobación en tu app; al compartir, toca «Con revisión» arriba para ajustar permisos o cambia a «Solo ver» / «Revocar»."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Les outils et commandes terminal exigent votre validation dans l'app ; passez en lecture seule ou révoquez en haut à tout moment, ou maintenez l'icône d'outils en haut à droite."
+            "value": "Les outils et commandes terminal exigent votre validation dans l'app ; pendant le partage, touchez « Validé » en haut pour ajuster les droits, ou passez en « Lecture » / « Révoquer »."
           }
         },
         "he": {
           "stringUnit": {
             "state": "translated",
-            "value": "פעולות כלים וטרמינל תמיד דורשות אישור באפליקציה שלך; ניתן לעבור למעלה ל-\"צפייה בלבד\" או \"ביטול\" בכל עת, או ללחוץ לחיצה ארוכה על סמל הכלים בפינה העליונה לשינוי הרשאות."
+            "value": "פעולות כלים וטרמינל תמיד דורשות אישור באפליקציה שלך; במהלך השיתוף ניתן להקיש על «באישור» למעלה לשינוי הרשאות, או לעבור ל-«צפייה בלבד» / «שלילה»."
           }
         },
         "id": {
           "stringUnit": {
             "state": "translated",
-            "value": "Aksi alat dan terminal wajib disetujui di aplikasi Anda; beralih ke «Hanya Lihat» atau «Cabut» di atas kapan saja, atau tekan lama ikon alat di kanan atas untuk ubah izin."
+            "value": "Aksi alat dan terminal wajib disetujui di aplikasi Anda; saat berbagi, ketuk «Perlu Tinjau» di atas untuk ubah izin, atau beralih ke «Hanya Lihat» / «Cabut»."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Azioni di strumenti e terminale richiedono conferma nella tua app; passa a «Solo vista» o «Revoca» in alto quando vuoi, oppure tieni premuto l'icona strumenti in alto a destra."
+            "value": "Azioni di strumenti e terminale richiedono conferma nella tua app; durante la condivisione tocca «Con approv.» in alto per cambiare i permessi, oppure passa a «Solo vista» / «Revoca»."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ツールや端末操作は必ずアプリで確認を求めます。共有中はいつでも上部で「閲覧のみ」や「取り消し」に切り替えられ、右上アイコンの長押しで権限変更も可能です。"
+            "value": "ツールや端末操作は必ずアプリで確認を求めます。共有中は上部の「承認協働」をタップして権限を変更でき、「閲覧のみ」や「取り消す」への切替も随時可能です。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "도구 및 터미널 작업은 반드시 앱에서 승인해야 합니다. 공유 중 언제든 상단에서 '보기 전용' 전환·'취소'를 하거나 우측 상단 아이콘을 길게 눌러 권한을 변경할 수 있습니다."
+            "value": "도구 및 터미널 작업은 반드시 앱에서 승인해야 합니다. 공유 중 상단의 '승인 협업'을 탭해 권한을 변경하거나 '보기 전용'·'철회'로 언제든 전환할 수 있습니다."
           }
         },
         "ms": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tindakan alat dan terminal wajib diluluskan dalam aplikasi anda; tukar ke «Lihat Sahaja» atau «Batal» di atas bila-bila masa, atau tekan lama ikon alat di kanan atas untuk ubah kebenaran."
+            "value": "Tindakan alat dan terminal wajib diluluskan dalam aplikasi anda; semasa berkongsi, ketik «Perlu Semak» di atas untuk ubah kebenaran, atau tukar ke «Lihat Sahaja» / «Batalkan»."
           }
         },
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Narzędzia i terminal wymagają zatwierdzenia w aplikacji; u góry możesz zawsze włączyć podgląd lub odwołać link, albo przytrzymać ikonę narzędzi w prawym górnym rogu."
+            "value": "Narzędzia i terminal wymagają zatwierdzenia w aplikacji; podczas udostępniania dotknij «Z zatwierdz.» u góry, aby zmienić uprawnienia, lub przełącz na «Podgląd» / «Cofnij dostęp»."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ações de ferramentas e terminal exigem aprovação no seu app; alterne para «Só ver» ou «Revogar» no topo quando quiser, ou segure o ícone de ferramentas no topo direito."
+            "value": "Ações de ferramentas e terminal exigem aprovação no seu app; ao compartilhar, toque em «Com revisão» no topo para ajustar permissões ou alterne para «Só ver» / «Revogar»."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Действия инструментов и терминала требуют подтверждения в приложении; сверху можно в любой момент включить «Просмотр» или «Отозвать», а долгим нажатием на значок сверху справа — сменить права."
+            "value": "Действия инструментов и терминала требуют подтверждения в приложении; во время доступа нажмите «С проверкой» сверху для смены прав или выберите «Просмотр» / «Отозвать»."
           }
         },
         "th": {
           "stringUnit": {
             "state": "translated",
-            "value": "การทำงานของเครื่องมือและเทอร์มินัลต้องรอคุณอนุมัติในแอป สามารถสลับเป็น «ดูอย่างเดียว» หรือ «ยกเลิก» ที่ด้านบนได้ตลอด หรือกดค้างปุ่มเครื่องมือมุมขวาบนเพื่อปรับสิทธิ์"
+            "value": "การทำงานของเครื่องมือและเทอร์มินัลต้องรอคุณอนุมัติในแอป ระหว่างแชร์แตะ «แบบอนุมัติ» ด้านบนเพื่อปรับสิทธิ์ หรือสลับเป็น «ดูอย่างเดียว» / «เพิกถอน» ได้ตลอด"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Araç ve terminal işlemleri uygulamanızda onay gerektirir; üstten istediğiniz zaman «Salt Okunur»a geçebilir veya iptal edebilir, sağ üstteki araç simgesine uzun basarak izinleri değiştirebilirsiniz."
+            "value": "Araç ve terminal işlemleri uygulamanızda onay gerektirir; paylaşım sırasında izinleri değiştirmek için üstteki «Onaylı» etiketine dokunun ya da «Salt Okunur» / «Geri Çek» seçin."
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Дії інструментів і термінала потребують підтвердження в застосунку; угорі можна будь-коли увімкнути «Перегляд» або «Відкликати», а тривалим натисканням значка вгорі праворуч — змінити права."
+            "value": "Дії інструментів і термінала потребують підтвердження в застосунку; під час доступу торкніться «Зі схваленням» угорі для зміни прав або виберіть «Перегляд» / «Відкликати»."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Thao tác công cụ và terminal luôn yêu cầu duyệt trên ứng dụng; có thể chuyển «Chỉ xem» hoặc «Thu hồi» ở thanh trên, hoặc nhấn giữ nút công cụ góc trên phải để đổi quyền."
+            "value": "Thao tác công cụ và terminal luôn yêu cầu duyệt trên ứng dụng; khi đang chia sẻ, chạm «Cần duyệt» ở thanh trên để đổi quyền, hoặc chuyển «Chỉ xem» / «Thu hồi»."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "本会话工具与终端操作均强制弹到你的 App 确认；分享期间可随时在顶部切「仅围观」或「撤销」，也可长按右上角调整权限。"
+            "value": "本会话工具与终端操作均强制弹到你的 App 确认；分享期间可随时点击顶部「审批协作」调整权限，或切「仅围观」「撤销」。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "本對話的工具與終端操作皆強制推送至你的 App 確認；分享期間可隨時在頂部切「僅瀏覽」或「撤銷」，也可長按右上角調整權限。"
+            "value": "本對話的工具與終端操作皆強制推送至你的 App 確認；分享期間可隨時點擊頂部「審核協作」調整權限，或切「僅瀏覽」「撤銷」。"
           }
         }
       }
@@ -482332,6 +482457,4491 @@
           "stringUnit": {
             "state": "translated",
             "value": "跟隨手錶系統"
+          }
+        }
+      }
+    },
+    "请求参数未通过网关校验": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Request parameters rejected by gateway"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ゲートウェイの引数検証に失敗しました"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İstek parametreleri ağ geçidi doğrulamasından geçemedi"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请求参数未通过网关校验"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請求參數未通過閘道驗證"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tham số yêu cầu không vượt qua kiểm tra của gateway"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "게이트웨이 매개변수 검증 실패"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parâmetros da solicitação rejeitados pelo gateway"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Параметры запроса не прошли проверку шлюза"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parámetros de solicitud rechazados por el gateway"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anfrageparameter vom Gateway abgelehnt"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paramètres de requête rejetés par le Gateway"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parameter permintaan ditolak oleh gateway"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "พารามิเตอร์คำขอไม่ผ่านการตรวจสอบของ Gateway"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parametri della richiesta rifiutati dal Gateway"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parametry żądania odrzucone przez Gateway"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "لم تجتز معاملات الطلب التحقق المحلي في Gateway"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Параметри запиту не пройшли перевірку шлюзу"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "פרמטרי הבקשה לא עברו אימות ב-Gateway"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parameter permintaan tidak melepasi pengesahan gateway"
+          }
+        }
+      }
+    },
+    "已连上电脑端 mgy 网关，但本次请求参数未通过网关本地校验（非 Antigravity 上游拒绝）。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connected to your mgy gateway, but the request parameters failed local gateway validation (not rejected by upstream Antigravity)."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PC の mgy ゲートウェイには接続済みですが、リクエスト引数がゲートウェイのローカル検証で拒否されました（Antigravity 上流の拒否ではありません）。"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bilgisayarınızdaki mgy ağ geçidine bağlanıldı ancak istek parametreleri yerel ağ geçidi doğrulamasından geçemedi (Antigravity tarafından reddedilmedi)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已连上电脑端 mgy 网关，但本次请求参数未通过网关本地校验（非 Antigravity 上游拒绝）。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已連上電腦端 mgy 閘道，但本次請求參數未通過閘道本地驗證（非 Antigravity 上游拒絕）。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đã kết nối với gateway mgy trên máy tính, nhưng tham số yêu cầu không vượt qua kiểm tra cục bộ của gateway (không phải do Antigravity từ chối)."
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "컴퓨터의 mgy 게이트웨이에 연결되었지만 요청 매개변수가 게이트웨이 로컬 검증을 통과하지 못했어요(Antigravity 업스트림 거부가 아님)."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conectado ao gateway mgy do computador, mas os parâmetros da solicitação falharam na validação local do gateway (não foi rejeitado pelo Antigravity)."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подключение к шлюзу mgy есть, но параметры запроса не прошли локальную проверку шлюза (отказ не со стороны Antigravity)."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conectado al gateway mgy del equipo, pero los parámetros de la solicitud no pasaron la validación local del gateway (no fue rechazado por Antigravity)."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mit dem mgy-Gateway verbunden, aber die Anfrageparameter haben die lokale Gateway-Prüfung nicht bestanden (nicht von Antigravity abgelehnt)."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connecté au Gateway mgy, mais les paramètres de la requête ont échoué à la validation locale du Gateway (non rejeté par Antigravity)."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terhubung ke gateway mgy di komputer, tetapi parameter permintaan gagal dalam validasi lokal gateway (bukan ditolak oleh Antigravity)."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เชื่อมต่อ Gateway mgy บนคอมพิวเตอร์แล้ว แต่พารามิเตอร์คำขอไม่ผ่านการตรวจสอบภายในของ Gateway (ไม่ใช่การปฏิเสธจาก Antigravity)"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connesso al Gateway mgy del computer, ma i parametri della richiesta non hanno superato la validazione locale del Gateway (non rifiutata da Antigravity)."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Połączono z Gateway mgy na komputerze, ale parametry żądania nie przeszły lokalnej walidacji Gateway (odrzucenie nie pochodzi z Antigravity)."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تم الاتصال بـ Gateway mgy على الكمبيوتر، لكن معاملات الطلب لم تجتز التحقق المحلي في Gateway (وليس رفضاً من Antigravity)."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Підключено до шлюзу mgy на комп'ютері, але параметри запиту не пройшли локальну перевірку шлюзу (це не відмова з боку Antigravity)."
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "החיבור ל-Gateway mgy במחשב הצליח, אך פרמטרי הבקשה לא עברו אימות מקומי ב-Gateway (הבקשה לא נדחתה על ידי Antigravity)."
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disambungkan ke gateway mgy pada komputer, tetapi parameter permintaan gagal pengesahan tempatan gateway (bukan ditolak oleh Antigravity)."
+          }
+        }
+      }
+    },
+    "该错误由电脑端 mgy 网关本地参数校验拦截，并非 Antigravity 服务端拒绝": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Blocked by local parameter validation in your mgy gateway, not rejected by Antigravity"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このエラーは PC の mgy ゲートウェイ側の引数検証によるもので、Antigravity サーバーの拒否ではありません"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu hata Antigravity sunucusundan değil, bilgisayarınızdaki mgy ağ geçidinin yerel parametre doğrulamasından kaynaklanır"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "该错误由电脑端 mgy 网关本地参数校验拦截，并非 Antigravity 服务端拒绝"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "該錯誤由電腦端 mgy 閘道本地參數驗證攔截，並非 Antigravity 服務端拒絕"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lỗi này do bộ kiểm tra tham số cục bộ của gateway mgy chặn lại, không phải do máy chủ Antigravity từ chối"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 오류는 Antigravity 서버 거부가 아니라 컴퓨터 mgy 게이트웨이의 로컬 매개변수 검증에서 차단된 것입니다"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este erro foi bloqueado pela validação local de parâmetros do gateway mgy, e não rejeitado pelo servidor Antigravity"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ошибка вызвана локальной проверкой параметров в шлюзе mgy, а не отказом сервера Antigravity"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este error se debe a la validación local de parámetros del gateway mgy, no a un rechazo del servidor Antigravity"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dieser Fehler stammt von der lokalen Parameterprüfung des mgy-Gateways und nicht von einer Ablehnung durch Antigravity"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cette erreur provient de la validation locale des paramètres du Gateway mgy, et non d'un refus du serveur Antigravity"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kesalahan ini berasal dari validasi parameter lokal di gateway mgy, bukan penolakan dari server Antigravity"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ข้อผิดพลาดนี้เกิดจากการตรวจสอบพารามิเตอร์ภายในของ Gateway mgy ไม่ใช่การปฏิเสธจากเซิร์ฟเวอร์ Antigravity"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questo errore è dovuto alla validazione locale dei parametri del Gateway mgy e non a un rifiuto del server Antigravity"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ten błąd wynika z lokalnej walidacji parametrów w Gateway mgy, a nie z odrzucenia przez serwer Antigravity"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "حدث هذا الخطأ بسبب التحقق المحلي من المعاملات في Gateway mgy، وليس رفضاً من خادم Antigravity"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Цю помилку спричинила локальна перевірка параметрів у шлюзі mgy, а не відмова сервера Antigravity"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "שגיאה זו נגרמה מאימות פרמטרים מקומי ב-Gateway mgy, ולא מדחייה מצד שרת Antigravity"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ralat ini berpunca daripada pengesahan parameter tempatan pada gateway mgy, bukan penolakan daripada pelayan Antigravity"
+          }
+        }
+      }
+    },
+    "请检查当前操作的参数、名称或表单内容是否合法，或在电脑端运行 mgy update 升级网关后重试": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check that the parameters, name, or form fields are valid, or run mgy update on your computer and try again"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在の操作の引数・名前・入力内容が正しいか確認するか、PC で mgy update を実行してゲートウェイを更新後に再試行してください"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Geçerli işlemin parametrelerini, adını veya form alanlarını kontrol edin ya da bilgisayarda mgy update çalıştırıp tekrar deneyin"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查当前操作的参数、名称或表单内容是否合法，或在电脑端运行 mgy update 升级网关后重试"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請檢查目前操作的參數、名稱或表單內容是否合法，或在電腦端執行 mgy update 升級閘道後重試"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kiểm tra xem tham số, tên hoặc nội dung biểu mẫu có hợp lệ không, hoặc chạy mgy update trên máy tính để cập nhật gateway rồi thử lại"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "현재 작업의 매개변수, 이름 또는 입력 내용이 올바른지 확인하거나 컴퓨터에서 mgy update로 게이트웨이를 업데이트한 뒤 다시 시도하세요"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verifique se os parâmetros, o nome ou os campos do formulário são válidos, ou execute mgy update no computador e tente novamente"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверьте корректность параметров, имени или полей формы, либо выполните mgy update на компьютере и повторите попытку"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comprueba que los parámetros, el nombre o los campos sean válidos, o ejecuta mgy update en tu equipo y vuelve a intentarlo"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prüfe, ob Parameter, Name oder Formularfelder gültig sind, oder führe mgy update auf dem Computer aus und versuche es erneut"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vérifiez que les paramètres, le nom ou les champs du formulaire sont valides, ou exécutez mgy update sur l'ordinateur puis réessayez"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Periksa apakah parameter, nama, atau isi formulir sudah valid, atau jalankan mgy update di komputer lalu coba lagi"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ตรวจสอบว่าพารามิเตอร์ ชื่อ หรือข้อมูลในแบบฟอร์มถูกต้อง หรือรัน mgy update บนคอมพิวเตอร์เพื่ออัปเดต Gateway แล้วลองใหม่"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verifica che i parametri, il nome o i campi del modulo siano validi, oppure esegui mgy update sul computer e riprova"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sprawdź, czy parametry, nazwa lub pola formularza są prawidłowe, albo uruchom mgy update na komputerze i spróbuj ponownie"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تحقق من صحة المعاملات أو الاسم أو حقول النموذج، أو شغّل mgy update على الكمبيوتر لتحديث Gateway ثم أعد المحاولة"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перевірте коректність параметрів, назви або полів форми, або виконайте mgy update на комп'ютері та повторіть спробу"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "בדוק שהפרמטרים, השם או שדות הטופס תקינים, או הרץ mgy update במחשב כדי לעדכן את ה-Gateway ונסה שוב"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Semak sama ada parameter, nama atau medan borang adalah sah, atau jalankan mgy update pada komputer dan cuba lagi"
+          }
+        }
+      }
+    },
+    "可展开下方技术详情查看网关返回的具体错误码与说明": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expand Technical Details below to inspect the exact gateway error code and message"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下の「技術詳細」を展開すると、ゲートウェイが返した具体的なエラーコードと説明を確認できます"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ağ geçidinin döndürdüğü kesin hata kodunu ve mesajı görmek için aşağıdaki Teknik Ayrıntılar bölümünü açın"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可展开下方技术详情查看网关返回的具体错误码与说明"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可展開下方技術詳情查看閘道回傳的具體錯誤碼與說明"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mở rộng Chi tiết kỹ thuật bên dưới để xem mã lỗi và thông báo cụ thể từ gateway"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "아래 기술 세부 정보를 펼쳐 게이트웨이가 반환한 정확한 오류 코드와 설명을 확인하세요"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expanda os Detalhes Técnicos abaixo para ver o código de erro exato e a mensagem retornada pelo gateway"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Разверните технические подробности ниже, чтобы увидеть точный код ошибки и сообщение шлюза"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Despliega los Detalles técnicos abajo para ver el código de error y el mensaje exacto del gateway"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klappe unten die technischen Details auf, um den genauen Fehlercode und die Meldung des Gateways zu sehen"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dépliez les détails techniques ci-dessous pour voir le code d'erreur et le message exacts du Gateway"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buka Detail Teknis di bawah untuk melihat kode kesalahan dan pesan spesifik dari gateway"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ขยายรายละเอียดทางเทคนิคด้านล่างเพื่อดูรหัสข้อผิดพลาดและข้อความที่ Gateway ส่งกลับมา"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Espandi i Dettagli tecnici qui sotto per vedere il codice di errore esatto e il messaggio restituito dal Gateway"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rozwiń Szczegóły techniczne poniżej, aby zobaczyć dokładny kod błędu i komunikat zwrócony przez Gateway"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "افتح التفاصيل التقنية أدناه لعرض رمز الخطأ والرسالة الدقيقة التي أعادها Gateway"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Розгорніть технічні деталі нижче, щоб переглянути точний код помилки та повідомлення шлюзу"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "הרחב את הפרטים הטכניים למטה כדי לצפות בקוד השגיאה המדויק ובהודעה שהחזיר ה-Gateway"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kembangkan Butiran Teknikal di bawah untuk melihat kod ralat dan mesej tepat yang dikembalikan oleh gateway"
+          }
+        }
+      }
+    },
+    "Antigravity 电脑端开源移动伴侣": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "رفيق مفتوح المصدر لـ Antigravity"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open-Source-Begleiter für Antigravity"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open-Source Companion for Antigravity"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compañero open source para Antigravity"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compagnon open source pour Antigravity"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "מלווה קוד פתוח עבור Antigravity"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pendamping Open-Source untuk Antigravity"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Companion open-source per Antigravity"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity 向けオープンソース連携アプリ"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity 오픈소스 모바일 컴패니언"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rakan Sumber Terbuka untuk Antigravity"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otwarty towarzysz mobilny dla Antigravity"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Companheiro open-source para Antigravity"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открытый мобильный клиент для Antigravity"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "คู่หูโอเพนซอร์สสำหรับ Antigravity"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity için Açık Kaynak Eşlikçi"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Відкритий мобільний компаньйон для Antigravity"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trợ thủ mã nguồn mở cho Antigravity"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity 电脑端开源移动伴侣"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity 電腦端開源行動伴侶"
+          }
+        }
+      }
+    },
+    "电脑端 mgy": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الحاسوب mgy"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desktop mgy"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desktop mgy"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escritorio mgy"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bureau mgy"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "מחשב mgy"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desktop mgy"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desktop mgy"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PC側 mgy"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "데스크톱 mgy"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Komputer mgy"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Komputer mgy"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desktop mgy"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ПК mgy"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "คอมพิวเตอร์ mgy"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Masaüstü mgy"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ПК mgy"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Máy tính mgy"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑端 mgy"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "電腦端 mgy"
+          }
+        }
+      }
+    },
+    "手机远程操控": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تحكم عن بُعد"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mobil-Steuerung"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Phone Remote"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Control móvil"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Contrôle mobile"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "שליטה מרחוק"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kontrol Seluler"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Controllo mobile"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スマホ遠隔操作"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "모바일 원격 제어"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kawalan Jauh"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zdalny telefon"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Controle móvel"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пульт в телефоне"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "คุมระยะไกล"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mobil Kontrol"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пульт у телефоні"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Điều khiển từ xa"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手机远程操控"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手機遠端操控"
+          }
+        }
+      }
+    },
+    "发给电脑 AI 一键安装网关": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "اطلب من AI الحاسوب التثبيت"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desktop-KI installieren lassen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ask Desktop AI to Install"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pedir a la IA del PC instalar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installer via l’IA du bureau"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "בקש מ-AI במחשב להתקין"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Minta AI Desktop Memasang"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fai installare all’IA del PC"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PCのAIに一括インストール依頼"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PC AI에게 원클릭 설치 요청"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Minta AI Komputer Pasang"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Poproś AI na komputerze"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pedir à IA do PC instalar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Попросить ИИ на ПК установить"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ให้ AI บนคอมติดตั้งให้"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Masaüstü AI ile Kur"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Попросити ШІ на ПК встановити"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nhờ AI máy tính cài nhanh"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发给电脑 AI 一键安装网关"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "傳給電腦 AI 一鍵安裝閘道"
+          }
+        }
+      }
+    },
+    "手动命令": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "أوامر"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CLI"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CLI"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CLI"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CLI"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "פקודות"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CLI"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CLI"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手動"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "수동 명령"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CLI"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CLI"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CLI"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CLI"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "คำสั่ง"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CLI"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CLI"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lệnh CLI"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手动命令"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手動指令"
+          }
+        }
+      }
+    },
+    "发送到电脑": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "إرسال إلى الحاسوب"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "An Computer senden"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send to Computer"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enviar al equipo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Envoyer à l’ordinateur"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "שלח למחשב"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kirim ke Komputer"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invia al computer"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PCへ送信"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "컴퓨터로 보내기"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hantar ke Komputer"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wyślij na komputer"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enviar ao computador"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отправить на ПК"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ส่งไปที่คอม"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bilgisayara Gönder"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Надіслати на ПК"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gửi tới máy tính"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "发送到电脑"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "傳送到電腦"
+          }
+        }
+      }
+    },
+    "电脑终端出码后扫码直连 · 不上传 OAuth 凭证": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "امسح QR للربط · تبقى OAuth محلية"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desktop-QR scannen · OAuth bleibt lokal"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scan desktop QR to pair · OAuth stays local"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escanea el QR · OAuth permanece local"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scannez le QR · OAuth reste local"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "סרוק QR לצימוד · OAuth נשאר מקומי"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pindai QR desktop · OAuth tetap lokal"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scansiona il QR · OAuth resta locale"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PCのQRをスキャンして接続 · OAuthはローカル保持"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "터미널 QR 스캔으로 연결 · OAuth 로컬 유지"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imbas QR desktop · OAuth kekal setempat"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zeskanuj QR · OAuth zostaje lokalnie"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escaneie o QR · OAuth fica local"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сканируйте QR · OAuth остаётся локально"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "สแกน QR เพื่อจับคู่ · OAuth อยู่บนเครื่อง"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QR kodu tara · OAuth yerelde kalır"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скануйте QR · OAuth лишається локально"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quét mã QR để ghép · OAuth giữ cục bộ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑终端出码后扫码直连 · 不上传 OAuth 凭证"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "電腦終端出碼後掃碼直連 · 不上傳 OAuth 憑證"
+          }
+        }
+      }
+    },
+    "体验离线演示": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "جرّب العرض التجريبي"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Offline-Demo testen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Try Offline Demo"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Probar demo sin conexión"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Essayer la démo hors ligne"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "נסה הדגמה לא מקוונת"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coba Demo Offline"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prova demo offline"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オフラインデモを試す"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "오프라인 데모 체험"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cuba Demo Luar Talian"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wypróbuj demo offline"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Testar demo offline"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Офлайн-демо"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ลองโหมดสาธิตออฟไลน์"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Çevrimdışı Demoyu Dene"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Спробувати офлайн-демо"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dùng thử demo ngoại tuyến"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "体验离线演示"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "體驗離線示範"
+          }
+        }
+      }
+    },
+    "无需电脑": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "بلا حاسوب"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ohne PC"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Computer"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin PC"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sans PC"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ללא מחשב"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tanpa PC"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Senza PC"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PC不要"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PC 불필요"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tanpa PC"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bez PC"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sem PC"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Без ПК"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ไม่ต้องใช้คอม"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PC Gerekmez"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Без ПК"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Không cần PC"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无需电脑"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無需電腦"
+          }
+        }
+      }
+    },
+    "GitHub 指南": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "دليل GitHub"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub-Guide"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub Guide"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guía GitHub"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guide GitHub"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "מדריך GitHub"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Panduan GitHub"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guida GitHub"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub ガイド"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub 가이드"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Panduan GitHub"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Poradnik GitHub"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guia GitHub"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Гид GitHub"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "คู่มือ GitHub"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub Rehberi"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Посібник GitHub"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hướng dẫn GitHub"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub 指南"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GitHub 指南"
+          }
+        }
+      }
+    },
+    "手动终端安装": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "التثبيت اليدوي عبر الطرفية"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manuelle Terminal-Installation"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manual Terminal Setup"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalación manual por terminal"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installation manuelle (Terminal)"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "התקנה ידנית במסוף"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalasi Manual Terminal"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installazione manuale da terminale"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手動ターミナル導入"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "수동 터미널 설치"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pemasangan Manual Terminal"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ręczna instalacja w terminalu"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalação manual no terminal"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ручная установка в терминале"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ติดตั้งผ่านเทอร์มินัลด้วยตนเอง"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manuel Terminal Kurulumu"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ручне встановлення в терміналі"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cài đặt thủ công qua Terminal"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手动终端安装"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手動終端安裝"
+          }
+        }
+      }
+    },
+    "在电脑终端粘贴并运行下方命令，即可安装并启动开源本地网关 mgy，终端将自动打印配对二维码。": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "شغّل الأمر أدناه في طرفية حاسوبك لتثبيت وتشغيل بوابة mgy مفتوحة المصدر وعرض رمز QR للربط تلقائياً."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Führe den folgenden Befehl im Terminal deines Computers aus, um das Open-Source-Gateway mgy zu starten und den Kopplungs-QR-Code anzuzeigen."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Run the command below in your computer's terminal to install and start the open-source mgy gateway and print your pairing QR code."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ejecuta el comando de abajo en la terminal de tu equipo para instalar e iniciar la pasarela open source mgy y mostrar el código QR de enlace."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exécutez la commande ci-dessous dans le terminal de votre ordinateur pour installer et démarrer la passerelle open source mgy et afficher le code QR."
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "הפעל את הפקודה למטה במסוף המחשב כדי להתקין ולהפעיל את שער הקוד הפתוח mgy ולהציג את קוד ה-QR לצימוד."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jalankan perintah di bawah pada terminal komputer untuk memasang dan memulai gateway open-source mgy serta menampilkan kode QR pemasangan."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esegui il comando qui sotto nel terminale del computer per installare e avviare il gateway open-source mgy e mostrare il codice QR di associazione."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PCのターミナルに下のコマンドを貼り付けて実行すると、オープンソースのローカルゲートウェイ mgy が起動し、ペアリング用QRコードが表示されます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "컴퓨터 터미널에 아래 명령을 붙여넣고 실행하면 오픈소스 로컬 게이트웨이 mgy가 설치·실행되며 페어링 QR 코드가 출력됩니다."
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jalankan arahan di bawah pada terminal komputer untuk memasang dan memulakan get laluan sumber terbuka mgy serta memaparkan kod QR gandingan."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Uruchom poniższe polecenie w terminalu komputera, aby zainstalować i uruchomić bramę open-source mgy oraz wyświetlić kod QR parowania."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Execute o comando abaixo no terminal do computador para instalar e iniciar o gateway open-source mgy e exibir o QR code de pareamento."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выполните команду ниже в терминале компьютера, чтобы установить и запустить открытый шлюз mgy и показать QR-код для привязки."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "วางและรันคำสั่งด้านล่างในเทอร์มินัลคอมพิวเตอร์เพื่อติดตั้งและเปิดเกตเวย์โอเพนซอร์ส mgy แล้วแสดงคิวอาร์โค้ดจับคู่"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Açık kaynaklı yerel mgy ağ geçidini kurup başlatmak ve eşleştirme QR kodunu yazdırmak için aşağıdaki komutu bilgisayar terminalinde çalıştırın."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Виконайте наведену команду в терміналі комп’ютера, щоб встановити та запустити відкритий шлюз mgy і показати QR-код для сполучення."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chạy lệnh bên dưới trong terminal máy tính để cài đặt và khởi chạy cổng mgy mã nguồn mở, mã QR ghép nối sẽ hiển thị tự động."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在电脑终端粘贴并运行下方命令，即可安装并启动开源本地网关 mgy，终端将自动打印配对二维码。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在電腦終端貼上並執行下方指令，即可安裝並啟動開源本地閘道 mgy，終端將自動顯示配對 QR Code。"
+          }
+        }
+      }
+    },
+    "电脑已出码？立即扫码配对": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "رمز QR جاهز؟ امسح الآن"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QR-Code bereit? Jetzt scannen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QR Code Ready? Scan Now"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿QR listo? Escanear ahora"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Code QR prêt ? Scanner maintenant"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "קוד ה-QR מוכן? סרוק עכשיו"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kode QR Siap? Pindai Sekarang"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QR pronto? Scansiona ora"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QRコードが出たらスキャンして接続"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QR 코드가 표시됐나요? 지금 스캔"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kod QR Sedia? Imbas Sekarang"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kod QR gotowy? Skanuj teraz"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QR pronto? Escanear agora"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QR-код готов? Сканировать"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ได้ QR แล้ว? สแกนเลย"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QR Kod Hazır mı? Şimdi Tara"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QR-код готовий? Сканувати"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đã có mã QR? Quét ngay"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑已出码？立即扫码配对"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "電腦已出碼？立即掃碼配對"
+          }
+        }
+      }
+    },
+    "离线演示模式 · 本地示例数据": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "وضع تجريبي · بيانات محلية"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Offline-Demo · Beispieldaten"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Offline Demo · Sample Data"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demo sin conexión · Datos de ejemplo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Démo hors ligne · Données d’essai"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "מצב הדגמה · נתונים לדוגמה"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demo Offline · Data Contoh"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demo offline · Dati di esempio"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オフラインデモ · サンプルデータ"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "오프라인 데모 · 샘플 데이터"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demo Luar Talian · Data Contoh"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demo offline · Przykładowe dane"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demo offline · Dados de exemplo"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Офлайн-демо · Пример данных"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "โหมดสาธิตออฟไลน์ · ข้อมูลตัวอย่าง"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Çevrimdışı Demo · Örnek Veriler"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Офлайн-демо · Тестові дані"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demo ngoại tuyến · Dữ liệu mẫu"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "离线演示模式 · 本地示例数据"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "離線示範模式 · 本地範例資料"
+          }
+        }
+      }
+    },
+    "连接电脑": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "اتصال"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verbinden"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conectar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connecter"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "חבר מחשב"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hubungkan"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connetti"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PC接続"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PC 연결"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sambung"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Połącz"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conectar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подключить"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เชื่อมต่อ"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bağlan"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Підключити"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kết nối"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连接电脑"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "連接電腦"
+          }
+        }
+      }
+    },
+    "查看电脑端安装指引": {
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "دليل التثبيت على الحاسوب"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desktop-Einrichtung anzeigen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Desktop Setup Guide"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guía de instalación en equipo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guide d’installation ordinateur"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "מדריך התקנה למחשב"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Panduan Instalasi Komputer"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guida installazione computer"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PC側の導入ガイドを見る"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "컴퓨터 설치 가이드 보기"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Panduan Pemasangan Komputer"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instrukcja instalacji na komputerze"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guia de instalação no computador"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Инструкция для компьютера"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ดูคู่มือติดตั้งบนคอมพิวเตอร์"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bilgisayar Kurulum Rehberi"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Інструкція для комп’ютера"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Xem hướng dẫn cài trên máy tính"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看电脑端安装指引"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "檢視電腦端安裝指引"
+          }
+        }
+      }
+    },
+    "当前暂无待审批操作": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "لا توجد موافقات معلّقة حالياً"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Derzeit keine ausstehenden Freigaben"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No pending approvals right now"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay aprobaciones pendientes ahora"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aucune approbation en attente"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "אין כרגע אישורים ממתינים"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tidak ada persetujuan tertunda saat ini"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessuna approvazione in sospeso"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在、承認待ちの操作はありません"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "현재 대기 중인 승인이 없습니다"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tiada kelulusan tertunda buat masa ini"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Brak oczekujących zatwierdzeń"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nenhuma aprovação pendente no momento"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет ожидающих подтверждений"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ไม่มีรายการรออนุมัติในขณะนี้"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Şu anda bekleyen onay yok"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Наразі немає запитів на підтвердження"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hiện không có yêu cầu chờ duyệt"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前暂无待审批操作"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前尚無待核准操作"
+          }
+        }
+      }
+    },
+    "当前暂无活跃会话": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "لا توجد جلسات نشطة حالياً"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Derzeit keine aktiven Sitzungen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No active sessions right now"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay sesiones activas ahora"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aucune session active pour le moment"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "אין כרגע הפעלות פעילות"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tidak ada sesi aktif saat ini"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessuna sessione attiva al momento"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在、アクティブなセッションはありません"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "현재 활성 세션이 없습니다"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tiada sesi aktif buat masa ini"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Brak aktywnych sesji"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nenhuma sessão ativa no momento"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет активных сессий"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ไม่มีเซสชันที่ใช้งานอยู่ในขณะนี้"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Şu anda aktif oturum yok"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Наразі немає активних сесій"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hiện không có phiên hoạt động nào"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前暂无活跃会话"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前尚無活躍對話"
+          }
+        }
+      }
+    },
+    "主机": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "المضيف"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Host"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Host"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Host"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hôte"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "מארח"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Host"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Host"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ホスト"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "호스트"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hos"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Host"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Host"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Хост"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "โฮสต์"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ana Bilgisayar"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Хост"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Máy chủ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主機"
+          }
+        }
+      }
+    },
+    "当前主机": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "المضيف الحالي"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aktueller Host"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current Host"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Host actual"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hôte actuel"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "המארח הנוכחי"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Host Saat Ini"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Host corrente"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在のホスト"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "현재 호스트"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hos Semasa"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bieżący host"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Host atual"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Текущий хост"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "โฮสต์ปัจจุบัน"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Geçerli Ana Bilgisayar"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Поточний хост"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Máy chủ hiện tại"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前主机"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前主機"
+          }
+        }
+      }
+    },
+    "选择目标主机": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "اختيار المضيف المستهدف"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ziel-Host auswählen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select Target Host"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seleccionar host de destino"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sélectionner l’hôte cible"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "בחר מארח יעד"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pilih Host Tujuan"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seleziona host di destinazione"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "対象ホストを選択"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "대상 호스트 선택"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pilih Hos Sasaran"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wybierz host docelowy"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Selecionar host de destino"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выбрать целевой хост"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เลือกโฮสต์เป้าหมาย"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hedef Ana Bilgisayarı Seç"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вибрати цільовий хост"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chọn máy chủ đích"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择目标主机"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選擇目標主機"
+          }
+        }
+      }
+    },
+    "指定控制按钮要切换的目标主机，默认跟随当前活跃主机。": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "اختر المضيف المستهدف لهذا الزر، أو اتبع المضيف النشط حالياً بشكل افتراضي."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wähle den Ziel-Host für dieses Steuerelement oder folge standardmäßig dem aktiven Host."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose which paired host this control targets, or follow the currently active host."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elige qué host emparejado abre este control o sigue al host activo actual."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choisissez l’hôte cible de cette commande, ou suivez l’hôte actif par défaut."
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "בחר את המארח המיועד לפקד זה, או עקוב אחר המארח הפעיל כברירת מחדל."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pilih host tujuan untuk kontrol ini, atau ikuti host aktif saat ini secara default."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scegli quale host abbinato aprire con questo controllo, oppure segui l’host attivo."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このコントロールが対象とするホストを指定します。デフォルトでは現在のアクティブなホストに従います。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 제어 버튼이 연결할 호스트를 선택합니다. 기본값은 현재 활성 호스트를 따릅니다."
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pilih hos sasaran untuk kawalan ini, atau ikut hos aktif semasa secara lalai."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wybierz docelowy host dla tego przycisku lub domyślnie używaj aktywnego hosta."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escolha qual host pareado este controle abrirá, ou siga o host ativo atual."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выберите целевой хост для этой кнопки или используйте текущий активный хост по умолчанию."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เลือกโฮสต์เป้าหมายสำหรับปุ่มควบคุมนี้ หรือใช้โฮสต์ที่ใช้งานอยู่ปัจจุบันเป็นค่าเริ่มต้น"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu denetimin hedefleyeceği ana bilgisayarı seçin veya varsayılan olarak etkin ana bilgisayarı izleyin."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Виберіть цільовий хост для цієї кнопки або використовуйте поточний активний хост за замовчуванням."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chọn máy chủ đích cho nút điều khiển này, hoặc mặc định theo máy chủ đang hoạt động."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指定控制按钮要切换的目标主机，默认跟随当前活跃主机。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指定控制按鈕要切換的目標主機，預設跟隨目前活躍主機。"
+          }
+        }
+      }
+    },
+    "打开待审批": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "فتح الموافقات المعلّقة"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ausstehende Freigaben öffnen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Pending Approvals"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir aprobaciones pendientes"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ouvrir les approbations"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "פתח אישורים ממתינים"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buka Persetujuan Tertunda"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apri approvazioni in sospeso"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "承認待ちを開く"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "대기 중인 승인 열기"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buka Kelulusan Tertunda"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otwórz oczekujące zatwierdzenia"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir aprovações pendentes"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть ожидания подтверждения"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เปิดรายการรออนุมัติ"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bekleyen Onayları Aç"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Відкрити очікування підтвердження"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mở mục chờ duyệt"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开待审批"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開啟待核准"
+          }
+        }
+      }
+    },
+    "打开 Multigravity 并直达下一条等待确认的 Agent 审批操作。": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يفتح Multigravity وينتقل مباشرة إلى موافقة الوكيل المعلّقة التالية."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öffnet Multigravity direkt bei der nächsten wartenden Agent-Freigabe."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Multigravity and jump straight to the next waiting Agent approval."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abre Multigravity directamente en la siguiente aprobación pendiente del agente."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ouvre Multigravity directement sur la prochaine approbation en attente de l’agent."
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "פותח את Multigravity ועובר ישירות לאישור ה-Agent הממתין הבא."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buka Multigravity dan langsung menuju persetujuan Agent berikutnya yang menunggu."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apre Multigravity direttamente sulla prossima approvazione dell’agent in attesa."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity を開き、次の承認待ち Agent 操作へ直接移動します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity를 열고 다음 대기 중인 Agent 승인 화면으로 바로 이동합니다."
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buka Multigravity dan terus ke kelulusan Agent seterusnya yang menunggu."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otwiera Multigravity bezpośrednio przy następnym oczekującym zatwierdzeniu agenta."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abre o Multigravity direto na próxima aprovação pendente do agente."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открывает Multigravity и сразу переходит к следующему ожидающему подтверждению агента."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เปิด Multigravity และไปยังรายการอนุมัติ Agent ที่รออยู่ถัดไปทันที"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity’yi açar ve sıradaki bekleyen ajan onayına doğrudan gider."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Відкриває Multigravity і одразу переходить до наступного запиту агента на підтвердження."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mở Multigravity và chuyển thẳng đến yêu cầu duyệt tiếp theo của Agent."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 Multigravity 并直达下一条等待确认的 Agent 审批操作。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開啟 Multigravity 並直達下一筆等待確認的 Agent 核准操作。"
+          }
+        }
+      }
+    },
+    "快速新建对话": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "محادثة جديدة سريعة"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schneller neuer Chat"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quick New Chat"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nuevo chat rápido"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nouvelle discussion rapide"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "צ׳אט חדש מהיר"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Obrolan Baru Cepat"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nuova chat rapida"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クイック新規チャット"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "빠른 새 대화"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sembang Baharu Pantas"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Szybki nowy czat"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Novo chat rápido"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Быстрый новый чат"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เริ่มแชตใหม่ด่วน"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hızlı Yeni Sohbet"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Швидкий новий чат"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tạo cuộc trò chuyện nhanh"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速新建对话"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速新建對話"
+          }
+        }
+      }
+    },
+    "打开 Multigravity 输入框，按默认工作区发起新对话或快捷指令。": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يفتح محرر Multigravity لبدء رسالة سريعة في مساحة العمل الافتراضية."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öffnet den Multigravity-Composer für einen schnellen Prompt im Standard-Workspace."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open the Multigravity composer to start a quick prompt in your default workspace."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abre el compositor de Multigravity para iniciar un prompt rápido en tu espacio predeterminado."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ouvre la zone de saisie Multigravity pour lancer un prompt rapide dans votre espace par défaut."
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "פותח את תיבת הקלט של Multigravity כדי להתחיל הנחיה מהירה בסביבת העבודה ברירת המחדל."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buka kolom input Multigravity untuk memulai prompt cepat di ruang kerja default."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apre l’editor di Multigravity per avviare un prompt rapido nel workspace predefinito."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity の入力画面を開き、デフォルトのワークスペースで新しいチャットを開始します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity 입력창을 열어 기본 워크스페이스에서 새 대화나 빠른 프롬프트를 시작합니다."
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buka ruang input Multigravity untuk memulakan prompt pantas di ruang kerja lalai."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otwiera pole wpisywania Multigravity, aby szybko rozpocząć zadanie w domyślnym obszarze roboczym."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abre o compositor do Multigravity para iniciar um prompt rápido no workspace padrão."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открывает поле ввода Multigravity для быстрого промпта в рабочем пространстве по умолчанию."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เปิดช่องป้อนข้อความ Multigravity เพื่อเริ่มคำสั่งด่วนในเวิร์กสเปซเริ่มต้น"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Varsayılan çalışma alanında hızlı bir istem başlatmak için Multigravity giriş alanını açar."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Відкриває поле введення Multigravity для швидкого запиту у стандартному робочому просторі."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mở khung nhập Multigravity để bắt đầu nhanh cuộc trò chuyện trong không gian làm việc mặc định."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 Multigravity 输入框，按默认工作区发起新对话或快捷指令。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開啟 Multigravity 輸入框，依預設工作區發起新對話或快捷指令。"
+          }
+        }
+      }
+    },
+    "使用默认工作区": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "استخدام مساحة العمل الافتراضية"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Standard-Workspace verwenden"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Default Workspace"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usar espacio predeterminado"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Utiliser l’espace par défaut"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "השתמש בסביבת העבודה ברירת המחדל"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gunakan Ruang Kerja Default"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usa workspace predefinito"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "デフォルトワークスペースを使用"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기본 워크스페이스 사용"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guna Ruang Kerja Lalai"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Użyj domyślnego obszaru roboczego"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usar workspace padrão"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Использовать пространство по умолчанию"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ใช้เวิร์กสเปซเริ่มต้น"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Varsayılan Çalışma Alanını Kullan"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Використовувати стандартний простір"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dùng không gian làm việc mặc định"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用默认工作区"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用預設工作區"
+          }
+        }
+      }
+    },
+    "打开活跃会话": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "فتح الجلسة النشطة"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aktive Sitzung öffnen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Active Session"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir sesión activa"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ouvrir la session active"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "פתח הפעלה פעילה"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buka Sesi Aktif"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apri sessione attiva"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アクティブなセッションを開く"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "활성 세션 열기"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buka Sesi Aktif"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otwórz aktywną sesję"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir sessão ativa"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть активную сессию"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เปิดเซสชันที่ใช้งานอยู่"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aktif Oturumu Aç"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Відкрити активну сесію"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mở phiên đang hoạt động"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开活跃会话"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開啟活躍對話"
+          }
+        }
+      }
+    },
+    "打开 Multigravity 并直达当前运行中或最近活跃的 Agent 会话。": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يفتح Multigravity وينتقل مباشرة إلى جلسة الوكيل قيد التشغيل أو الأحدث."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öffnet Multigravity direkt in der laufenden oder zuletzt aktiven Agent-Sitzung."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Multigravity and jump straight to the currently running or most recent active session."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abre Multigravity directamente en la sesión en ejecución o más reciente del agente."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ouvre Multigravity directement sur la session d’agent en cours ou la plus récente."
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "פותח את Multigravity ועובר ישירות להפעלת ה-Agent הרצה או הפעילה האחרונה."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buka Multigravity dan langsung menuju sesi Agent yang berjalan atau terbaru."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apre Multigravity direttamente nella sessione dell’agent in esecuzione o più recente."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity を開き、実行中または最新のアクティブな Agent セッションへ移動します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity를 열고 현재 실행 중이거나 최근 활성화된 Agent 세션으로 바로 이동합니다."
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buka Multigravity dan terus ke sesi Agent yang sedang berjalan atau terkini."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otwiera Multigravity bezpośrednio w uruchomionej lub ostatnio aktywnej sesji agenta."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abre o Multigravity direto na sessão em execução ou mais recente do agente."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открывает Multigravity и переходит к текущей запущенной или последней активной сессии агента."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เปิด Multigravity และไปยังเซสชัน Agent ที่กำลังทำงานหรือล่าสุดทันที"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity’yi açar ve çalışan ya da en son aktif ajan oturumuna gider."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Відкриває Multigravity і переходить до активної або останньої сесії агента."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mở Multigravity và chuyển thẳng đến phiên Agent đang chạy hoặc gần nhất."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 Multigravity 并直达当前运行中或最近活跃的 Agent 会话。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開啟 Multigravity 並直達目前執行中或最近活躍的 Agent 對話。"
+          }
+        }
+      }
+    },
+    "查看额度概览": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "فتح نظرة عامة على الحصة"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kontingentübersicht öffnen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Quota Overview"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir resumen de cuota"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ouvrir l’aperçu des quotas"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "פתח סקירת מכסה"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buka Ringkasan Kuota"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apri panoramica quota"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クォータ概要を開く"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "할당량 개요 열기"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buka Gambaran Kuota"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otwórz przegląd limitu"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir resumo de cota"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть обзор квот"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เปิดภาพรวมโควตา"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kota Özetini Aç"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Відкрити огляд квот"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mở tổng quan hạn mức"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看额度概览"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "檢視額度概覽"
+          }
+        }
+      }
+    },
+    "打开 Multigravity 账户与 5 小时 / 7 天额度监控面板。": {
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يفتح لوحة الحساب وحصة 5 ساعات / 7 أيام في Multigravity."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öffnet die Konto- und 5h-/7d-Kontingentübersicht in Multigravity."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open the Multigravity account and 5h / 7d quota overview sheet."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abre el panel de cuenta y cuota de 5h / 7d en Multigravity."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ouvre le panneau du compte et des quotas 5h / 7j dans Multigravity."
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "פותח את חלונית החשבון ומכסת 5 השעות / 7 הימים ב-Multigravity."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buka panel akun dan ringkasan kuota 5j / 7h di Multigravity."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apre il pannello account e quota 5h / 7g in Multigravity."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity のアカウントと 5時間 / 7日クォータ概要を開きます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity 계정 및 5시간 / 7일 할당량 개요 패널을 엽니다."
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buka panel akaun dan gambaran kuota 5j / 7h dalam Multigravity."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Otwiera panel konta i limitów 5h / 7d w Multigravity."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abre o painel de conta e cota de 5h / 7d no Multigravity."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открывает панель аккаунта и квот 5ч / 7д в Multigravity."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เปิดหน้าต่างบัญชีและโควตา 5 ชม. / 7 วันใน Multigravity"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity hesap ve 5s / 7g kota özet panelini açar."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Відкриває панель акаунта та квот 5г / 7д у Multigravity."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mở bảng tài khoản và hạn mức 5 giờ / 7 ngày trong Multigravity."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 Multigravity 账户与 5 小时 / 7 天额度监控面板。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開啟 Multigravity 帳戶與 5 小時 / 7 天額度監控面板。"
           }
         }
       }

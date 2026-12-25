@@ -264,8 +264,7 @@ extension ChatView {
             viewModel.errorMessage = String(localized: "无法构建语音识别连接")
             return
         }
-        let permission = AVAudioSession.sharedInstance().recordPermission
-        switch permission {
+        switch AVAudioApplication.shared.recordPermission {
         case .granted:
             dictationManager.start(
                 cascadeId: viewModel.cascadeId,
@@ -282,7 +281,7 @@ extension ChatView {
                 }
             )
         case .undetermined:
-            AVAudioSession.sharedInstance().requestRecordPermission { granted in
+            AVAudioApplication.requestRecordPermission { granted in
                 DispatchQueue.main.async {
                     if !granted {
                         showMicrophonePermissionAlert = true

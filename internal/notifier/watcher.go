@@ -15,6 +15,8 @@ import (
 const (
 	actionNotifyCooldown          = 20 * time.Second
 	pendingApprovalPollTTL        = 2 * time.Hour
+	staleWaitingApprovalMaxAge    = 6 * time.Hour
+	staleRunningSummaryMaxAge     = 12 * time.Hour
 	watcherAlertQueueSize         = 64
 	watcherAlertWorkers           = 4
 	watcherDetailFetchConcurrency = 4
@@ -27,6 +29,7 @@ const (
 type sessionTrackingState struct {
 	lastStatus            string
 	lastSteps             int
+	lastSummaryModNano    int64
 	runStartSteps         int
 	title                 string
 	waitingForBackground  bool
@@ -36,6 +39,10 @@ type sessionTrackingState struct {
 	swarmLastModNano      int64
 	pendingApprovalKey    string
 	pendingApprovalSince  time.Time
+	baselineWaiting       bool
+	baselineRunning       bool
+	baselineStaleRunning  bool
+	baselineStaleProbed   bool
 	failedApprovalKey     string
 	pendingApprovalRetry  bool
 	fetchRetryCount       int
@@ -43,6 +50,8 @@ type sessionTrackingState struct {
 	lastCacheGuardCheckAt time.Time
 	lastProgressAt        time.Time
 	lastProgressSig       string
+	lastStallAlertedSig   string
+	failedStallAlertSig   string
 	lastUpdated           time.Time
 	idleSince             time.Time
 }
@@ -50,19 +59,19 @@ type sessionTrackingState struct {
 // Watcher continuously monitors Antigravity sessions in the background
 // to detect when tasks complete or require user approvals.
 type Watcher struct {
-	mu                 sync.RWMutex
-	proxy              *proxy.Proxy
-	notifier           *Notifier
-	knownSessions      map[string]*sessionTrackingState
-	hasInitialSync     bool
-	initialSyncAt      time.Time
-	lastActivityAt     time.Time
-	onActivity         func(active bool)
-	alertCh            chan func()
-	running            bool
-	cacheGuardInterval time.Duration
-	stallThreshold     time.Duration
-	stallBgThreshold   time.Duration
+	mu                      sync.RWMutex
+	proxy                   *proxy.Proxy
+	notifier                *Notifier
+	knownSessions           map[string]*sessionTrackingState
+	hasInitialSync          bool
+	initialSyncAt           time.Time
+	lastActivityAt          time.Time
+	onActivity              func(active bool)
+	alertCh                 chan func()
+	running                 bool
+	cacheGuardInterval      time.Duration
+	stallThreshold          time.Duration
+	stallBgThreshold        time.Duration
 	swarmIdleGrace          time.Duration
 	softBgHoldTTL           time.Duration
 	autoCompactEvalInterval time.Duration
@@ -206,6 +215,36 @@ func NewWatcher(p *proxy.Proxy, n *Notifier) *Watcher {
 			}
 			return proxy.IsCompactTurnRunning(details, 0)
 		})
+		n.SetTrajectoryAlertGuard(func(details *proxy.TrajectoryDetails, approvalKey string) (bool, bool, bool) {
+			if details == nil || details.CascadeID == "" {
+				return false, false, false
+			}
+			w.mu.RLock()
+			st := w.knownSessions[details.CascadeID]
+			if st != nil {
+				staleRunning := st.baselineStaleRunning
+				retryArmed := st.pendingApprovalRetry
+				sameOrBaselineApproval := approvalKey != "" && !retryArmed &&
+					(st.pendingApprovalKey == approvalKey || st.baselineWaiting || st.baselineRunning)
+				stallAlerted := st.lastStallAlertedSig != ""
+				w.mu.RUnlock()
+				if staleRunning {
+					return true, true, true
+				}
+				if sameOrBaselineApproval {
+					return true, true, false
+				}
+				if stallAlerted {
+					return false, true, false
+				}
+				return false, false, false
+			}
+			w.mu.RUnlock()
+			if ts := latestTrajectoryStepTimestamp(details); !ts.IsZero() && w.now().Sub(ts) > staleWaitingApprovalMaxAge {
+				return true, true, true
+			}
+			return false, false, false
+		})
 		n.SetApprovalPendingVerifier(func(cascadeID, approvalKey string) (bool, *proxy.TrajectoryDetails) {
 			if proxy.IsCascadeDeletedOrEvicted(cascadeID) {
 				return false, nil
@@ -264,7 +303,7 @@ func (w *Watcher) IdleSince() (time.Time, bool) {
 		return time.Time{}, false
 	}
 	for _, st := range w.knownSessions {
-		if st.lastStatus == "CASCADE_RUN_STATUS_RUNNING" || st.waitingForBackground {
+		if (st.lastStatus == "CASCADE_RUN_STATUS_RUNNING" && !st.baselineStaleRunning) || st.waitingForBackground {
 			return time.Time{}, false
 		}
 	}
@@ -323,6 +362,33 @@ func (w *Watcher) dispatchLiveUpdate(details *proxy.TrajectoryDetails) {
 		return
 	}
 	w.notifier.EmitLiveUpdate(details)
+}
+
+// dispatchExistingLiveUpdate updates already-active Live Activities without ever emitting a
+// Push-to-Start ("start") event (used for baseline-seeded approvals, unchanged waiting prompts,
+// and frozen stalled sessions so dismissed cards never spontaneously resurrect).
+func (w *Watcher) dispatchExistingLiveUpdate(details *proxy.TrajectoryDetails) {
+	if details == nil || w.notifier == nil {
+		return
+	}
+	w.mu.RLock()
+	ch := w.alertCh
+	w.mu.RUnlock()
+	la := w.notifier.LiveActivity()
+	if ch == nil {
+		snap := *details
+		if la != nil && la.IsActive() {
+			la.SyncExistingFromDetails(context.Background(), &snap)
+		}
+		w.notifier.mu.RLock()
+		hook := w.notifier.hubExistingLiveUpdate
+		w.notifier.mu.RUnlock()
+		if hook != nil {
+			hook(&snap)
+		}
+		return
+	}
+	w.notifier.EmitExistingLiveUpdate(details)
 }
 
 // emitVoiceTaskReport schedules a fallback spoken report on any active /voice/ws session for
@@ -400,7 +466,7 @@ func (w *Watcher) Start(ctx context.Context) {
 	if alreadyRunning {
 		return
 	}
-	if !w.notifier.IsEnabled() && !w.notifier.HasLiveActivityTargets() && !w.notifier.CanActivateDynamically() && !w.hasPersistentCacheAudit() && !hasActivityHook {
+	if !w.notifier.IsEnabled() && !w.notifier.HasLiveEndTargets() && !w.notifier.CanActivateDynamically() && !w.hasPersistentCacheAudit() && !hasActivityHook {
 		return
 	}
 	w.mu.Lock()
@@ -600,10 +666,18 @@ type watcherDetailJob struct {
 	lastCacheGuardCheckAt    time.Time
 	lastProgressAt           time.Time
 	lastProgressSig          string
+	lastStallAlertedSig      string
 	isSideQuestion           bool
 	isWaitingForUser         bool
 	sideQuestionAdvanced     bool
 	retryPendingApproval     bool
+	summaryModNano           int64
+	prevSummaryModNano       int64
+	baselineWaiting          bool
+	baselineRunning          bool
+	baselineStaleRunning     bool
+	baselineStaleProbed      bool
+	summaryProgressed        bool
 }
 
 func approvalKeyForDetails(details *proxy.TrajectoryDetails) string {
@@ -639,6 +713,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 	}
 	summaries := snap.Summaries
 	runningSubagents := snap.RunningSubagents
+	waitingSubagents := snap.WaitingSubagents
 	swarmStates := snap.SwarmStates
 	archivedIDs := snap.ArchivedIDs
 	sideQuestionIDs := snap.SideQuestionIDs
@@ -667,7 +742,8 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 	}
 
 	// 1. Initial baseline synchronization:
-	// Record already-completed historical sessions so we don't spam notifications on startup.
+	// Record already-completed historical sessions and pre-existing waiting/stale states
+	// so we don't spam notifications on startup.
 	w.mu.Lock()
 	if !w.hasInitialSync {
 		var deferred []func()
@@ -675,24 +751,43 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			status, _ := s["status"].(string)
 			steps := extractStepCount(s["stepCount"])
 			title := extractTitle(s)
+			modNano := summaryModTimeNano(s)
 			sw := swarmStates[id]
 			summaryNotFullyIdle := extractSummaryBool(s, "notFullyIdle")
 			summaryBgTaskCount := extractStepCount(s["backgroundTaskCount"])
-			hasActiveChild := runningSubagents[id] || extractSummaryBool(s, "hasRunningSubagents") || (sw != nil && sw.IsActivelyWorking())
+			summaryHasRunningSubagents := extractSummaryBool(s, "hasRunningSubagents") && !isSummaryOlderThan(s, now, staleWaitingApprovalMaxAge)
+			hasActiveChild := runningSubagents[id] || waitingSubagents[id] || summaryHasRunningSubagents || (sw != nil && sw.IsActivelyWorking())
+			isWaitingForUser := extractSummaryWaitingForUser(s, status) || waitingSubagents[id] || status == "CASCADE_RUN_STATUS_BUSY"
 			isArchived := isArchivedSession(id, s)
 
-			if !isArchived && (status == "CASCADE_RUN_STATUS_RUNNING" || hasActiveChild || len(w.knownSessions) < 300) {
+			if !isArchived && (status == "CASCADE_RUN_STATUS_RUNNING" || hasActiveChild || isWaitingForUser || len(w.knownSessions) < 300) {
 				stEntry := &sessionTrackingState{
-					lastStatus:  status,
-					lastSteps:   steps,
-					title:       title,
-					lastUpdated: now,
+					lastStatus:         status,
+					lastSteps:          steps,
+					lastSummaryModNano: modNano,
+					title:              title,
+					lastUpdated:        now,
+				}
+				if status == "CASCADE_RUN_STATUS_RUNNING" {
+					if isSummaryOlderThan(s, now, staleRunningSummaryMaxAge) {
+						stEntry.baselineStaleRunning = true
+					} else if modNano > 0 {
+						// Pre-restart RUNNING session with known lastModifiedTime: silently seed any
+						// already-present PendingInteraction on the first detail probe instead of
+						// re-blasting on every gateway restart (real LS often omits waitingSteps while RUNNING).
+						stEntry.baselineRunning = true
+					}
+				}
+				if isWaitingForUser {
+					stEntry.baselineWaiting = true
 				}
 				if status != "CASCADE_RUN_STATUS_RUNNING" && hasActiveChild {
+					if !(waitingSubagents[id] && isSummaryOlderThan(s, now, staleWaitingApprovalMaxAge)) {
 					stEntry.waitingForBackground = true
 					stEntry.waitingBgSince = now
 					stEntry.wasWaitingSwarm = sw != nil && sw.HasSwarm && sw.LiveWorkerCount > 0
 					stEntry.swarmLastModNano = swarmStateModNano(sw)
+					}
 				}
 				w.knownSessions[id] = stEntry
 			}
@@ -755,7 +850,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		w.initialSyncAt = now
 		initialRunning := false
 		for _, st := range w.knownSessions {
-			if st.lastStatus == "CASCADE_RUN_STATUS_RUNNING" || st.waitingForBackground {
+			if (st.lastStatus == "CASCADE_RUN_STATUS_RUNNING" && !st.baselineStaleRunning) || st.waitingForBackground {
 				w.lastActivityAt = now
 				initialRunning = true
 				break
@@ -774,6 +869,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 	activitySeen := false
 	hasAlert := w.notifier.IsEnabled()
 	hasLive := w.notifier.HasLiveActivityTargets()
+	hasLiveEnd := w.notifier.HasLiveEndTargets()
 	hasCacheAudit := w.notifier.IsCacheMissMonitoringActive() && (hasAlert || hasLive || w.hasPersistentCacheAudit())
 
 	var jobs []watcherDetailJob
@@ -783,18 +879,22 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		status, _ := s["status"].(string)
 		steps := extractStepCount(s["stepCount"])
 		title := extractTitle(s)
+		modNano := summaryModTimeNano(s)
 		sw := swarmStates[id]
 		summaryNotFullyIdle := extractSummaryBool(s, "notFullyIdle")
 		summaryBgTaskCount := extractStepCount(s["backgroundTaskCount"])
-		hasSubagent := runningSubagents[id] || extractSummaryBool(s, "hasRunningSubagents") || (sw != nil && sw.IsActivelyWorking())
+		summaryHasRunningSubagents := extractSummaryBool(s, "hasRunningSubagents") && !isSummaryOlderThan(s, now, staleWaitingApprovalMaxAge)
+		hasSubagent := runningSubagents[id] || waitingSubagents[id] || summaryHasRunningSubagents || (sw != nil && sw.IsActivelyWorking())
 		isSideQ := sideQuestionIDs != nil && sideQuestionIDs[id]
-		isWaitingForUser := extractSummaryWaitingForUser(s, status)
+		isWaitingForUser := extractSummaryWaitingForUser(s, status) || waitingSubagents[id] || status == "CASCADE_RUN_STATUS_BUSY"
 
 		if isArchivedSession(id, s) {
 			var prevPendingKey string
+			var wasActive bool
 			w.mu.Lock()
 			if prev, exists := w.knownSessions[id]; exists {
 				prevPendingKey = prev.pendingApprovalKey
+				wasActive = (prev.lastStatus == "CASCADE_RUN_STATUS_RUNNING" && !prev.baselineStaleRunning) || prev.waitingForBackground || prev.pendingApprovalKey != ""
 				delete(w.knownSessions, id)
 			}
 			w.mu.Unlock()
@@ -805,7 +905,12 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 					_ = w.notifier.NotifyDismissApproval(cid, dismissKey)
 				})
 			}
-			if hasLive {
+			if wasActive && hasLiveEnd {
+				cid, dTitle, st := id, title, steps
+				_ = w.dispatchAlert(func() {
+					w.notifier.EmitLiveEndImmediate(context.Background(), cid, dTitle, "COMPLETED", st)
+				})
+			} else if hasLive {
 				if la := w.notifier.LiveActivity(); la != nil && la.HasStateForCascade(id) {
 					cid, dTitle, st := id, title, steps
 					_ = w.dispatchAlert(func() {
@@ -821,23 +926,51 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		freshPostSyncSideQ := false
 		if !exists {
 			// Do not re-insert unchanged idle/evicted historical sessions into knownSessions;
-			// track them once they transition to RUNNING, have active subagents/Swarm work,
-			// report waiting user input, or are newly created /btw side questions modified after startup.
+			// also skip stale (>6h) pre-existing waiting sessions discovered after startup
+			// (e.g. evicted past the 300-session cap or arriving via delayed cloud/remote bursts).
 			freshPostSyncSideQ = isSideQ && isSummaryModifiedAfter(s, w.initialSyncAt)
+			if isWaitingForUser && status != "CASCADE_RUN_STATUS_RUNNING" && isSummaryOlderThan(s, now, staleWaitingApprovalMaxAge) {
+				w.mu.Unlock()
+				continue
+			}
 			if status != "CASCADE_RUN_STATUS_RUNNING" && !hasSubagent && !isWaitingForUser && !freshPostSyncSideQ {
 				w.mu.Unlock()
 				continue
 			}
 			prev = &sessionTrackingState{
-				lastStatus:  "CASCADE_RUN_STATUS_INITIAL",
-				lastSteps:   0,
-				title:       title,
-				lastUpdated: now,
+				lastStatus:         "CASCADE_RUN_STATUS_INITIAL",
+				lastSteps:          0,
+				lastSummaryModNano: modNano,
+				title:              title,
+				lastUpdated:        now,
+			}
+			if status == "CASCADE_RUN_STATUS_RUNNING" && isSummaryOlderThan(s, now, staleRunningSummaryMaxAge) {
+				prev.baselineStaleRunning = true
 			}
 			w.knownSessions[id] = prev
 		}
 		prevStatus := prev.lastStatus
 		prevSteps := prev.lastSteps
+		prevSummaryModNano := prev.lastSummaryModNano
+		summaryProgressed := exists && (steps > prevSteps || (modNano > 0 && prevSummaryModNano > 0 && modNano > prevSummaryModNano))
+		prevBaselineWaiting := prev.baselineWaiting
+		if prevBaselineWaiting && ((status == "CASCADE_RUN_STATUS_RUNNING" && prevStatus != "CASCADE_RUN_STATUS_RUNNING") || summaryProgressed || !isWaitingForUser) {
+			prevBaselineWaiting = false
+			prev.baselineWaiting = false
+		}
+		prevBaselineRunning := prev.baselineRunning
+		if prevBaselineRunning && (summaryProgressed || status != "CASCADE_RUN_STATUS_RUNNING") {
+			prevBaselineRunning = false
+			prev.baselineRunning = false
+		}
+		prevBaselineStaleRunning := prev.baselineStaleRunning
+		prevBaselineStaleProbed := prev.baselineStaleProbed
+		if prevBaselineStaleRunning && summaryProgressed {
+			prevBaselineStaleRunning = false
+			prev.baselineStaleRunning = false
+			prevBaselineStaleProbed = false
+			prev.baselineStaleProbed = false
+		}
 		runStartSteps := prev.runStartSteps
 		if status == "CASCADE_RUN_STATUS_RUNNING" && prevStatus != "CASCADE_RUN_STATUS_RUNNING" {
 			runStartSteps = prevSteps
@@ -854,35 +987,45 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		lastCacheGuardCheckAt := prev.lastCacheGuardCheckAt
 		lastProgressAt := prev.lastProgressAt
 		lastProgressSig := prev.lastProgressSig
+		lastStallAlertedSig := prev.lastStallAlertedSig
+		if summaryProgressed {
+			lastStallAlertedSig = ""
+			prev.lastStallAlertedSig = ""
+		}
 
 		sideQuestionAdvanced := isSideQ && status != "CASCADE_RUN_STATUS_RUNNING" &&
 			(freshPostSyncSideQ || (exists && (steps > prevSteps || (prevStatus == "CASCADE_RUN_STATUS_INITIAL" && prevRetries > 0 && prevRetries <= 3))))
 		retryPendingApproval := exists && prev.pendingApprovalRetry && now.After(cooldownUntil)
+		waitingNeedsDetail := isWaitingForUser && !prevBaselineWaiting &&
+			!(prevBaselineStaleRunning && prevBaselineStaleProbed) &&
+			(prevPendingKey == "" || steps > prevSteps)
+		runningNeedsDetail := status == "CASCADE_RUN_STATUS_RUNNING" && (!prevBaselineStaleRunning || !prevBaselineStaleProbed)
 
-		if status == "CASCADE_RUN_STATUS_RUNNING" ||
+		if (status == "CASCADE_RUN_STATUS_RUNNING" && !prevBaselineStaleRunning) ||
 			(exists && steps > prevSteps) ||
-			(prevStatus == "CASCADE_RUN_STATUS_RUNNING" && status != "CASCADE_RUN_STATUS_RUNNING") ||
-			wasWaitingBg || hasSubagent || isWaitingForUser || sideQuestionAdvanced {
+			(prevStatus == "CASCADE_RUN_STATUS_RUNNING" && status != "CASCADE_RUN_STATUS_RUNNING" && !prevBaselineStaleRunning) ||
+			wasWaitingBg || hasSubagent || waitingNeedsDetail || sideQuestionAdvanced {
 			activitySeen = true
 		}
 
 		watchPendingApproval := prevPendingKey != "" &&
+			!(prevBaselineStaleRunning && prevBaselineStaleProbed) &&
 			(prevPendingSince.IsZero() || now.Sub(prevPendingSince) <= pendingApprovalPollTTL || status != prevStatus || steps != prevSteps)
 
 		hasVoice := proxy.IsVoiceCallActive(id)
 		hasAutoCompactInFlight, _, _ := w.proxy.AutoCompactInFlightInfo(id, now)
-		needsDetail := (hasAlert || hasLive || hasCacheAudit || hasVoice || hasAutoCompactInFlight) &&
-			(status == "CASCADE_RUN_STATUS_RUNNING" ||
+		needsDetail := (hasAlert || hasLive || hasLiveEnd || hasCacheAudit || hasVoice || hasAutoCompactInFlight) &&
+			(runningNeedsDetail ||
 				(prevStatus == "CASCADE_RUN_STATUS_RUNNING" && status != "CASCADE_RUN_STATUS_RUNNING") ||
 				wasWaitingBg ||
 				hasSubagent ||
 				watchPendingApproval ||
 				retryPendingApproval ||
-				(isWaitingForUser && (prevPendingKey == "" || steps > prevSteps)) ||
+				waitingNeedsDetail ||
 				sideQuestionAdvanced)
 
 		if !needsDetail {
-			if status == "CASCADE_RUN_STATUS_RUNNING" || hasSubagent {
+			if (status == "CASCADE_RUN_STATUS_RUNNING" && !prevBaselineStaleRunning) || hasSubagent {
 				runningCount++
 				prev.idleSince = time.Time{}
 				if status == "CASCADE_RUN_STATUS_RUNNING" && prevStatus != "CASCADE_RUN_STATUS_RUNNING" {
@@ -895,14 +1038,21 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			if status != "CASCADE_RUN_STATUS_RUNNING" && hasSubagent {
 				prev.waitingForBackground = true
 			}
-			if !exists || prevStatus != status || prevSteps != steps || status == "CASCADE_RUN_STATUS_RUNNING" || hasSubagent {
+			if !exists || prevStatus != status || prevSteps != steps || (status == "CASCADE_RUN_STATUS_RUNNING" && !prevBaselineStaleRunning) || hasSubagent {
 				prev.lastUpdated = now
 			}
-			if (status == "CASCADE_RUN_STATUS_RUNNING" || prevSteps != steps) && !hasAutoCompactInFlight {
+			if ((status == "CASCADE_RUN_STATUS_RUNNING" && !prevBaselineStaleRunning) || prevSteps != steps) && !hasAutoCompactInFlight {
 				w.proxy.ObserveAutoCompactUserProgress(id, steps)
+			}
+			if status != "CASCADE_RUN_STATUS_RUNNING" {
+				prev.baselineStaleRunning = false
+				prev.baselineStaleProbed = false
 			}
 			prev.lastStatus = status
 			prev.lastSteps = steps
+			if modNano > 0 {
+				prev.lastSummaryModNano = modNano
+			}
 			if title != "" && title != MsgUntitledSession {
 				prev.title = title
 			}
@@ -937,10 +1087,18 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			lastCacheGuardCheckAt:    lastCacheGuardCheckAt,
 			lastProgressAt:           lastProgressAt,
 			lastProgressSig:          lastProgressSig,
+			lastStallAlertedSig:      lastStallAlertedSig,
 			isSideQuestion:           isSideQ,
 			isWaitingForUser:         isWaitingForUser,
 			sideQuestionAdvanced:     sideQuestionAdvanced,
 			retryPendingApproval:     retryPendingApproval,
+			summaryModNano:           modNano,
+			prevSummaryModNano:       prevSummaryModNano,
+			baselineWaiting:          prevBaselineWaiting,
+			baselineRunning:          prevBaselineRunning,
+			baselineStaleRunning:     prevBaselineStaleRunning,
+			baselineStaleProbed:      prevBaselineStaleProbed,
+			summaryProgressed:        summaryProgressed,
 		})
 	}
 
@@ -961,6 +1119,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		title      string
 		steps      int
 		pendingKey string
+		wasActive  bool
 	}
 	var orphanChecks []orphanPendingCheck
 	var evictedKnown []evictedKnownSession
@@ -973,17 +1132,18 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			delete(w.knownSessions, id)
 			continue
 		}
+		isActive := (st.lastStatus == "CASCADE_RUN_STATUS_RUNNING" && !st.baselineStaleRunning) || st.waitingForBackground
 		if proxy.IsCascadeDeletedOrEvicted(id) {
 			evictedKnown = append(evictedKnown, evictedKnownSession{
 				id:         id,
 				title:      st.title,
 				steps:      st.lastSteps,
 				pendingKey: st.pendingApprovalKey,
+				wasActive:  isActive || st.pendingApprovalKey != "",
 			})
 			delete(w.knownSessions, id)
 			continue
 		}
-		isActive := st.lastStatus == "CASCADE_RUN_STATUS_RUNNING" || st.waitingForBackground
 		if st.pendingApprovalKey == "" && !isActive {
 			continue
 		}
@@ -1002,7 +1162,12 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			cid, dismissKey := ev.id, ev.pendingKey
 			_ = w.dispatchAlert(func() { _ = w.notifier.NotifyDismissApproval(cid, dismissKey) })
 		}
-		if hasLive {
+		if ev.wasActive && hasLiveEnd {
+			cid, dTitle, stSteps := ev.id, ev.title, ev.steps
+			_ = w.dispatchAlert(func() {
+				w.notifier.EmitLiveEndImmediate(context.Background(), cid, dTitle, "CANCELLED", stSteps)
+			})
+		} else if hasLive {
 			if la := w.notifier.LiveActivity(); la != nil && la.HasStateForCascade(ev.id) {
 				cid, dTitle, stSteps := ev.id, ev.title, ev.steps
 				_ = w.dispatchAlert(func() {
@@ -1017,13 +1182,11 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 				cid, dismissKey := oc.id, oc.pendingKey
 				_ = w.dispatchAlert(func() { _ = w.notifier.NotifyDismissApproval(cid, dismissKey) })
 			}
-			if hasLive {
-				if la := w.notifier.LiveActivity(); la != nil && la.HasStateForCascade(oc.id) {
-					cid, dTitle, stSteps := oc.id, oc.title, oc.steps
-					_ = w.dispatchAlert(func() {
-						la.EndSessionImmediate(context.Background(), cid, dTitle, "CANCELLED", stSteps)
-					})
-				}
+			if hasLiveEnd {
+				cid, dTitle, stSteps := oc.id, oc.title, oc.steps
+				_ = w.dispatchAlert(func() {
+					w.notifier.EmitLiveEndImmediate(context.Background(), cid, dTitle, "CANCELLED", stSteps)
+				})
 			}
 			w.mu.Lock()
 			if st, ok := w.knownSessions[oc.id]; ok && st == oc.prev {
@@ -1063,13 +1226,11 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 					cid, dismissKey := oc.id, oc.pendingKey
 					_ = w.dispatchAlert(func() { _ = w.notifier.NotifyDismissApproval(cid, dismissKey) })
 				}
-				if hasLive {
-					if la := w.notifier.LiveActivity(); la != nil && la.HasStateForCascade(oc.id) {
-						cid, dTitle, stSteps := oc.id, oc.title, oc.steps
-						_ = w.dispatchAlert(func() {
-							la.EndSessionImmediate(context.Background(), cid, dTitle, "CANCELLED", stSteps)
-						})
-					}
+				if hasLiveEnd {
+					cid, dTitle, stSteps := oc.id, oc.title, oc.steps
+					_ = w.dispatchAlert(func() {
+						w.notifier.EmitLiveEndImmediate(context.Background(), cid, dTitle, "CANCELLED", stSteps)
+					})
 				}
 			} else if retries > 3 && oc.pendingKey != "" && hasAlert {
 				cid, dismissKey := oc.id, oc.pendingKey
@@ -1198,6 +1359,11 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		nextCacheGuardCheckAt := job.lastCacheGuardCheckAt
 		nextProgressAt := job.lastProgressAt
 		nextProgressSig := job.lastProgressSig
+		nextStallAlertedSig := job.lastStallAlertedSig
+		nextBaselineWaiting := job.baselineWaiting
+		nextBaselineRunning := job.baselineRunning
+		nextBaselineStaleRunning := job.baselineStaleRunning
+		nextBaselineStaleProbed := job.baselineStaleProbed
 		compactTurnHandled := false
 		progressSignals := CascadeProgressSignals{
 			HasRunningSubagents: job.hasSubagent,
@@ -1292,7 +1458,10 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		}
 
 		if status == "CASCADE_RUN_STATUS_RUNNING" {
+			staleZombieRunning := nextBaselineStaleRunning && !job.summaryProgressed
+			if !staleZombieRunning {
 			runningCount++
+			}
 			nextWaitingBg = false
 			nextWaitingBgSince = time.Time{}
 			nextRetries = 0
@@ -1301,6 +1470,9 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			nextWasWaitingSwarm = job.swarmState != nil && job.swarmState.LiveWorkerCount > 0 &&
 				(job.swarmState.IsActivelyWorking() || job.swarmState.IsRecentlyActive(now, swarmRecentActivityWindow))
 			if fetchErr == nil && details != nil {
+				if staleZombieRunning {
+					nextBaselineStaleProbed = true
+				}
 				curPendingKey := approvalKeyForDetails(details)
 				if curPendingKey == "" && job.prevPendingApprovalKey != "" {
 					if hasAlert {
@@ -1310,36 +1482,93 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 						})
 					}
 				}
-				setPending(curPendingKey)
-				if hasLive && !w.isCompactRunning(id, details, job.runStartSteps, now) {
-					w.dispatchLiveUpdate(details)
-				}
-				if hasActiveInteraction(details) {
-					cid, dTitle, pi := id, details.Title, details.PendingInteraction
-					w.emitVoiceTaskReport(cid, "action", dTitle, title, proxy.ExtractVoiceActionSummary(pi), details.TotalSteps, approvalKeyForDetails(details))
-					if hasAlert && now.After(job.cooldownUntil) {
-						pState := prev
-						_ = w.dispatchAlert(func() {
-							if nErr := w.notifier.NotifyAction(cid, dTitle, pi); nErr != nil {
+				seededBaselineApproval := false
+				unchangedPendingApproval := false
+				if curPendingKey == "" {
+					setPending("")
+					clearApprovalRetry()
+					nextBaselineWaiting = false
+					nextBaselineRunning = false
+				} else if (nextBaselineWaiting || nextBaselineRunning || staleZombieRunning) && !job.summaryProgressed {
+					// Pre-existing approval from startup/stale baseline: silently seed pendingApprovalKey
+					// so neither startup nor subsequent 2h ticks re-push the historical approval.
+					setPending(curPendingKey)
+					nextBaselineWaiting = false
+					nextBaselineRunning = false
+					seededBaselineApproval = true
+				} else if curPendingKey != job.prevPendingApprovalKey || job.retryPendingApproval {
+					setPending(curPendingKey)
+					nextBaselineRunning = false
+					if hasActiveInteraction(details) {
+						cid, dTitle, pi := id, details.Title, details.PendingInteraction
+						w.emitVoiceTaskReport(cid, "action", dTitle, title, proxy.ExtractVoiceActionSummary(pi), details.TotalSteps, curPendingKey)
+						if hasAlert {
+							if now.After(job.cooldownUntil) {
+								pState := prev
 								w.mu.Lock()
-								pState.actionRetryAfter = w.now().Add(actionNotifyCooldown)
+								pState.pendingApprovalRetry = false
+								w.mu.Unlock()
+								if !w.dispatchAlert(func() {
+									if nErr := w.notifier.NotifyAction(cid, dTitle, pi); nErr != nil {
+										w.mu.Lock()
+										pState.pendingApprovalRetry = true
+										pState.actionRetryAfter = w.now().Add(actionNotifyCooldown)
+										w.mu.Unlock()
+									}
+								}) {
+									w.mu.Lock()
+									pState.pendingApprovalRetry = true
+									w.mu.Unlock()
+								}
+							} else {
+								w.mu.Lock()
+								prev.pendingApprovalRetry = true
 								w.mu.Unlock()
 							}
-						})
+						}
+					} else if hasActiveProceed(details) {
+						cid, dTitle, totalSteps := id, details.Title, details.TotalSteps
+						w.emitVoiceTaskReport(cid, "proceed", dTitle, title, "", totalSteps, curPendingKey)
+						if hasAlert {
+							if now.After(job.cooldownUntil) {
+								pState := prev
+								w.mu.Lock()
+								pState.pendingApprovalRetry = false
+								w.mu.Unlock()
+								if !w.dispatchAlert(func() {
+									if nErr := w.notifier.NotifyProceed(cid, dTitle, totalSteps); nErr != nil {
+										w.mu.Lock()
+										pState.pendingApprovalRetry = true
+										pState.actionRetryAfter = w.now().Add(actionNotifyCooldown)
+										w.mu.Unlock()
+									}
+								}) {
+									w.mu.Lock()
+									pState.pendingApprovalRetry = true
+									w.mu.Unlock()
+								}
+							} else {
+								w.mu.Lock()
+								prev.pendingApprovalRetry = true
+								w.mu.Unlock()
+							}
+						}
 					}
+				} else {
+					setPending(curPendingKey)
+					nextBaselineRunning = false
+					unchangedPendingApproval = true
 				}
-				if details.CanProceed && !details.ProceedDismissed {
-					cid, dTitle, totalSteps := id, details.Title, details.TotalSteps
-					w.emitVoiceTaskReport(cid, "proceed", dTitle, title, "", totalSteps, approvalKeyForDetails(details))
-					if hasAlert && now.After(job.cooldownUntil) {
-						pState := prev
-						_ = w.dispatchAlert(func() {
-							if nErr := w.notifier.NotifyProceed(cid, dTitle, totalSteps); nErr != nil {
-								w.mu.Lock()
-								pState.actionRetryAfter = w.now().Add(actionNotifyCooldown)
-								w.mu.Unlock()
-							}
-						})
+				curSig := ""
+				if strings.TrimSpace(details.ParentConversation) == "" {
+					curSig = progressSignatureForDetails(steps, details)
+				}
+				stallFrozen := curSig != "" && nextStallAlertedSig != "" && nextStallAlertedSig == curSig
+				if !staleZombieRunning && hasLive && !w.isCompactRunning(id, details, job.runStartSteps, now) {
+					if seededBaselineApproval || unchangedPendingApproval || stallFrozen {
+						w.dispatchExistingLiveUpdate(details)
+					} else {
+						w.dispatchLiveUpdate(details)
 					}
 				}
 				if hasCacheAudit &&
@@ -1369,14 +1598,22 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 						})
 					}
 				}
-				// Long-running stall detection (exempts subagents & approval waits; relaxes threshold during active background commands)
+				// Long-running stall detection (exempts subagents, approval waits & stale zombie baselines;
+				// relaxes threshold during active background commands, and fires at most once per frozen signature).
 				if strings.TrimSpace(details.ParentConversation) == "" {
-					curSig := progressSignatureForDetails(steps, details)
+					if staleZombieRunning && nextProgressSig != "" && curSig != nextProgressSig {
+						// Live progress detected inside a previously stale RUNNING baseline; promote to live.
+						nextBaselineStaleRunning = false
+						nextBaselineStaleProbed = false
+						staleZombieRunning = false
+						runningCount++
+					}
 					resumedFromApproval := curPendingKey == "" && job.prevPendingApprovalKey != ""
 					if hasActiveInteraction(details) || hasActiveProceed(details) || resumedFromApproval || nextProgressAt.IsZero() || curSig != nextProgressSig {
 						nextProgressAt = now
 						nextProgressSig = curSig
-					} else if hasAlert && w.notifier.AlertPreferences().TaskStall {
+						nextStallAlertedSig = ""
+					} else if !staleZombieRunning && nextStallAlertedSig != curSig && hasAlert && w.notifier.AlertPreferences().TaskStall {
 						threshold := w.effectiveStallThreshold()
 						if hasActiveBackgroundCommand(details.RunningTasks) || job.hasSubagent {
 							threshold = w.effectiveStallBgThreshold()
@@ -1397,9 +1634,25 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 								if totalSteps <= 0 {
 									totalSteps = steps
 								}
-								_ = w.dispatchAlert(func() {
-									_ = w.notifier.NotifyStallAlert(cid, dTitle, stalledMins, totalSteps)
-								})
+								pState := prev
+								stalledSig := curSig
+								w.mu.Lock()
+								if pState.failedStallAlertSig == stalledSig {
+									pState.failedStallAlertSig = ""
+								}
+								w.mu.Unlock()
+								if w.dispatchAlert(func() {
+									if nErr := w.notifier.NotifyStallAlert(cid, dTitle, stalledMins, totalSteps); nErr != nil && pState != nil {
+										w.mu.Lock()
+										if pState.lastStallAlertedSig == stalledSig {
+											pState.lastStallAlertedSig = ""
+										}
+										pState.failedStallAlertSig = stalledSig
+										w.mu.Unlock()
+									}
+								}) {
+									nextStallAlertedSig = curSig
+								}
 							}
 						}
 					}
@@ -1408,13 +1661,17 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		} else {
 			nextProgressAt = time.Time{}
 			nextProgressSig = ""
+			nextStallAlertedSig = ""
 			if job.prevStatus == "CASCADE_RUN_STATUS_RUNNING" && status != "CASCADE_RUN_STATUS_RUNNING" {
+				suppressStaleTerminal := nextBaselineStaleRunning && !job.summaryProgressed && job.steps <= job.prevSteps
 			// Transition: Running -> Finished / Waiting / Idle
 			if fetchErr != nil || details == nil {
 				nextRetries++
 				if nextRetries <= 3 {
 					slog.Warn(fmt.Sprintf("[Watcher] ⚠️ Session %s status transitioned from RUNNING to %s, but FetchTrajectoryDetails failed (retry %d/3)", id, status, nextRetries), "err", fetchErr)
+						if !suppressStaleTerminal {
 					runningCount++
+						}
 					w.mu.Lock()
 					prev.fetchRetryCount = nextRetries
 					prev.lastUpdated = now
@@ -1430,7 +1687,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 						dismissKey := job.prevPendingApprovalKey
 						_ = w.dispatchAlert(func() { _ = w.notifier.NotifyDismissApproval(cid, dismissKey) })
 					}
-					if hasLive {
+					if (!suppressStaleTerminal && hasLiveEnd) || (hasLive && w.notifier.HasActiveLiveActivityForCascade(cid)) {
 						if !w.dispatchAlert(func() { w.notifier.EmitLiveEnd(context.Background(), cid, dTitle, "CANCELLED", st) }) {
 							enqueued = false
 						}
@@ -1442,7 +1699,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 				} else if steps > 0 {
 					cid, dTitle, st := id, title, steps
 					isFailed := status == "CASCADE_RUN_STATUS_FAILED" || status == "CASCADE_RUN_STATUS_ERROR"
-					if !isFailed && (job.hasSubagent || (job.swarmState != nil && job.swarmState.IsActivelyWorking()) || job.summaryNotFullyIdle || job.summaryBgTaskCount > 0) {
+						if !suppressStaleTerminal && !isFailed && (job.hasSubagent || (job.swarmState != nil && job.swarmState.IsActivelyWorking()) || job.summaryNotFullyIdle || job.summaryBgTaskCount > 0) {
 						if job.prevPendingApprovalKey != "" && hasAlert {
 							dismissKey := job.prevPendingApprovalKey
 							_ = w.dispatchAlert(func() { _ = w.notifier.NotifyDismissApproval(cid, dismissKey) })
@@ -1463,7 +1720,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 							_, _ = w.proxy.CompleteAutoCompactInFlight(id, nil, nil, isFailed, now)
 							suppressCompact = !isFailed || !manual
 						}
-						if suppressCompact {
+							if suppressCompact || suppressStaleTerminal {
 							if dismissKey != "" && hasAlert {
 								_ = w.dispatchAlert(func() { _ = w.notifier.NotifyDismissApproval(cid, dismissKey) })
 							}
@@ -1496,7 +1753,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 									enqueued = false
 								}
 							}
-							if hasLive {
+							if hasLiveEnd {
 								finalState := "COMPLETED"
 								if isFailed {
 									finalState = "FAILED"
@@ -1526,6 +1783,10 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 				setPending("")
 				clearApprovalRetry()
 				nextRetries = 0
+				nextBaselineStaleRunning = false
+				nextBaselineStaleProbed = false
+				nextBaselineRunning = false
+				nextBaselineWaiting = false
 			} else {
 				nextRetries = 0
 				enqueued := true
@@ -1540,7 +1801,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 					nextWaitingBg = false
 					nextWasWaitingSwarm = false
 					nextSwarmIdleSince = time.Time{}
-					if hasLive && !isChild {
+					if !isChild && ((!suppressStaleTerminal && hasLiveEnd) || (hasLive && w.notifier.HasActiveLiveActivityForCascade(id))) {
 						cid, dTitle, totalSteps := id, details.Title, details.TotalSteps
 						if totalSteps <= 0 {
 							totalSteps = steps
@@ -1551,43 +1812,61 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 					}
 				} else if hasActiveInteraction(details) {
 					appKey := approvalKeyForDetails(details)
-					cid, dTitle, pi := id, details.Title, details.PendingInteraction
-					w.emitVoiceTaskReport(cid, "action", dTitle, title, proxy.ExtractVoiceActionSummary(pi), details.TotalSteps, appKey)
-					if !hasAlert {
+					if suppressStaleTerminal || ((nextBaselineWaiting || nextBaselineRunning) && !job.summaryProgressed) {
+						// Stale/pre-restart RUNNING baseline healed directly into an old waiting approval;
+						// record pending key silently without firing a stale push or Push-to-Start Live Activity.
 						setPending(appKey)
-					} else if !now.After(job.cooldownUntil) {
-						setPending("")
-						w.mu.Lock()
-						prev.pendingApprovalRetry = true
-						w.mu.Unlock()
-					} else {
-						setPending(appKey)
-						if !w.dispatchApprovalAlert(prev, appKey, func() error { return w.notifier.NotifyAction(cid, dTitle, pi) }) {
-							enqueued = false
+						clearApprovalRetry()
+						if hasLive && !suppressStaleTerminal {
+							w.dispatchExistingLiveUpdate(details)
 						}
-					}
-					if hasLive {
-						w.dispatchLiveUpdate(details)
+					} else {
+						cid, dTitle, pi := id, details.Title, details.PendingInteraction
+						w.emitVoiceTaskReport(cid, "action", dTitle, title, proxy.ExtractVoiceActionSummary(pi), details.TotalSteps, appKey)
+						if !hasAlert {
+							setPending(appKey)
+						} else if !now.After(job.cooldownUntil) {
+							setPending("")
+							w.mu.Lock()
+							prev.pendingApprovalRetry = true
+							w.mu.Unlock()
+						} else {
+							setPending(appKey)
+							if !w.dispatchApprovalAlert(prev, appKey, func() error { return w.notifier.NotifyAction(cid, dTitle, pi) }) {
+								enqueued = false
+							}
+						}
+						if hasLive {
+							w.dispatchLiveUpdate(details)
+						}
 					}
 				} else if hasActiveProceed(details) {
 					appKey := approvalKeyForDetails(details)
-					cid, dTitle, totalSteps := id, details.Title, details.TotalSteps
-					w.emitVoiceTaskReport(cid, "proceed", dTitle, title, "", totalSteps, appKey)
-					if !hasAlert {
+					if suppressStaleTerminal || ((nextBaselineWaiting || nextBaselineRunning) && !job.summaryProgressed) {
 						setPending(appKey)
-					} else if !now.After(job.cooldownUntil) {
-						setPending("")
-						w.mu.Lock()
-						prev.pendingApprovalRetry = true
-						w.mu.Unlock()
-					} else {
-						setPending(appKey)
-						if !w.dispatchApprovalAlert(prev, appKey, func() error { return w.notifier.NotifyProceed(cid, dTitle, totalSteps) }) {
-							enqueued = false
+						clearApprovalRetry()
+						if hasLive && !suppressStaleTerminal {
+							w.dispatchExistingLiveUpdate(details)
 						}
-					}
-					if hasLive {
-						w.dispatchLiveUpdate(details)
+					} else {
+						cid, dTitle, totalSteps := id, details.Title, details.TotalSteps
+						w.emitVoiceTaskReport(cid, "proceed", dTitle, title, "", totalSteps, appKey)
+						if !hasAlert {
+							setPending(appKey)
+						} else if !now.After(job.cooldownUntil) {
+							setPending("")
+							w.mu.Lock()
+							prev.pendingApprovalRetry = true
+							w.mu.Unlock()
+						} else {
+							setPending(appKey)
+							if !w.dispatchApprovalAlert(prev, appKey, func() error { return w.notifier.NotifyProceed(cid, dTitle, totalSteps) }) {
+								enqueued = false
+							}
+						}
+						if hasLive {
+							w.dispatchLiveUpdate(details)
+						}
 					}
 				} else if hasActiveError(details) && details.TotalSteps > 0 {
 					dismissKey := job.prevPendingApprovalKey
@@ -1600,7 +1879,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 					if outcome.isCompact {
 						compactTurnHandled = true
 					}
-					if outcome.suppressAlert {
+						if outcome.suppressAlert || suppressStaleTerminal {
 						if dismissKey != "" && hasAlert {
 							cid := id
 							_ = w.dispatchAlert(func() { _ = w.notifier.NotifyDismissApproval(cid, dismissKey) })
@@ -1622,7 +1901,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 						}) {
 							enqueued = false
 						}
-						if hasLive && (!outcome.isCompact || w.notifier.HasActiveLiveActivityForCascade(id)) {
+						if hasLiveEnd && (!outcome.isCompact || w.notifier.HasActiveLiveActivityForCascade(id)) {
 							if !w.dispatchAlert(func() { w.notifier.EmitLiveEnd(context.Background(), cid, dTitle, "FAILED", totalSteps) }) {
 								enqueued = false
 							}
@@ -1632,7 +1911,10 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 						_ = w.dispatchAlert(func() { _ = w.notifier.NotifyDismissApproval(cid, dismissKey) })
 					}
 				} else if (details.Status == "CASCADE_RUN_STATUS_COMPLETED" || details.Status == "CASCADE_RUN_STATUS_IDLE") && details.TotalSteps > 0 {
-					inProgress, holdReason := evalCompletionHold(details)
+						inProgress, holdReason := false, ""
+						if !suppressStaleTerminal {
+							inProgress, holdReason = evalCompletionHold(details)
+						}
 					if inProgress {
 						slog.Debug(fmt.Sprintf("[Watcher] ⏳ 抑制会话 %s 中间完成推送: %s", shortID(id), holdReason))
 						if job.prevPendingApprovalKey != "" {
@@ -1659,7 +1941,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 						if outcome.isCompact {
 							compactTurnHandled = true
 						}
-						if outcome.suppressAlert {
+							if outcome.suppressAlert || suppressStaleTerminal {
 							if dismissKey != "" && hasAlert {
 								cid := id
 								_ = w.dispatchAlert(func() { _ = w.notifier.NotifyDismissApproval(cid, dismissKey) })
@@ -1682,22 +1964,26 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 								}) {
 									enqueued = false
 								}
-								if hasLive && (!outcome.isCompact || w.notifier.HasActiveLiveActivityForCascade(id)) {
+								if hasLiveEnd && (!outcome.isCompact || w.notifier.HasActiveLiveActivityForCascade(id)) {
 									if !w.dispatchAlert(func() { w.notifier.EmitLiveEnd(context.Background(), cid, dTitle, "FAILED", totalSteps) }) {
 										enqueued = false
 									}
 								}
 							} else {
 								w.emitVoiceTaskReport(cid, "completed", dTitle, title, proxy.ExtractVoiceCompletionSummary(details), totalSteps, fmt.Sprintf("completed:%d", totalSteps))
+								replyPreview := ""
+								if hasAlert && w.notifier.RichCompletionEnabled() {
+									replyPreview = extractLastAgentPreview(details)
+								}
 								if hasAlert && !w.dispatchAlert(func() {
 									if dismissKey != "" {
 										_ = w.notifier.NotifyDismissApproval(cid, dismissKey)
 									}
-									_ = w.notifier.NotifyCompleted(cid, dTitle, totalSteps)
+									_ = w.notifier.notifyCompletedWithPreview(cid, dTitle, totalSteps, replyPreview, true)
 								}) {
 									enqueued = false
 								}
-								if hasLive {
+								if hasLiveEnd {
 									if !w.dispatchAlert(func() { w.notifier.EmitLiveEnd(context.Background(), cid, dTitle, "COMPLETED", totalSteps) }) {
 										enqueued = false
 									}
@@ -1722,7 +2008,15 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 					// Queue full: retain RUNNING state so next tick retries instead of dropping terminal alert.
 					runningCount++
 					continue
-				}
+					}
+					nextBaselineStaleRunning = false
+					nextBaselineStaleProbed = false
+					nextBaselineRunning = false
+					if nextPendingKey != "" {
+						nextBaselineWaiting = false
+					} else if suppressStaleTerminal && job.isWaitingForUser {
+						nextBaselineWaiting = true
+					}
 			}
 		} else if job.wasWaitingBg {
 			// Session was waiting for background task, Swarm collaboration, or transitional step to finish while in IDLE
@@ -1739,7 +2033,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 						}
 						setPending("")
 						clearApprovalRetry()
-						if hasLive && !isChild {
+						if hasLiveEnd && !isChild {
 							cid, dTitle, totalSteps := id, details.Title, details.TotalSteps
 							if totalSteps <= 0 {
 								totalSteps = steps
@@ -1818,7 +2112,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 							}) {
 								enqueued = false
 							}
-							if hasLive && (!outcome.isCompact || w.notifier.HasActiveLiveActivityForCascade(id)) {
+							if hasLiveEnd && (!outcome.isCompact || w.notifier.HasActiveLiveActivityForCascade(id)) {
 								if !w.dispatchAlert(func() { w.notifier.EmitLiveEnd(context.Background(), cid, dTitle, "FAILED", totalSteps) }) {
 									enqueued = false
 								}
@@ -1858,22 +2152,26 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 								}) {
 									enqueued = false
 								}
-								if hasLive && (!outcome.isCompact || w.notifier.HasActiveLiveActivityForCascade(id)) {
+								if hasLiveEnd && (!outcome.isCompact || w.notifier.HasActiveLiveActivityForCascade(id)) {
 									if !w.dispatchAlert(func() { w.notifier.EmitLiveEnd(context.Background(), cid, dTitle, "FAILED", totalSteps) }) {
 										enqueued = false
 									}
 								}
 							} else {
 								w.emitVoiceTaskReport(cid, "completed", dTitle, title, proxy.ExtractVoiceCompletionSummary(details), totalSteps, fmt.Sprintf("completed:%d", totalSteps))
+								replyPreview := ""
+								if hasAlert && w.notifier.RichCompletionEnabled() {
+									replyPreview = extractLastAgentPreview(details)
+								}
 								if hasAlert && !w.dispatchAlert(func() {
 									if dismissKey != "" {
 										_ = w.notifier.NotifyDismissApproval(cid, dismissKey)
 									}
-									_ = w.notifier.NotifyCompleted(cid, dTitle, totalSteps)
+									_ = w.notifier.notifyCompletedWithPreview(cid, dTitle, totalSteps, replyPreview, true)
 								}) {
 									enqueued = false
 								}
-								if hasLive {
+								if hasLiveEnd {
 									if !w.dispatchAlert(func() { w.notifier.EmitLiveEnd(context.Background(), cid, dTitle, "COMPLETED", totalSteps) }) {
 										enqueued = false
 									}
@@ -1901,16 +2199,60 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 					nextWasWaitingSwarm = false
 					nextSwarmIdleSince = time.Time{}
 				} else {
-					if job.prevPendingApprovalKey != "" && approvalKeyForDetails(details) == "" {
+					curPendingKey := approvalKeyForDetails(details)
+					seededSilentBaseline := false
+					unchangedPendingApproval := false
+					if job.prevPendingApprovalKey != "" && curPendingKey == "" {
 						if hasAlert {
 							cid, dismissKey := id, job.prevPendingApprovalKey
 							_ = w.dispatchAlert(func() { _ = w.notifier.NotifyDismissApproval(cid, dismissKey) })
 						}
 						setPending("")
+						clearApprovalRetry()
+					} else if curPendingKey != "" && (curPendingKey != job.prevPendingApprovalKey || job.retryPendingApproval) {
+							if nextBaselineWaiting && !job.summaryProgressed {
+								setPending(curPendingKey)
+								nextBaselineWaiting = false
+								seededSilentBaseline = true
+							} else if hasActiveInteraction(details) {
+							cid, dTitle, pi := id, details.Title, details.PendingInteraction
+							w.emitVoiceTaskReport(cid, "action", dTitle, title, proxy.ExtractVoiceActionSummary(pi), details.TotalSteps, curPendingKey)
+							if !hasAlert {
+								setPending(curPendingKey)
+							} else if now.After(job.cooldownUntil) && w.dispatchApprovalAlert(prev, curPendingKey, func() error { return w.notifier.NotifyAction(cid, dTitle, pi) }) {
+								setPending(curPendingKey)
+							} else {
+								setPending("")
+								w.mu.Lock()
+								prev.pendingApprovalRetry = true
+								w.mu.Unlock()
+							}
+						} else if hasActiveProceed(details) {
+							cid, dTitle, st := id, details.Title, details.TotalSteps
+							w.emitVoiceTaskReport(cid, "proceed", dTitle, title, "", st, curPendingKey)
+							if !hasAlert {
+								setPending(curPendingKey)
+							} else if now.After(job.cooldownUntil) && w.dispatchApprovalAlert(prev, curPendingKey, func() error { return w.notifier.NotifyProceed(cid, dTitle, st) }) {
+								setPending(curPendingKey)
+							} else {
+								setPending("")
+								w.mu.Lock()
+								prev.pendingApprovalRetry = true
+								w.mu.Unlock()
+							}
+						} else {
+							setPending(curPendingKey)
+						}
+					} else if curPendingKey != "" {
+						unchangedPendingApproval = true
 					}
 					runningCount++ // Still waiting, keep scan frequency fast (1500ms)
 					if hasLive {
-						w.dispatchLiveUpdate(details)
+						if seededSilentBaseline || unchangedPendingApproval {
+							w.dispatchExistingLiveUpdate(details)
+						} else {
+							w.dispatchLiveUpdate(details)
+						}
 					}
 				}
 			} else {
@@ -1947,10 +2289,12 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 						cid, dismissKey := id, job.prevPendingApprovalKey
 						_ = w.dispatchAlert(func() { _ = w.notifier.NotifyDismissApproval(cid, dismissKey) })
 					}
-					if hasLive {
+					if hasLive || hasLiveEnd {
 						if inProg, _ := IsCascadeInProgressWithSignals(details, progressSignals); inProg {
-							w.dispatchLiveUpdate(details)
-						} else if la := w.notifier.LiveActivity(); la != nil && la.HasStateForCascade(id) {
+							if hasLive {
+								w.dispatchLiveUpdate(details)
+							}
+						} else if hasLiveEnd {
 							finalStatus := "COMPLETED"
 							if hasActiveError(details) {
 								finalStatus = "FAILED"
@@ -1958,12 +2302,12 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 								finalStatus = "CANCELLED"
 							}
 							cid, dTitle, st := id, details.Title, details.TotalSteps
-							_ = w.dispatchAlert(func() { la.EndSession(context.Background(), cid, dTitle, finalStatus, st) })
+							_ = w.dispatchAlert(func() { w.notifier.EmitLiveEnd(context.Background(), cid, dTitle, finalStatus, st) })
 						}
 					}
 					setPending("")
 					clearApprovalRetry()
-				} else if curPendingKey != job.prevPendingApprovalKey {
+				} else if curPendingKey != job.prevPendingApprovalKey || job.retryPendingApproval {
 					if hasLive {
 						w.dispatchLiveUpdate(details)
 					}
@@ -2021,6 +2365,10 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 				if hasActiveInteraction(details) {
 					appKey := approvalKeyForDetails(details)
 					if appKey != "" && appKey != job.prevPendingApprovalKey {
+							if nextBaselineWaiting && !job.summaryProgressed {
+								setPending(appKey)
+								nextBaselineWaiting = false
+							} else {
 						cid, dTitle, pi := id, details.Title, details.PendingInteraction
 						w.emitVoiceTaskReport(cid, "action", dTitle, title, proxy.ExtractVoiceActionSummary(pi), details.TotalSteps, appKey)
 						if !hasAlert {
@@ -2036,9 +2384,14 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 							w.dispatchLiveUpdate(details)
 						}
 					}
+						}
 				} else if hasActiveProceed(details) {
 					appKey := approvalKeyForDetails(details)
 					if appKey != "" && appKey != job.prevPendingApprovalKey {
+							if nextBaselineWaiting && !job.summaryProgressed {
+								setPending(appKey)
+								nextBaselineWaiting = false
+							} else {
 						cid, dTitle, totalSteps := id, details.Title, details.TotalSteps
 						w.emitVoiceTaskReport(cid, "proceed", dTitle, title, "", totalSteps, appKey)
 						if !hasAlert {
@@ -2054,8 +2407,14 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 							w.dispatchLiveUpdate(details)
 						}
 					}
+						}
 				} else {
 					clearApprovalRetry()
+						if job.isWaitingForUser && !job.sideQuestionAdvanced {
+							// Summary reported WAITING_FOR_USER/BUSY without any actionable interaction in details;
+							// suppress repeated polling until steps or lastModifiedTime advances.
+							nextBaselineWaiting = true
+						}
 					if job.sideQuestionAdvanced && !isChild && !isCanceledRunStatus(status) && !isCanceledRunStatus(details.Status) {
 						if hasActiveError(details) && details.TotalSteps > 0 {
 							outcome := w.resolveCompactTerminalOutcome(id, details, job.runStartSteps, true, now)
@@ -2073,7 +2432,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 								if hasAlert {
 									_ = w.dispatchAlert(func() { _ = w.notifier.NotifyFailed(cid, dTitle, totalSteps) })
 								}
-								if hasLive && (!outcome.isCompact || w.notifier.HasActiveLiveActivityForCascade(id)) {
+								if hasLiveEnd && (!outcome.isCompact || w.notifier.HasActiveLiveActivityForCascade(id)) {
 									_ = w.dispatchAlert(func() { w.notifier.EmitLiveEnd(context.Background(), cid, dTitle, "FAILED", totalSteps) })
 								}
 							}
@@ -2101,16 +2460,20 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 									if hasAlert {
 										_ = w.dispatchAlert(func() { _ = w.notifier.NotifyFailed(cid, dTitle, totalSteps) })
 									}
-									if hasLive && (!outcome.isCompact || w.notifier.HasActiveLiveActivityForCascade(id)) {
+									if hasLiveEnd && (!outcome.isCompact || w.notifier.HasActiveLiveActivityForCascade(id)) {
 										_ = w.dispatchAlert(func() { w.notifier.EmitLiveEnd(context.Background(), cid, dTitle, "FAILED", totalSteps) })
 									}
 								} else {
 									cid, dTitle, totalSteps := id, details.Title, details.TotalSteps
 									w.emitVoiceTaskReport(cid, "completed", dTitle, title, proxy.ExtractVoiceCompletionSummary(details), totalSteps, fmt.Sprintf("completed:%d", totalSteps))
-									if hasAlert {
-										_ = w.dispatchAlert(func() { _ = w.notifier.NotifyCompleted(cid, dTitle, totalSteps) })
+									replyPreview := ""
+									if hasAlert && w.notifier.RichCompletionEnabled() {
+										replyPreview = extractLastAgentPreview(details)
 									}
-									if hasLive {
+									if hasAlert {
+										_ = w.dispatchAlert(func() { _ = w.notifier.notifyCompletedWithPreview(cid, dTitle, totalSteps, replyPreview, true) })
+									}
+									if hasLiveEnd {
 										_ = w.dispatchAlert(func() { w.notifier.EmitLiveEnd(context.Background(), cid, dTitle, "COMPLETED", totalSteps) })
 									}
 								}
@@ -2130,18 +2493,15 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			}
 			runningCount++
 			if fetchErr == nil && details != nil {
-				if hasLive {
-					if !details.HasRunningSubagents {
-						liveSnap := *details
-						liveSnap.HasRunningSubagents = true
-						w.dispatchLiveUpdate(&liveSnap)
-					} else {
-						w.dispatchLiveUpdate(details)
-					}
-				}
 				curPendingKey := approvalKeyForDetails(details)
+				seededSilentBaseline := false
+				unchangedPendingApproval := false
 				if curPendingKey != "" && curPendingKey != job.prevPendingApprovalKey {
-					if hasActiveInteraction(details) {
+					if nextBaselineWaiting && !job.summaryProgressed {
+						setPending(curPendingKey)
+						nextBaselineWaiting = false
+						seededSilentBaseline = true
+					} else if hasActiveInteraction(details) {
 						cid, dTitle, pi := id, details.Title, details.PendingInteraction
 						w.emitVoiceTaskReport(cid, "action", dTitle, title, proxy.ExtractVoiceActionSummary(pi), details.TotalSteps, curPendingKey)
 						if !hasAlert {
@@ -2167,6 +2527,21 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 						}
 					} else {
 						setPending(curPendingKey)
+					}
+				} else if curPendingKey != "" && !job.retryPendingApproval {
+					unchangedPendingApproval = true
+				}
+				if hasLive {
+					liveTarget := details
+					if !details.HasRunningSubagents {
+						liveSnap := *details
+						liveSnap.HasRunningSubagents = true
+						liveTarget = &liveSnap
+					}
+					if seededSilentBaseline || unchangedPendingApproval {
+						w.dispatchExistingLiveUpdate(liveTarget)
+					} else {
+						w.dispatchLiveUpdate(liveTarget)
 					}
 				}
 			}
@@ -2222,16 +2597,27 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		} else if nextPendingKey != prev.failedApprovalKey {
 			prev.failedApprovalKey = ""
 		}
-		if status == "CASCADE_RUN_STATUS_RUNNING" {
+		if status == "CASCADE_RUN_STATUS_RUNNING" && nextPendingKey == "" && prev.failedApprovalKey == "" {
 			prev.pendingApprovalRetry = false
 		}
 		prev.pendingApprovalKey = nextPendingKey
 		prev.pendingApprovalSince = nextPendingSince
+		prev.baselineWaiting = nextBaselineWaiting
+		prev.baselineRunning = nextBaselineRunning
+		prev.baselineStaleRunning = nextBaselineStaleRunning
+		prev.baselineStaleProbed = nextBaselineStaleProbed
 		prev.fetchRetryCount = nextRetries
 		prev.lastCacheGuardCheckAt = nextCacheGuardCheckAt
 		prev.lastProgressAt = nextProgressAt
 		prev.lastProgressSig = nextProgressSig
-		if status == "CASCADE_RUN_STATUS_RUNNING" || nextWaitingBg {
+		if nextStallAlertedSig != "" && prev.failedStallAlertSig == nextStallAlertedSig {
+			nextStallAlertedSig = ""
+			prev.failedStallAlertSig = ""
+		} else if nextStallAlertedSig != prev.failedStallAlertSig {
+			prev.failedStallAlertSig = ""
+		}
+		prev.lastStallAlertedSig = nextStallAlertedSig
+		if (status == "CASCADE_RUN_STATUS_RUNNING" && !nextBaselineStaleRunning) || nextWaitingBg {
 			prev.idleSince = time.Time{}
 			prev.runStartSteps = job.runStartSteps
 			if !compactTurnHandled && !w.isCompactRunning(id, details, job.runStartSteps, now) {
@@ -2249,6 +2635,9 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		}
 		prev.lastStatus = status
 		prev.lastSteps = steps
+		if job.summaryModNano > 0 {
+			prev.lastSummaryModNano = job.summaryModNano
+		}
 		if title != "" && title != MsgUntitledSession {
 			prev.title = title
 		}
@@ -2319,20 +2708,27 @@ func isSummaryModifiedAfter(s map[string]interface{}, ref time.Time) bool {
 	if s == nil || ref.IsZero() {
 		return false
 	}
-	for _, key := range []string{"lastModifiedTime", "createdTime"} {
-		raw, _ := s[key].(string)
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			continue
+	t := extractSummaryModifiedAt(s)
+	return !t.IsZero() && t.After(ref)
 		}
-		if t, err := time.Parse(time.RFC3339Nano, raw); err == nil && !t.IsZero() {
-			return t.After(ref)
+
+func summaryModTimeNano(s map[string]interface{}) int64 {
+	t := extractSummaryModifiedAt(s)
+	if t.IsZero() {
+		return 0
 		}
-		if t, err := time.Parse(time.RFC3339, raw); err == nil && !t.IsZero() {
-			return t.After(ref)
+	return t.UnixNano()
 		}
+
+func isSummaryOlderThan(s map[string]interface{}, now time.Time, maxAge time.Duration) bool {
+	if maxAge <= 0 || now.IsZero() {
+		return false
 	}
+	t := extractSummaryModifiedAt(s)
+	if t.IsZero() {
 	return false
+	}
+	return now.Sub(t) > maxAge
 }
 
 func swarmStateModNano(sw *proxy.SwarmActivityState) int64 {
@@ -2360,6 +2756,11 @@ func extractTitle(s map[string]interface{}) string {
 
 // cleanupKnownSessions enforces a soft cap on tracked sessions to prevent unbounded memory growth.
 // Only evicts sessions that are non-running AND have been in a terminal state for over 24 hours.
+// Crucially, pendingApprovalKey is NEVER wiped in place past pendingApprovalPollTTL (2h), because
+// clearing it while DedupCache's 2h TTL expires would re-arm isWaitingForUser and cause an infinite
+// 2-hour notification loop for abandoned historical sessions. Instead, abandoned waiting sessions
+// become evictable only once both >2h past approval and >6h past lastSummaryModNano, at which point
+// Pass 1's staleWaitingApprovalMaxAge guard ignores them without re-inserting or alerting.
 func (w *Watcher) cleanupKnownSessions() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -2368,26 +2769,30 @@ func (w *Watcher) cleanupKnownSessions() {
 	const staleAge = 24 * time.Hour
 	now := w.now()
 
-	// Clear expired pendingApprovalKey markers past pendingApprovalPollTTL so abandoned sessions
-	// with stale pending approvals do not stay pinned in memory indefinitely.
-	for _, s := range w.knownSessions {
-		if s.pendingApprovalKey != "" && !s.pendingApprovalSince.IsZero() && now.Sub(s.pendingApprovalSince) > pendingApprovalPollTTL {
-			s.pendingApprovalKey = ""
-			s.pendingApprovalSince = time.Time{}
-		}
-	}
-
 	if len(w.knownSessions) <= maxTrackedSessions {
 		return
 	}
 
-	// Evict completed/non-running sessions that have been stale for over 24 hours
+	// Evict completed/non-running sessions that have been stale for over 24 hours.
 	for id, s := range w.knownSessions {
-		if s.lastStatus != "CASCADE_RUN_STATUS_RUNNING" && !s.waitingForBackground && s.pendingApprovalKey == "" && now.Sub(s.lastUpdated) > staleAge {
+		if s.lastStatus == "CASCADE_RUN_STATUS_RUNNING" || s.waitingForBackground {
+			continue
+		}
+		if now.Sub(s.lastUpdated) <= staleAge {
+			continue
+		}
+		hasStaleSummaryMod := s.lastSummaryModNano > 0 && now.Sub(time.Unix(0, s.lastSummaryModNano)) > staleWaitingApprovalMaxAge
+		pendingEvictable := s.pendingApprovalKey == "" ||
+			(!s.pendingApprovalSince.IsZero() && now.Sub(s.pendingApprovalSince) > pendingApprovalPollTTL && hasStaleSummaryMod)
+		if !pendingEvictable {
+			continue
+		}
+		if s.baselineWaiting && !hasStaleSummaryMod {
+			continue
+		}
 			delete(w.knownSessions, id)
 			if len(w.knownSessions) <= maxTrackedSessions {
 				break
-			}
 		}
 	}
 }
@@ -2418,4 +2823,43 @@ func isCanceledRunStatus(status string) bool {
 
 func isChildSubagentDetails(details *proxy.TrajectoryDetails) bool {
 	return details != nil && strings.TrimSpace(details.ParentConversation) != ""
+}
+
+func parseWatcherTimestamp(raw string) time.Time {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t
+	}
+	return time.Time{}
+}
+
+// latestTrajectoryStepTimestamp returns the newest non-zero timestamp across details.Steps
+// (falling back to details.StartedAt when no step timestamps are present). Returns zero time
+// when no timestamps are available.
+func latestTrajectoryStepTimestamp(details *proxy.TrajectoryDetails) time.Time {
+	if details == nil {
+		return time.Time{}
+	}
+	var latest time.Time
+	consider := func(raw string) {
+		if t := parseWatcherTimestamp(raw); !t.IsZero() && t.After(latest) {
+			latest = t
+		}
+	}
+	for i := range details.Steps {
+		meta := details.Steps[i].Metadata
+		consider(meta.CompletedAt)
+		consider(meta.StartedAt)
+		consider(meta.CreatedAt)
+	}
+	if latest.IsZero() {
+		consider(details.StartedAt)
+	}
+	return latest
 }

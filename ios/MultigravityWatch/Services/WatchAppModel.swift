@@ -23,6 +23,11 @@ public enum WatchPairingProgress: Equatable {
     case failed(String)
 }
 
+public struct WatchDetailLoadResult: Sendable {
+    public let detail: WatchConversationDetail
+    public let didLoadLive: Bool
+}
+
 @Observable
 @MainActor
 public final class WatchAppModel {
@@ -35,9 +40,9 @@ public final class WatchAppModel {
     public var standalonePushEnabled: Bool = true
     public var pairingProgress: WatchPairingProgress = .waitingForQR
 
-    public var snapshot: WatchDashboardSnapshot = .demoPlaceholder()
+    public var snapshot: WatchDashboardSnapshot = .emptyPlaceholder()
     public var detailsByCascade: [String: WatchConversationDetail] = [:]
-    public var workspaces: [WatchWorkspaceItem] = WatchDemoData.workspaces
+    public var workspaces: [WatchWorkspaceItem] = []
     public var connectionLabel: String = WatchL10n.tr("5G 直连")
     public var activeTransportIsCompanion: Bool = false
     public var isRefreshing: Bool = false
@@ -129,13 +134,14 @@ public final class WatchAppModel {
         self.languagePreference = WatchSharedStore.shared.loadLanguagePreference()
         self.syncedPhoneLanguage = WatchSharedStore.shared.loadSyncedPhoneLanguage() ?? self.companionState.iosAppLanguage
         self.connectionLabel = WatchL10n.tr("5G 直连")
-        self.workspaces = WatchDemoData.workspaces
+        self.workspaces = []
 
         if let cached = WatchSharedStore.shared.loadSnapshot() {
             self.snapshot = cached
         }
         if isDemoMode || forcedScreenArg != nil {
             self.snapshot = .demoPlaceholder()
+            self.workspaces = WatchDemoData.workspaces
             for conv in self.snapshot.conversations {
                 self.detailsByCascade[conv.id] = WatchDemoData.detail(for: conv.id)
             }
@@ -266,6 +272,8 @@ public final class WatchAppModel {
             // Automatically exit manual Demo Mode once iPhone pairs a real host.
             isDemoMode = false
             WatchSharedStore.shared.saveDemoModeEnabled(false)
+            detailsByCascade.removeAll()
+            workspaces.removeAll()
         }
         if !state.isReady && !isStandalonePaired && !isDemoMode {
             navigationPath.removeAll()
@@ -303,6 +311,9 @@ public final class WatchAppModel {
     public func exitDemoMode() {
         isDemoMode = false
         WatchSharedStore.shared.saveDemoModeEnabled(false)
+        detailsByCascade.removeAll()
+        workspaces.removeAll()
+        snapshot = WatchSharedStore.shared.loadSnapshot() ?? .emptyPlaceholder()
         navigationPath.removeAll()
     }
 
@@ -635,11 +646,55 @@ public final class WatchAppModel {
         }
     }
 
-    public func loadDetail(cascadeId: String) async -> WatchConversationDetail {
-        if isDemoMode {
+    public func placeholderDetail(for cascadeId: String) -> WatchConversationDetail {
+        if isDemoMode || forcedScreenArg != nil {
+            return detailsByCascade[cascadeId] ?? WatchDemoData.detail(for: cascadeId)
+        }
+        if let cached = detailsByCascade[cascadeId] {
+            return cached
+        }
+        if let summary = snapshot.conversations.first(where: { $0.id == cascadeId }) {
+            let stepText = summary.pendingCommand ?? summary.pendingSummary ?? summary.activeTaskCommand ?? ""
+            let steps: [WatchStepItem] = stepText.isEmpty
+                ? []
+                : [WatchStepItem(id: "snap-0", kind: summary.isRunning ? "running" : "done", text: stepText)]
+            return WatchConversationDetail(
+                cascadeId: cascadeId,
+                title: summary.title,
+                status: summary.status,
+                stepCount: summary.stepCount,
+                elapsedText: "--",
+                latestAgentText: summary.pendingSummary ?? summary.activeTaskCommand ?? "",
+                pendingInteraction: nil,
+                canProceed: false,
+                proceedArtifactUri: nil,
+                activeModel: nil,
+                cascadeConfigRaw: nil,
+                recentSteps: steps
+            )
+        }
+        return WatchConversationDetail(
+            cascadeId: cascadeId,
+            title: WatchL10n.tr("当前对话"),
+            status: "COMPLETED",
+            stepCount: 0,
+            elapsedText: "--",
+            latestAgentText: "",
+            pendingInteraction: nil,
+            canProceed: false,
+            proceedArtifactUri: nil,
+            activeModel: nil,
+            cascadeConfigRaw: nil,
+            recentSteps: [],
+            recentMessages: nil
+        )
+    }
+
+    public func loadDetailWithStatus(cascadeId: String) async -> WatchDetailLoadResult {
+        if isDemoMode || forcedScreenArg != nil {
             let d = detailsByCascade[cascadeId] ?? WatchDemoData.detail(for: cascadeId)
             detailsByCascade[cascadeId] = d
-            return d
+            return WatchDetailLoadResult(detail: d, didLoadLive: true)
         }
         if shouldTryCompanionFirst {
             var params = companionRoutingParams()
@@ -648,15 +703,19 @@ public final class WatchAppModel {
                let data = reply["detailData"] as? Data,
                let fetched = try? WatchSharedStore.makeWireDecoder().decode(WatchConversationDetail.self, from: data) {
                 detailsByCascade[cascadeId] = fetched
-                return fetched
+                return WatchDetailLoadResult(detail: fetched, didLoadLive: true)
             }
         }
         if let profile = activeProfile,
            let fetched = try? await WatchGatewayClient.shared.fetchConversationDetail(profile: profile, cascadeId: cascadeId) {
             detailsByCascade[cascadeId] = fetched
-            return fetched
+            return WatchDetailLoadResult(detail: fetched, didLoadLive: true)
         }
-        return detailsByCascade[cascadeId] ?? WatchDemoData.detail(for: cascadeId)
+        return WatchDetailLoadResult(detail: placeholderDetail(for: cascadeId), didLoadLive: false)
+    }
+
+    public func loadDetail(cascadeId: String) async -> WatchConversationDetail {
+        await loadDetailWithStatus(cascadeId: cascadeId).detail
     }
 
     public func submitApproval(
@@ -921,10 +980,86 @@ public final class WatchAppModel {
             navigationPath = [.highRiskApproval(cascadeId: cascadeId)]
         } else if lower == "antigravity_action" || lower == "antigravity_proceed" {
             navigationPath = [.standardApproval(cascadeId: cascadeId)]
-        } else if lower == "antigravity_action_question" || lower == "antigravity_complete" {
-            navigationPath = [.quickReply(cascadeId: cascadeId)]
         } else {
             navigationPath = [.sessionDetail(cascadeId: cascadeId)]
+        }
+    }
+
+    public func handleDeepLink(_ url: URL) {
+        guard let target = WatchDeepLinkParser.parse(url) else { return }
+        guard isPairedOrDemo else { return }
+        switch target {
+        case .home:
+            navigationPath = []
+            Task { await refreshDashboard() }
+        case .quota:
+            navigationPath = [.quotaGateway]
+        case .voice:
+            navigationPath = [.voicePrompt]
+        case .pending:
+            if let pending = snapshot.conversations.first(where: \.hasPendingAction) {
+                navigationPath = [pending.isHighRisk ? .highRiskApproval(cascadeId: pending.id) : .standardApproval(cascadeId: pending.id)]
+            } else {
+                navigationPath = []
+            }
+        case .cascade(let cid, let gatewayId):
+            openCascadeFromDeepLink(cascadeId: cid, gatewayId: gatewayId)
+        }
+    }
+
+    public func handleUserActivity(_ userActivity: NSUserActivity) {
+        if let url = userActivity.webpageURL, WatchDeepLinkParser.parse(url) != nil {
+            handleDeepLink(url)
+            return
+        }
+        if let info = userActivity.userInfo {
+            if let rawURL = (info["url"] as? String) ?? (info["deepLink"] as? String),
+               let url = URL(string: rawURL),
+               WatchDeepLinkParser.parse(url) != nil {
+                handleDeepLink(url)
+                return
+            }
+            if let cid = ((info["cascadeId"] as? String) ?? (info["cascade_id"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !cid.isEmpty {
+                let gw = ((info["gatewayId"] as? String) ?? (info["gateway_id"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines)
+                openCascadeFromDeepLink(cascadeId: cid, gatewayId: gw?.isEmpty == true ? nil : gw)
+                return
+            }
+        }
+        if isPairedOrDemo {
+            Task { await refreshDashboard() }
+        }
+    }
+
+    private func openCascadeFromDeepLink(cascadeId: String, gatewayId: String?) {
+        guard isPairedOrDemo else { return }
+        var needsCompanionHostSwitch: String? = nil
+        if let gw = gatewayId, !gw.isEmpty {
+            if isStandalonePaired {
+                if let matched = profiles.first(where: { $0.gatewayId == gw }), matched.id != activeProfileId {
+                    activeProfileId = matched.id
+                    WatchSharedStore.shared.saveProfiles(activeId: matched.id, profiles: profiles)
+                }
+            } else if isCompanionAvailable {
+                if let matched = companionState.hosts.first(where: { $0.gatewayId == gw }),
+                   matched.id != companionState.activeProfileId {
+                    needsCompanionHostSwitch = matched.id
+                }
+            }
+        }
+
+        if let summary = snapshot.conversations.first(where: { $0.id == cascadeId }), summary.hasPendingAction {
+            navigationPath = [summary.isHighRisk ? .highRiskApproval(cascadeId: cascadeId) : .standardApproval(cascadeId: cascadeId)]
+        } else {
+            navigationPath = [.sessionDetail(cascadeId: cascadeId)]
+        }
+
+        Task {
+            if let targetHostId = needsCompanionHostSwitch {
+                await switchHost(to: targetHostId)
+            } else {
+                await refreshDashboard()
+            }
         }
     }
 

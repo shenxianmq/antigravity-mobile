@@ -8,7 +8,7 @@ import com.antigravity.mobile.data.service.ConnectionManager
 import com.antigravity.mobile.data.service.ConnectionStatus
 import com.antigravity.mobile.data.service.DemoGateway
 import com.antigravity.mobile.data.service.LiveActivityStatusHelper
-import com.antigravity.mobile.data.service.dismissAttentionWithRev
+import com.antigravity.mobile.data.service.dismissAttention
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
@@ -335,8 +335,6 @@ internal fun ChatViewModel.resetSession() {
     revertedStepFloor = null
     revertedStepFloorUntilMs = 0L
     hasObservedServerRunningForAwaiting = false
-    ackedAttentionRev = 0L
-    attentionDismissInFlight = 0
     pendingOptimisticQueueItems.clear()
     deletedQueueTombstones.clear()
     inFlightDeletingQueueIds.clear()
@@ -508,8 +506,6 @@ internal fun ChatViewModel.prepareSession(
     revertedStepFloor = null
     revertedStepFloorUntilMs = 0L
     hasObservedServerRunningForAwaiting = false
-    ackedAttentionRev = 0L
-    attentionDismissInFlight = 0
     pendingOptimisticQueueItems.clear()
     deletedQueueTombstones.clear()
     inFlightDeletingQueueIds.clear()
@@ -520,6 +516,9 @@ internal fun ChatViewModel.prepareSession(
     val localDraftSession = if (isDraft) prefs?.getLocalDraftSession(cascadeId) else null
     val resolvedDraftProject = draftProject ?: localDraftSession?.project
     this.currentDraftProject = resolvedDraftProject
+    this.materializedProject = null
+    this.lastAttentionRev = 0L
+    this.attentionDismissInFlightCount = 0
     this.slashCommandsLoadedScopeKey = ""
     this.slashCommandsInFlightScopeKey = ""
 
@@ -687,8 +686,6 @@ internal fun ChatViewModel.initSession(
         inFlightDeletingQueueIds.clear()
         stoppedTaskKeys.clear()
         hasUserManuallySelectedModel = false
-        ackedAttentionRev = 0L
-        attentionDismissInFlight = 0
 
         val savedDraftText = prefs?.getDraftText(cascadeId).orEmpty()
         _inputText.value = savedDraftText
@@ -892,13 +889,18 @@ internal fun ChatViewModel.initSession(
                     }
 
                     val lastMsg = mergedMsgs.lastOrNull()
+                    val resolvedAttention = resolveIncomingAttentionFlags(
+                        incomingErrorDismissed = payload.errorDismissed,
+                        incomingInteractionDismissed = payload.interactionDismissed,
+                        incomingProceedDismissed = payload.proceedDismissed,
+                        incomingRev = payload.attentionRev
+                    )
                     val isErrorRaw = lastMsg?.status.equals("error", ignoreCase = true) ||
                         payload.hasError ||
                         LiveActivityStatusHelper.isStatusError(payload.status)
-                    val attention = applyAttentionGuard(payload)
-                    val isError = isErrorRaw && !attention.errorDismissed
-                    val effectiveInteraction = if (attention.interactionDismissed) null else payload.pendingInteraction
-                    val effectiveCanProceed = attention.canProceed
+                    val isError = isErrorRaw && !resolvedAttention.errorDismissed
+                    val effectiveInteraction = if (resolvedAttention.interactionDismissed) null else payload.pendingInteraction
+                    val effectiveCanProceed = payload.canProceed && !resolvedAttention.proceedDismissed
                     val wsFromPayload = payload.workspaceUri?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
 
                     val hasEarliest = mergedMsgs.any { (it.stepIndex ?: extractStepIndex(it.id)) == 0 }
@@ -914,6 +916,8 @@ internal fun ChatViewModel.initSession(
                     val awaiting = resolveAwaitingForPayload(mergedMsgs, statusRunning, isError)
                     val isRunning = statusRunning || awaiting
                     val wasRunning = _uiState.value.isRunning
+                    val prevInteraction = _uiState.value.pendingInteraction
+                    val prevCanProceed = _uiState.value.canProceed
                     val wasSyncVisible = _uiState.value.isSyncingLive || _uiState.value.isShowingCachedMessages || _uiState.value.syncFailureWhileCached != null || _uiState.value.isRetryingSync
                     val activeRunningTasks = filterRunningTasks(payload.runningTasks)
                     _uiState.value = _uiState.value.copy(
@@ -923,14 +927,15 @@ internal fun ChatViewModel.initSession(
                         isSyncingLive = false,
                         syncFailureWhileCached = null,
                         isRetryingSync = false,
-                        errorDismissed = attention.errorDismissed,
-                        interactionDismissed = attention.interactionDismissed,
+                        errorDismissed = resolvedAttention.errorDismissed,
+                        interactionDismissed = resolvedAttention.interactionDismissed,
+                        proceedDismissed = resolvedAttention.proceedDismissed,
                         title = resolvedTitle,
                         workspaceName = wsFromPayload ?: _uiState.value.workspaceName,
                         messages = mergedMsgs,
                         runningTasks = activeRunningTasks,
                         subagents = payload.subagents.orEmpty(),
-                        hasRunningSubagents = payload.hasRunningSubagents || payload.subagents.orEmpty().any { it.isRunning },
+                        hasRunningSubagents = payload.hasRunningSubagents || payload.subagents.orEmpty().any { it.isRunning || it.isWaiting },
                         swarmBrief = payload.swarm ?: _uiState.value.swarmBrief,
                         activeGuestShare = if (com.antigravity.mobile.data.service.DemoGateway.isEnabled) _uiState.value.activeGuestShare else payload.guestShare?.takeIf { !it.isRevoked },
                         parentConversationId = payload.parentConversationId?.takeIf { it.isNotBlank() },
@@ -1039,7 +1044,23 @@ internal fun ChatViewModel.initSession(
                         stopRunningFallbackPolling()
                         if (isError) {
                             com.antigravity.mobile.data.service.AppReviewManager.recordFriction()
+                            if (wasRunning && payload.parentConversationId.isNullOrBlank()) {
+                                com.antigravity.mobile.ui.util.ForegroundCompletionHaptic.triggerIfNeeded(
+                                    context = prefs?.appContext,
+                                    cascadeId = cascadeId,
+                                    stepCount = payload.totalSteps,
+                                    kind = com.antigravity.mobile.ui.util.ForegroundHapticKind.ERROR
+                                )
+                            }
                         } else if (wasRunning && lastMsg != null && !lastMsg.isUser) {
+                            if (payload.parentConversationId.isNullOrBlank()) {
+                                com.antigravity.mobile.ui.util.ForegroundCompletionHaptic.triggerIfNeeded(
+                                    context = prefs?.appContext,
+                                    cascadeId = cascadeId,
+                                    stepCount = payload.totalSteps,
+                                    kind = com.antigravity.mobile.ui.util.ForegroundHapticKind.COMPLETED
+                                )
+                            }
                             com.antigravity.mobile.data.service.AppReviewManager.recordTurnCompleted(
                                 cascadeId = cascadeId,
                                 anchorMessageId = lastMsg.id,
@@ -1128,79 +1149,39 @@ internal fun ChatViewModel.dismissCurrentAttention(kind: String) {
     val state = _uiState.value
     val cid = state.cascadeId
     if (cid.isBlank() || cid.startsWith("local_draft_") || cid.startsWith("draft_")) return
+    attentionDismissInFlightCount++
     _uiState.value = when (kind) {
         "error" -> state.copy(isLatestMessageError = false, errorDismissed = true)
         "interaction", "waiting" -> state.copy(pendingInteraction = null, interactionDismissed = true)
-        "proceed" -> state.copy(canProceed = false)
+        "proceed" -> state.copy(canProceed = false, proceedDismissed = true)
         else -> state.copy(
             isLatestMessageError = false,
             pendingInteraction = null,
             canProceed = false,
             errorDismissed = true,
-            interactionDismissed = true
+            interactionDismissed = true,
+            proceedDismissed = true
         )
     }
-    attentionDismissInFlight += 1
     viewModelScope.launch {
         try {
-            apiClient.dismissAttentionWithRev(
+            val res = apiClient.dismissAttention(
                 cascadeId = cid,
                 kind = kind,
                 totalSteps = state.stepCount,
                 restore = false
-            ).onSuccess { rev ->
-                if (_uiState.value.cascadeId == cid && rev > ackedAttentionRev) ackedAttentionRev = rev
+            )
+            if (_uiState.value.cascadeId == cid) {
+                val rev = res.getOrNull() ?: 0L
+                if (rev > lastAttentionRev) {
+                    lastAttentionRev = rev
+                }
             }
+            notifyConversationUpdated()
         } finally {
-            attentionDismissInFlight = maxOf(0, attentionDismissInFlight - 1)
+            attentionDismissInFlightCount = (attentionDismissInFlightCount - 1).coerceAtLeast(0)
         }
-        notifyConversationUpdated()
     }
-}
-
-internal data class AttentionGuardResult(
-    val ackedRev: Long,
-    val errorDismissed: Boolean,
-    val interactionDismissed: Boolean,
-    val canProceed: Boolean
-)
-
-/** Stale frames (dismiss in flight or older than the acked revision) may only hide banners, never resurrect them. */
-internal fun resolveAttentionGuard(
-    payload: StreamUpdatePayload,
-    ackedRev: Long,
-    dismissInFlight: Int,
-    localErrorDismissed: Boolean,
-    localInteractionDismissed: Boolean,
-    localCanProceed: Boolean
-): AttentionGuardResult {
-    val nextAcked = maxOf(ackedRev, payload.attentionRev)
-    val stale = dismissInFlight > 0 || (nextAcked > 0L && payload.attentionRev < nextAcked)
-    val incomingCanProceed = payload.canProceed && !payload.proceedDismissed
-    return AttentionGuardResult(
-        ackedRev = nextAcked,
-        errorDismissed = if (payload.errorDismissed || !stale) payload.errorDismissed else localErrorDismissed,
-        interactionDismissed = if (payload.interactionDismissed || !stale || payload.pendingInteraction == null) {
-            payload.interactionDismissed
-        } else {
-            localInteractionDismissed
-        },
-        canProceed = if (!incomingCanProceed || !stale) incomingCanProceed else localCanProceed
-    )
-}
-
-internal fun ChatViewModel.applyAttentionGuard(payload: StreamUpdatePayload): AttentionGuardResult {
-    val current = _uiState.value
-    val result = resolveAttentionGuard(
-        payload = payload,
-        ackedRev = ackedAttentionRev,
-        dismissInFlight = attentionDismissInFlight,
-        localErrorDismissed = current.errorDismissed,
-        localInteractionDismissed = current.interactionDismissed,
-        localCanProceed = current.canProceed
-    )
-    ackedAttentionRev = result.ackedRev
-    return result
 }
 
 internal fun ChatViewModel.retryLoadMessages() {
@@ -1453,18 +1434,25 @@ internal fun ChatViewModel.ensureWebSocketObserving() {
                     _uiState.value.messages
                 }
                 val lastMsg = msgs.lastOrNull()
+                val resolvedAttention = resolveIncomingAttentionFlags(
+                    incomingErrorDismissed = payload.errorDismissed,
+                    incomingInteractionDismissed = payload.interactionDismissed,
+                    incomingProceedDismissed = payload.proceedDismissed,
+                    incomingRev = payload.attentionRev
+                )
                 val isErrorRaw = lastMsg?.status.equals("error", ignoreCase = true) ||
                     payload.hasError ||
                     LiveActivityStatusHelper.isStatusError(payload.status)
-                val attention = applyAttentionGuard(payload)
-                val isError = isErrorRaw && !attention.errorDismissed
-                val effectiveInteraction = if (attention.interactionDismissed) null else payload.pendingInteraction
-                val effectiveCanProceed = attention.canProceed
+                val isError = isErrorRaw && !resolvedAttention.errorDismissed
+                val effectiveInteraction = if (resolvedAttention.interactionDismissed) null else payload.pendingInteraction
+                val effectiveCanProceed = payload.canProceed && !resolvedAttention.proceedDismissed
 
                 val statusRunning = isStatusRunning(payload.status)
                 val awaiting = resolveAwaitingForPayload(msgs, statusRunning, isError)
                 val isRunning = statusRunning || awaiting
                 val wasRunning = _uiState.value.isRunning
+                val prevInteraction = _uiState.value.pendingInteraction
+                val prevCanProceed = _uiState.value.canProceed
                 val previousMsgCount = _uiState.value.messages.size
                 val wsFromPayload = payload.workspaceUri?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
 
@@ -1483,14 +1471,15 @@ internal fun ChatViewModel.ensureWebSocketObserving() {
                     isSyncingLive = false,
                     syncFailureWhileCached = null,
                     isRetryingSync = false,
-                    errorDismissed = attention.errorDismissed,
-                    interactionDismissed = attention.interactionDismissed,
+                    errorDismissed = resolvedAttention.errorDismissed,
+                    interactionDismissed = resolvedAttention.interactionDismissed,
+                    proceedDismissed = resolvedAttention.proceedDismissed,
                     title = payload.title?.takeIf { it.isNotBlank() } ?: _uiState.value.title,
                     workspaceName = wsFromPayload ?: _uiState.value.workspaceName,
                     messages = msgs,
                     runningTasks = activeRunningTasks,
                     subagents = payload.subagents.orEmpty(),
-                    hasRunningSubagents = payload.hasRunningSubagents || payload.subagents.orEmpty().any { it.isRunning },
+                    hasRunningSubagents = payload.hasRunningSubagents || payload.subagents.orEmpty().any { it.isRunning || it.isWaiting },
                     swarmBrief = payload.swarm ?: (if (payload.isFullSnapshot) null else _uiState.value.swarmBrief),
                     activeGuestShare = if (com.antigravity.mobile.data.service.DemoGateway.isEnabled) _uiState.value.activeGuestShare else payload.guestShare?.takeIf { !it.isRevoked },
                     parentConversationId = payload.parentConversationId?.takeIf { it.isNotBlank() },
@@ -1568,6 +1557,21 @@ internal fun ChatViewModel.ensureWebSocketObserving() {
                 if (wasSyncVisible) {
                     triggerJustSyncedPillIfNeeded(true)
                 }
+                if (payload.parentConversationId.isNullOrBlank()) {
+                    val interactionChanged = effectiveInteraction != null && (
+                        prevInteraction?.stepIndex != effectiveInteraction.stepIndex ||
+                            prevInteraction.type != effectiveInteraction.type ||
+                            prevInteraction.sourceCascadeId != effectiveInteraction.sourceCascadeId
+                    )
+                    if (interactionChanged || (!prevCanProceed && effectiveCanProceed)) {
+                        com.antigravity.mobile.ui.util.ForegroundCompletionHaptic.triggerIfNeeded(
+                            context = prefs?.appContext,
+                            cascadeId = _uiState.value.cascadeId,
+                            stepCount = _uiState.value.stepCount,
+                            kind = com.antigravity.mobile.ui.util.ForegroundHapticKind.ACTION_REQUIRED
+                        )
+                    }
+                }
 
                 if (isRunning) {
                     val stepCount = msgs.count { !it.isUser }
@@ -1606,7 +1610,23 @@ internal fun ChatViewModel.ensureWebSocketObserving() {
                     stopRunningFallbackPolling()
                     if (isError) {
                         com.antigravity.mobile.data.service.AppReviewManager.recordFriction()
+                        if (wasRunning && payload.parentConversationId.isNullOrBlank()) {
+                            com.antigravity.mobile.ui.util.ForegroundCompletionHaptic.triggerIfNeeded(
+                                context = prefs?.appContext,
+                                cascadeId = _uiState.value.cascadeId,
+                                stepCount = _uiState.value.stepCount,
+                                kind = com.antigravity.mobile.ui.util.ForegroundHapticKind.ERROR
+                            )
+                        }
                     } else if (wasRunning && lastMsg != null && !lastMsg.isUser) {
+                        if (payload.parentConversationId.isNullOrBlank()) {
+                            com.antigravity.mobile.ui.util.ForegroundCompletionHaptic.triggerIfNeeded(
+                                context = prefs?.appContext,
+                                cascadeId = _uiState.value.cascadeId,
+                                stepCount = _uiState.value.stepCount,
+                                kind = com.antigravity.mobile.ui.util.ForegroundHapticKind.COMPLETED
+                            )
+                        }
                         com.antigravity.mobile.data.service.AppReviewManager.recordTurnCompleted(
                             cascadeId = _uiState.value.cascadeId,
                             anchorMessageId = lastMsg.id,
@@ -1651,13 +1671,18 @@ internal fun ChatViewModel.refresh(onComplete: (() -> Unit)? = null) {
                             sanitizeMessageOrder(incoming)
                         }
                         val lastMsg = msgs.lastOrNull()
+                        val resolvedAttention = resolveIncomingAttentionFlags(
+                            incomingErrorDismissed = payload.errorDismissed,
+                            incomingInteractionDismissed = payload.interactionDismissed,
+                            incomingProceedDismissed = payload.proceedDismissed,
+                            incomingRev = payload.attentionRev
+                        )
                         val isErrorRaw = lastMsg?.status.equals("error", ignoreCase = true) ||
                             payload.hasError ||
                             LiveActivityStatusHelper.isStatusError(payload.status)
-                        val attention = applyAttentionGuard(payload)
-                        val isError = isErrorRaw && !attention.errorDismissed
-                        val effectiveInteraction = if (attention.interactionDismissed) null else payload.pendingInteraction
-                        val effectiveCanProceed = attention.canProceed
+                        val isError = isErrorRaw && !resolvedAttention.errorDismissed
+                        val effectiveInteraction = if (resolvedAttention.interactionDismissed) null else payload.pendingInteraction
+                        val effectiveCanProceed = payload.canProceed && !resolvedAttention.proceedDismissed
                         val wsFromPayload = payload.workspaceUri?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
 
                         val hasEarliest = msgs.any { (it.stepIndex ?: extractStepIndex(it.id)) == 0 }
@@ -1672,6 +1697,8 @@ internal fun ChatViewModel.refresh(onComplete: (() -> Unit)? = null) {
                         val awaiting = resolveAwaitingForPayload(msgs, statusRunning, isError)
                         val isRunning = statusRunning || awaiting
                         val wasRunning = _uiState.value.isRunning
+                        val prevInteraction = _uiState.value.pendingInteraction
+                        val prevCanProceed = _uiState.value.canProceed
                         val wasSyncVisible = _uiState.value.isSyncingLive || _uiState.value.isShowingCachedMessages || _uiState.value.syncFailureWhileCached != null || _uiState.value.isRetryingSync
                         val activeRunningTasks = filterRunningTasks(payload.runningTasks)
 
@@ -1681,14 +1708,15 @@ internal fun ChatViewModel.refresh(onComplete: (() -> Unit)? = null) {
                             isSyncingLive = false,
                             syncFailureWhileCached = null,
                             isRetryingSync = false,
-                            errorDismissed = attention.errorDismissed,
-                            interactionDismissed = attention.interactionDismissed,
+                            errorDismissed = resolvedAttention.errorDismissed,
+                            interactionDismissed = resolvedAttention.interactionDismissed,
+                            proceedDismissed = resolvedAttention.proceedDismissed,
                             title = resolvedTitle,
                             workspaceName = wsFromPayload ?: _uiState.value.workspaceName,
                             messages = msgs,
                             runningTasks = activeRunningTasks,
                             subagents = payload.subagents.orEmpty(),
-                            hasRunningSubagents = payload.hasRunningSubagents || payload.subagents.orEmpty().any { it.isRunning },
+                            hasRunningSubagents = payload.hasRunningSubagents || payload.subagents.orEmpty().any { it.isRunning || it.isWaiting },
                             swarmBrief = payload.swarm ?: _uiState.value.swarmBrief,
                             activeGuestShare = if (com.antigravity.mobile.data.service.DemoGateway.isEnabled) _uiState.value.activeGuestShare else payload.guestShare?.takeIf { !it.isRevoked },
                             parentConversationId = payload.parentConversationId?.takeIf { it.isNotBlank() },
@@ -1730,6 +1758,21 @@ internal fun ChatViewModel.refresh(onComplete: (() -> Unit)? = null) {
                         if (wasSyncVisible) {
                             triggerJustSyncedPillIfNeeded(true)
                         }
+                        if (payload.parentConversationId.isNullOrBlank()) {
+                            val interactionChanged = effectiveInteraction != null && (
+                                prevInteraction?.stepIndex != effectiveInteraction.stepIndex ||
+                                    prevInteraction.type != effectiveInteraction.type ||
+                                    prevInteraction.sourceCascadeId != effectiveInteraction.sourceCascadeId
+                            )
+                            if (interactionChanged || (!prevCanProceed && effectiveCanProceed)) {
+                                com.antigravity.mobile.ui.util.ForegroundCompletionHaptic.triggerIfNeeded(
+                                    context = prefs?.appContext,
+                                    cascadeId = cid,
+                                    stepCount = payload.totalSteps,
+                                    kind = com.antigravity.mobile.ui.util.ForegroundHapticKind.ACTION_REQUIRED
+                                )
+                            }
+                        }
                         if (isRunning) {
                             val stepCount = msgs.count { !it.isUser }
                             val planFocusSummary = buildPlanOrFocusAction(payload.activePlan, payload.activeFocus)
@@ -1763,7 +1806,23 @@ internal fun ChatViewModel.refresh(onComplete: (() -> Unit)? = null) {
                             stopRunningFallbackPolling()
                             if (isError) {
                                 com.antigravity.mobile.data.service.AppReviewManager.recordFriction()
+                                if (wasRunning && payload.parentConversationId.isNullOrBlank()) {
+                                    com.antigravity.mobile.ui.util.ForegroundCompletionHaptic.triggerIfNeeded(
+                                        context = prefs?.appContext,
+                                        cascadeId = cid,
+                                        stepCount = payload.totalSteps,
+                                        kind = com.antigravity.mobile.ui.util.ForegroundHapticKind.ERROR
+                                    )
+                                }
                             } else if (wasRunning && lastMsg != null && !lastMsg.isUser) {
+                                if (payload.parentConversationId.isNullOrBlank()) {
+                                    com.antigravity.mobile.ui.util.ForegroundCompletionHaptic.triggerIfNeeded(
+                                        context = prefs?.appContext,
+                                        cascadeId = cid,
+                                        stepCount = payload.totalSteps,
+                                        kind = com.antigravity.mobile.ui.util.ForegroundHapticKind.COMPLETED
+                                    )
+                                }
                                 com.antigravity.mobile.data.service.AppReviewManager.recordTurnCompleted(
                                     cascadeId = cid,
                                     anchorMessageId = lastMsg.id,

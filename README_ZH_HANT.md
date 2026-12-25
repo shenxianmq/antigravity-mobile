@@ -9,6 +9,7 @@
 
 > **Google Antigravity AI Agent 的全端行動與遠端伴侶。**  
 > 隨時隨地，在 iPhone、iPhone Duo、iPad、Android 或手機瀏覽器上即時對話、審批決策、排程多代理工作流，並掌握上下文水位與額度消耗。  
+> ✨ **核心亮點**：原生 **iOS / Android 5 小時與每週額度桌面小工具**、**動態島與鎖定畫面一鍵審批**、**獨立 Apple Watch 伴侶（`v1.3.9`）**，以及**手機端 localhost 前端即時預覽與網頁元素選取** —— MIT 開源免費、20 語原生介面。  
 > 🔒 **本機官方直連 · 零憑證擷取**：本機 Go 閘道透過官方本機 **ConnectRPC** 協定直連你電腦上執行的正版 Antigravity，**絕不擷取 Google OAuth 憑證、非第三方 API 轉發、不做帳號池輪詢**；遠端鏈路強制 `mgy-e2ee-v1` 零知識端對端加密，選用多帳號備用額度僅按需懶載入、不背景輪詢。  
 > 
 > *程式碼倉庫維持為 `antigravity-mobile`，產品對外正式品牌命名為 **Multigravity**，全域命令列工具為 **`mgy`**。*
@@ -17,6 +18,7 @@
 [![Beta Channel](https://img.shields.io/badge/Beta%20Channel-Pre--release-F59E0B?style=flat-square&logo=github)](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)
 [![App Store](https://img.shields.io/badge/App%20Store-iOS%20Official-0D96F6?style=flat-square&logo=apple&logoColor=white)](https://apps.apple.com/app/id6835508934)
 [![TestFlight](https://img.shields.io/badge/TestFlight-Public%20Beta-007AFF?style=flat-square&logo=apple&logoColor=white)](https://testflight.apple.com/join/YM7f4aSK)
+[![Google Play](https://img.shields.io/badge/Google%20Play-Android%20Official-0F766E?style=flat-square&logo=googleplay&logoColor=white)](https://play.google.com/store/apps/details?id=com.ghsaimo.multigravity)
 [![Android](https://img.shields.io/badge/Android-APK%20Direct%20Install-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)
 [![Linux](https://img.shields.io/badge/Linux-x86__64%20%7C%20NAS-FCC624?style=flat-square&logo=linux&logoColor=black)](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)
 [![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%2B%20Intel-000000?style=flat-square&logo=apple&logoColor=white)](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)
@@ -33,7 +35,7 @@
 </p>
 
 <p align="center">
-  🌐 <b>官網</b>：<a href="https://multigravity.app/zh-hant.html">multigravity.app/zh-hant.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>：<a href="https://apps.apple.com/app/id6835508934">iOS 正式版下載</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>：<a href="https://testflight.apple.com/join/YM7f4aSK">公開測試通道</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">最新版 v1.3.8</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">測試版通道 (Beta)</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">微信用戶群</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">贊助支持</a>
+  🌐 <b>官網</b>：<a href="https://multigravity.app/zh-hant.html">multigravity.app/zh-hant.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>：<a href="https://apps.apple.com/app/id6835508934">iOS 正式版下載</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>：<a href="https://testflight.apple.com/join/YM7f4aSK">公開測試通道</a> &nbsp;·&nbsp; ▶ <b>Google Play</b>：<a href="https://play.google.com/store/apps/details?id=com.ghsaimo.multigravity">Android 正式版下載</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">最新版 v1.3.9</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">測試版通道 (Beta)</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">微信用戶群</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">贊助支持</a>
 </p>
 
 > 🎉 **Multigravity（反重力智慧代理行動伴侶）iOS 版現已正式上架 Apple App Store！**  
@@ -88,7 +90,7 @@ irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mob
 
 ### 2. 安裝或開啟行動端／網頁端
 - **iOS**：🎉 現已正式上架 Apple App Store，直接前往 **[App Store 下載 Multigravity](https://apps.apple.com/app/id6835508934)** 一鍵安裝（原生支援 **繁體中文 / 简体中文 / English / 日本語 / Türkçe / Tiếng Việt / 한국어 / Português (BR) / Русский / Español / Deutsch / Français / Bahasa Indonesia / ไทย / Italiano / Polski / العربية / Українська / עברית / Bahasa Melayu** 20 語介面），也可加入 **[TestFlight 公開測試](https://testflight.apple.com/join/YM7f4aSK)**，或至 [Beta 測試版通道](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta) 下載最新 `Multigravity-*-unsigned.ipa` 自簽側載（正式版不再附帶未簽章 IPA；自行編譯可參考 [iOS 本機建置與實機除錯指南](docs/ios_build_guide_zh_hant.md)）。
-- **Android**：前往 [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) 直接下載安裝 `Multigravity-v1.3.8.apk`（採用獨立私有簽章並內建 SHA-256 校驗應用內檢查更新，支援「設定 → 關於 → 版本」一鍵覆蓋升級與 [Obtainium](https://github.com/ImranR98/Obtainium) 訂閱；僅 `v1.2.6` 及更早版本須先解除安裝舊版一次）。
+- **Android**：🎉 現已正式上架 **[Google Play](https://play.google.com/store/apps/details?id=com.ghsaimo.multigravity)**（`v1.3.9`，覆蓋 177 個國家/地區，內建離線示範模式）；或直接前往 [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) 直接下載安裝 `Multigravity-v1.3.9.apk`（採用獨立私有簽章並內建 SHA-256 校驗應用內檢查更新，支援「設定 → 關於 → 版本」一鍵覆蓋升級與 [Obtainium](https://github.com/ImranR98/Obtainium) 訂閱；僅 `v1.2.6` 及更早版本須先解除安裝舊版一次）。
 - **PC 網頁工作台／手機 PWA**：無須安裝 App，瀏覽器直接開啟終端機顯示的永久專屬子網域（`https://<8位ID>.multigravity.app`）即可於 PC 使用完整**桌面工作台（非 PWA）**或於手機加入主畫面（`/?view=pwa`），全程端對端加密且切節點免重新配對。
 - **🧪 常駐測試版通道（搶先體驗／自簽）**：前往永久入口 **[GitHub Beta Channel](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)** 下載最新預覽版閘道、同私鑰簽章的 Android 測試版 APK 與 **iOS 未簽章 IPA**；桌面閘道亦可執行 `mgy update --beta` 追蹤測試版（正式版用戶完全不受影響，執行 `mgy update` 即可隨時切回正式版）。
 
@@ -203,7 +205,7 @@ mgy
 mgy                  # 前景啟動閘道並列印配對 QR Code
 mgy service install  # 註冊開機自動背景常駐服務 (macOS launchd / Linux systemd / Windows 工作排程)
 mgy service status   # 查看背景服務狀態與日誌 (支援 start / stop / restart / logs -f / uninstall)
-mgy update           # 檢查並一鍵自更新 mgy 閘道 (可指定版本，如 mgy update v1.3.8)
+mgy update           # 檢查並一鍵自更新 mgy 閘道 (可指定版本，如 mgy update v1.3.9)
 mgy pair             # 產生新的 5 分鐘配對 QR Code (支援 -copy / -uri / -hub 6 碼 Hub 接入碼)
 mgy hub              # 啟動多機聚合 Hub（自動掃描區網 mgy，支援 -headless）
 mgy hub pair <名稱>  # 透過 6 碼確認碼接入區網普通 mgy（亦可用 mgy hub scan 掃描）
@@ -250,24 +252,24 @@ make test           # 執行 Go 單元與整合測試
 
 | 能力維度 | 官方 Antigravity Mobile 與 Web | 遠端桌面（RDP / RustDesk / VNC） | 第三方跨模型套殼用戶端 | **Multigravity（原生本機伴侶 · MIT）** |
 | :--- | :--- | :--- | :--- | :--- |
-| **系統版本、裝置與地區支援** | 強制 iOS 26+ / Android 14+（不支援 Android 平板）；不含歐盟 EEA、英國、瑞士與 Gemini Enterprise | 通用桌面畫面串流 | 獨立第三方前端（各異） | **iOS 17+ / iPad / iPhone Duo（App Store）、Android 8.0+（手機/平板/直裝簽章 APK）與 Web；全球含歐英瑞及企業/NAS 皆可用** |
+| **系統版本、裝置與地區支援** | 強制 iOS 26+ / Android 14+（不支援 Android 平板）；不含歐盟 EEA、英國、瑞士與 Gemini Enterprise | 通用桌面畫面串流 | 獨立第三方前端（各異） | **iOS 17+ / iPad / iPhone Duo（App Store）、Android 8.0+（手機/平板/Google Play 與直裝簽章 APK）與 Web；全球含歐英瑞及企業/NAS 皆可用** |
 | **介面語言與智慧輔助** | 純英文介面 | 僅鏡像電腦桌面 | 視廠商而定 | **全端與推播原生 20 種語言（含繁簡中文）+ 內建 AI 延遲翻譯與下一步提示詞建議** |
-| **鎖定畫面審批與系統級整合** | 脫敏一般推播；無動態島、無即時動態、無主畫面小工具 | 無（需切入畫面縮放） | 視平台實作，通常無動態島 | **原生 APNs 鎖定畫面一鍵允許/拒絕、遠端動態島即時步驟、即時動態、CarPlay 與獨立 watchOS 伴侶（`v1.3.9 Beta`）** |
+| **鎖定畫面審批與系統級整合** | 脫敏一般推播；無動態島、無即時動態、無主畫面小工具 | 無（需切入畫面縮放） | 視平台實作，通常無動態島 | **原生 APNs 鎖定畫面一鍵允許/拒絕、遠端動態島即時步驟、即時動態、CarPlay 與獨立 watchOS 伴侶（`v1.3.9`）** |
 | **5h / 7 天額度、快取與多帳號** | 無 5h/每週額度儀表板與小工具、無熱力圖、不支援多帳號切換 | 僅能看電腦螢幕 | 常缺少 Antigravity 真實配額同步 | **全 5 池 5h/7d 均速儀表板、iOS/Android 桌面小工具、20 週熱力圖、上下文拆解與本人多帳號快切** |
 | **重度行動工作台能力** | 明確不支援 PTY 終端機、Git Commit/Push、Fork/回滾、雙向即時語音、`/btw` 支線與影音/壓縮檔上傳 | 完整桌面 GUI（手機縮放操作繁瑣） | 替換或外掛殼層（Skills / 用量易受限） | **原生 PTY 終端機、Git Commit & Push、程式碼回滾/Fork、全雙工語音、`/btw` 抽屜、排程自動化、200MB 影音/ZIP 與 `/swarm` 蜂巢** |
-| **架構、雲端/本機與隱私** | 閉源 Google 雲端中繼與 WebRTC；獨家優勢為免開電腦的雲端 Remote Agents（Workspace 遠端預設關閉） | 需維持高頻寬圖形桌面與遠控中繼 | 依賴第三方服務或外部後端 | **本機優先 ConnectRPC（macOS/Linux/NAS/Windows）+ 不暴露 OAuth Token 的零知識 E2EE（`mgy-e2ee-v1`）；手機免代理直連、電腦切號手機免跟切，支援區網/Tailscale/IPv6/自建 `mgy-relay` Docker（`v1.3.9 Beta`）與 Hub** |
+| **架構、雲端/本機與隱私** | 閉源 Google 雲端中繼與 WebRTC；獨家優勢為免開電腦的雲端 Remote Agents（Workspace 遠端預設關閉） | 需維持高頻寬圖形桌面與遠控中繼 | 依賴第三方服務或外部後端 | **本機優先 ConnectRPC（macOS/Linux/NAS/Windows）+ 不暴露 OAuth Token 的零知識 E2EE（`mgy-e2ee-v1`）；手機免代理直連、電腦切號手機免跟切，支援區網/Tailscale/IPv6/自建 `mgy-relay` Docker（`v1.3.9`）與 Hub** |
 | **開源授權、費用與離線試用** | 免費（需 Google 帳號）；閉源 | 免費 / 付費 | 免費 / 訂閱制 | **100% 免費 MIT 開源、零遙測、無付費牆，內建 5 秒零設定離線 Demo 模式** |
 
 ## ❓ 常見問題（FAQ）
 
 - **Google 已推出官方 Antigravity 手機 App，為什麼選擇 Multigravity（或如何搭配使用）？**  
-  Google 已於 2026 年 12 月推出官方原生 **Antigravity Mobile**（`iOS 26+` / `Android 14+`），若你的主要需求是電腦關機後在 Google 雲端沙盒執行 **Remote Agents**，官方 App 是極佳入口。**Multigravity**（開源專案 `GHSaiMo/antigravity-mobile`、官網 [multigravity.app/zh-hant.html](https://multigravity.app/zh-hant.html)）與其完全互補、零衝突，定位為 **100% 免費 MIT 開源、本機優先的全功能行動工作台**，特別適合以下場景：**歐盟 EEA / 英國 / 瑞士、Gemini Enterprise 或未開啟遠端權限的 Workspace 帳號**；**iOS 17–25、Android 8–13、Android 平板或免 Google Play 直裝簽章 APK**；需要**繁體中文等 20 語原生介面與 AI 自動翻譯**；需要**動態島一鍵審批、鎖定畫面即時動態、iOS/Android 5h/7 天額度小工具、20 週熱力圖與多帳號快切**；需要手機端 **PTY 終端機、Git Commit & Push、程式碼回滾、全雙工語音、`/btw` 支線與 200MB 影音/ZIP 上傳**；以及偏好 **MIT 開源可稽核與區網/Tailscale/IPv6/自建中繼零知識 E2EE** 的開發者。*（註：商店中同名的「Antigravity」為無人機軟體，與兩者均無關。）*
+  Google 已於 2026 年 12 月推出官方原生 **Antigravity Mobile**（`iOS 26+` / `Android 14+`），若你的主要需求是電腦關機後在 Google 雲端沙盒執行 **Remote Agents**，官方 App 是極佳入口。**Multigravity**（開源專案 `GHSaiMo/antigravity-mobile`、官網 [multigravity.app/zh-hant.html](https://multigravity.app/zh-hant.html)）與其完全互補、零衝突，定位為 **100% 免費 MIT 開源、本機優先的全功能行動工作台**，特別適合以下場景：**歐盟 EEA / 英國 / 瑞士、Gemini Enterprise 或未開啟遠端權限的 Workspace 帳號**；**iOS 17–25、Android 8–13、Android 平板或透過 [Google Play](https://play.google.com/store/apps/details?id=com.ghsaimo.multigravity)（`v1.3.9`，177 國家／地區）與直裝簽章 APK 安裝**；需要**繁體中文、日語、希伯來語等 20 語原生介面與 AI 自動翻譯**；需要**動態島一鍵審批、鎖定畫面即時動態、iOS/Android 5h/7 天額度小工具、20 週熱力圖與多帳號快切**；需要手機端 **PTY 終端機、Git Commit & Push、程式碼回滾、全雙工語音、`/btw` 支線與 200MB 影音/ZIP 上傳**；以及偏好 **MIT 開源可稽核與區網/Tailscale/IPv6/自建中繼零知識 E2EE** 的開發者。*（註：商店中同名的「Antigravity」為無人機軟體，與兩者均無關。）*
 - **Multigravity 與桌面多開腳本（如 `multigravity-pro`）或第三方套殼工具有何區別？**  
   Multigravity 是專注**手機與跨端遠端操控**的原生行動伴侶（命令列工具為 `mgy`），與桌面多開腳本無關，也**不是**第三方 AI 套殼或 API 代理。所有模型呼叫、Skills、MCP 工具與 `/swarm` 編排仍 100% 在你電腦上的官方原版 Antigravity 內本機執行。
 - **程式碼或 Google 帳號憑證會上傳到開發者伺服器嗎？**  
   不會。Multigravity 不擷取 Google 登入憑證，也不直連 Google 後端；手機僅與你電腦本機執行的 `mgy` 閘道通訊。經公網中繼路徑傳輸時強制啟用 **`mgy-e2ee-v1` 端對端加密**（ECDH P-256 + HKDF-SHA256 + AES-256-GCM，明文直拒 HTTP 426）；選配 APNs 推播中繼（`push.multigravity.app`）完全無狀態，無資料庫、不記錄訊息正文。
 - **還沒安裝電腦端閘道前可以先體驗嗎？**  
-  可以。[iOS App Store 正式版](https://apps.apple.com/app/id6835508934) 內建零設定**離線 Demo 模式**，下載後 5 秒即可完整體驗對話流、高風險審批卡片、`/swarm` 蜂巢拓撲、Mermaid 計畫審閱與 5h／週額度看板。
+  可以。[iOS App Store 正式版](https://apps.apple.com/app/id6835508934) 與 [Google Play 正式版（`v1.3.9`）](https://play.google.com/store/apps/details?id=com.ghsaimo.multigravity) 均內建零設定**離線 Demo 模式**，下載後 5 秒即可完整體驗對話流、高風險審批卡片、`/swarm` 蜂巢拓撲、Mermaid 計畫審閱與 5h／週額度看板。
 
 ---
 
@@ -333,8 +335,12 @@ make test           # 執行 Go 單元與整合測試
 Multigravity 從最初的靈感萌芽到如今的全端成型，離不開以下社群與夥伴的啟發、陪伴與貢獻：
 
 - **[@k7airos](https://github.com/k7airos)（阿康 · 早早集市群主）**：感謝阿康搭建並維繫的「早早集市」技術社群——2026 年 9 月，Multigravity 正是在群內圍繞 Antigravity 與 AI 工具的日常交流中萌生想法、手搓出首個原生原型並完成首次開源，也在這裡迎來了最早一批試用者與網路穿透方案的碰撞討論；阿康本人還提交了本儲存庫的首個社群 PR（[#1](https://github.com/GHSaiMo/antigravity-mobile/pull/1)），修復了 iOS 行動網路下自動切換 Tailscale/VPN 端點的關鍵路由問題。
-- **[@tuzkil](https://github.com/tuzkil)（BBB）**：貢獻了推播通知 E2EE 以及多節點聚合閘道（`mgy hub`）的核心設計思路，並深度參與了 Hub 架構與安全邊界的稽核回饋（[#54](https://github.com/GHSaiMo/antigravity-mobile/issues/54)）。
+- **[@tuzkil](https://github.com/tuzkil)（BBB）**：早期核心體驗與支持者，貢獻了推播通知 E2EE 以及多節點聚合閘道（`mgy hub`）的核心設計思路，並深度參與了 Hub 架構與安全邊界的稽核回饋（[#54](https://github.com/GHSaiMo/antigravity-mobile/issues/54)）。
+- **[@SKBL5694](https://github.com/SKBL5694)（白頭像）**：早期核心體驗與支持者（自儲存庫 [#2](https://github.com/GHSaiMo/antigravity-mobile/pull/2) 號 PR 起持續共建），在高頻真實使用中輸出了大量跨端深度問題定位（[#126](https://github.com/GHSaiMo/antigravity-mobile/issues/126)–[#128](https://github.com/GHSaiMo/antigravity-mobile/issues/128)），並主導貢獻了長對話打字卡頓根治、壓縮後上下文恢復（Post-Compact Rehydration）強化與專案級篩選、唯讀 Lifecycle Hooks 檢視器，以及 iOS 通知權限同步與動態島殭屍卡片治理等關鍵穩定性改進（[#4](https://github.com/GHSaiMo/antigravity-mobile/pull/4)、[#95](https://github.com/GHSaiMo/antigravity-mobile/pull/95)–[#100](https://github.com/GHSaiMo/antigravity-mobile/pull/100)、[#220](https://github.com/GHSaiMo/antigravity-mobile/pull/220)、[#222](https://github.com/GHSaiMo/antigravity-mobile/pull/222)、[#235](https://github.com/GHSaiMo/antigravity-mobile/pull/235) 等）。
+- **[@iamtmac](https://github.com/iamtmac)（39）**：早期核心體驗與支持者，早在 2026 年 11 月即參與真實環境排障並貢獻了外掛分頁相容性修復與 Cockpit Tools v1.4 SQLite 帳號索引適配（[#5](https://github.com/GHSaiMo/antigravity-mobile/pull/5)、[#6](https://github.com/GHSaiMo/antigravity-mobile/pull/6)），後續又持續深入底層，集中修復了 Hub 並發競態與節點 IP 遷移覆寫、Relay 探測排序、額度面板快取一致性、Inspector 行程失活判定及 Windows 日誌輪轉等一系列高價值邊界問題（[#224](https://github.com/GHSaiMo/antigravity-mobile/pull/224)–[#229](https://github.com/GHSaiMo/antigravity-mobile/pull/229)）。
 - **[@Miles0liu](https://github.com/Miles0liu)（白牙）**：核心開源貢獻者，對 Multigravity 全端演進尤其是 **iOS 前端互動與細節打磨** 做出了大量貢獻——涵蓋毛玻璃原地全螢幕輸入框、游標級 `@` 提及與防誤觸停止保護、底部回彈與捲動定位修復、單對話權限模式覆蓋、按需展開步驟／思考翻譯、120Hz 左滑精確時間軌與 AI 回覆耗時、對話拖曳排序，以及 iOS 18+ 向下相容、`@Observable` 渲染最佳化與自簽名工程支援；同時深度參與了跨裝置漫遊草稿引擎、自訂 AI 助手 API、Desktop／Web 工作台在地化與 Go 閘道並發安全及效能加固。
+
+同樣衷心感謝每一位為 Multigravity 提交程式碼、回饋問題、完善多語言文件或在社群分享經驗的 **[全體開源貢獻者](https://github.com/GHSaiMo/antigravity-mobile/graphs/contributors)**——正是大家的共同參與，讓這個專案持續打磨、不斷成長。
 
 ---
 

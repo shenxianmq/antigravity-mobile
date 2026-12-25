@@ -695,6 +695,7 @@ test("chat/nav/actions/msgmenu/core/cockpit/phase3 race & lifecycle hardening gu
   const msgmenuSrc = fs.readFileSync(path.join(__dirname, "js", "msgmenu.js"), "utf8");
   const coreSrc = fs.readFileSync(path.join(__dirname, "js", "core.js"), "utf8");
   const cockpitSrc = readBundledAsset(path.join(__dirname, "js", "cockpit.js"));
+  const initSrc = readBundledAsset(path.join(__dirname, "js", "init.js"));
   const phase3Src = readBundledAsset(path.join(__dirname, "js", "phase3.js"));
 
   // chat.js: loadChat staleness guard, scheduleRenderMessages cascadeId tag, closeActiveWs streamWsSeq bump, loadEarlierSteps anchor & loading reset, VoiceCallManager _callSeq
@@ -727,7 +728,8 @@ test("chat/nav/actions/msgmenu/core/cockpit/phase3 race & lifecycle hardening gu
   assert.match(coreSrc, /WebVoiceCallManager\.endCall\(\)/);
   assert.match(coreSrc, /clearMarkdownCache\(\)/);
 
-  // cockpit.js: quota quick-filter timer cancelled in cleanup
+  // init.js & cockpit.js: quick menus cancel attachTimer in cleanup
+  assert.match(initSrc, /clearTimeout\(attachTimer\);/);
   assert.match(cockpitSrc, /clearTimeout\(attachTimer\);/);
 
   // phase3.js: activeTerminalWs checked before writing terminal log

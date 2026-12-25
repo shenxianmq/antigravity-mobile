@@ -616,6 +616,7 @@ public final class AppSettings {
     private let sortProjectFoldersByRecentActivityKey = "antigravity.sort_project_folders_by_recent_activity"
     private let showHomeStatusFilterBarKey = "antigravity.show_home_status_filter_bar"
     private let showConversationBranchBadgeKey = "antigravity.show_conversation_branch_badge"
+    private let cardIconWorkspaceFilterEnabledKey = "antigravity.card_icon_workspace_filter_enabled"
     private let showActiveHostAsHomeTitleKey = "antigravity.show_active_host_as_home_title"
     private let taskAssistModeKey = "antigravity.task_assist_mode"
     private let useFloatingOverviewHubKey = "antigravity.use_floating_overview_hub"
@@ -694,7 +695,14 @@ public final class AppSettings {
         }
     }
 
-    /// 多主机首页大标题显示当前活跃主机名（本机偏好，默认关闭；仅在已配对 ≥ 2 台主机且非演示模式时生效）
+    /// 首页会话卡片左下角项目图标点击聚合筛选（本机偏好，默认开启；关闭后图标仅作展示，避免打开会话时误触）
+    public var cardIconWorkspaceFilterEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(cardIconWorkspaceFilterEnabled, forKey: cardIconWorkspaceFilterEnabledKey)
+        }
+    }
+
+    /// 首页大标题显示当前主机名（本机偏好，默认关闭；开启后首页大标题直接显示当前已连接主机名称）
     public var showActiveHostAsHomeTitle: Bool {
         didSet {
             UserDefaults.standard.set(showActiveHostAsHomeTitle, forKey: showActiveHostAsHomeTitleKey)
@@ -2531,6 +2539,19 @@ public final class AppSettings {
         let cfId = cfOrigin != nil ? cfAccessClientId : nil
         let cfSecret = cfOrigin != nil ? cfAccessClientSecret : nil
         let hasValidCF = (cfOrigin != nil && cfId != nil && cfSecret != nil)
+        let activeGwId = isDemoMode ? nil : (GatewayRuntimeState.shared.activeGatewayId ?? GatewayRuntimeState.shared.activeProfileId)
+        let hostSummaries: [WidgetGatewayHostSummary] = isDemoMode ? [] : GatewayRuntimeState.shared.allProfilesSnapshot()
+            .sorted { $0.createdAt < $1.createdAt }
+            .map { profile in
+                let resolvedGw = profile.gatewayId?.trimmingCharacters(in: .whitespacesAndNewlines)
+                return WidgetGatewayHostSummary(
+                    id: profile.id,
+                    gatewayId: (resolvedGw?.isEmpty == false ? resolvedGw! : profile.id),
+                    displayName: profile.resolvedDisplayName,
+                    platform: profile.platform,
+                    isActive: profile.id == GatewayRuntimeState.shared.activeProfileId
+                )
+            }
         let config = QuotaWidgetEndpointConfig(
             candidateBaseURLs: urls,
             deviceToken: isDemoMode ? nil : deviceToken,
@@ -2545,7 +2566,8 @@ public final class AppSettings {
             paceCursorEnabled: shouldShowWeeklyPaceCursor,
             isEmailMasked: isEmailMasked,
             isDemoMode: isDemoMode,
-            isPaired: isPaired
+            isPaired: isPaired,
+            activeGatewayId: activeGwId
         )
         let demoMode = isDemoMode
         let syncGeneration = Self.widgetSyncGenerationLock.withLock { gen -> UInt64 in
@@ -2555,6 +2577,7 @@ public final class AppSettings {
         Self.widgetSyncQueue.async {
             guard Self.widgetSyncGenerationLock.withLock({ $0 }) == syncGeneration else { return }
             QuotaWidgetStore.shared.saveConfig(config)
+            QuotaWidgetStore.shared.saveGatewayHosts(hostSummaries)
             if demoMode {
                 let now = Date()
                 QuotaWidgetStore.shared.saveSnapshot(QuotaWidgetSnapshot.demoPlaceholder(now: now))
@@ -2857,6 +2880,11 @@ public final class AppSettings {
         self.showConversationBranchBadge = defaults.object(forKey: showConversationBranchBadgeKey) == nil
             ? true
             : defaults.bool(forKey: showConversationBranchBadgeKey)
+        if defaults.object(forKey: cardIconWorkspaceFilterEnabledKey) == nil {
+            self.cardIconWorkspaceFilterEnabled = true
+        } else {
+            self.cardIconWorkspaceFilterEnabled = defaults.bool(forKey: cardIconWorkspaceFilterEnabledKey)
+        }
         self.showActiveHostAsHomeTitle = defaults.bool(forKey: showActiveHostAsHomeTitleKey)
         var resolvedOverviewHub: Bool
         if defaults.object(forKey: useFloatingOverviewHubKey) != nil {

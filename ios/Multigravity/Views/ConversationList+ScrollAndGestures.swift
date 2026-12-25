@@ -747,6 +747,8 @@ struct ListScrollMetricsBridge: UIViewRepresentable {
         private var lastMetrics: ListScrollMetrics? = nil
         private var lastPinned: Bool = false
         private var restingTopInset: CGFloat = 0
+        private var isRefreshInstallScheduled: Bool = false
+        private var isTransitionCompletionScheduled: Bool = false
         private let recomputeCoalescer = NextFrameCoalescer()
 
         init(
@@ -768,7 +770,32 @@ struct ListScrollMetricsBridge: UIViewRepresentable {
 
         func ensureRefreshControlInstalledIfAttached() {
             guard let sv = scrollView, sv.window != nil else { return }
+            if let nav = sv.agy_nearestViewController?.navigationController,
+               let tc = nav.transitionCoordinator {
+                schedulePostTransitionReconcile(for: tc)
+                return
+            }
             installRefreshControlIfNeeded(on: sv)
+        }
+
+        private func scheduleRefreshControlSync() {
+            guard !isRefreshInstallScheduled else { return }
+            isRefreshInstallScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isRefreshInstallScheduled = false
+                self.ensureRefreshControlInstalledIfAttached()
+            }
+        }
+
+        private func schedulePostTransitionReconcile(for tc: UIViewControllerTransitionCoordinator) {
+            guard !isTransitionCompletionScheduled else { return }
+            isTransitionCompletionScheduled = true
+            tc.animate(alongsideTransition: nil) { [weak self] _ in
+                guard let self else { return }
+                self.isTransitionCompletionScheduled = false
+                self.scheduleRecomputePinStateIfAttached()
+            }
         }
 
         private func installRefreshControlIfNeeded(on sv: UIScrollView) {
@@ -803,14 +830,17 @@ struct ListScrollMetricsBridge: UIViewRepresentable {
         }
 
         private func recomputePinStateIfAttached() {
-            if workbenchRowIndex == nil {
-                if lastPinned {
-                    lastPinned = false
-                    workbenchPinState.update(isPinned: false)
-                }
-                return
+            if workbenchRowIndex == nil && lastPinned {
+                lastPinned = false
+                workbenchPinState.update(isPinned: false)
             }
             guard let sv = scrollView, sv.window != nil else { return }
+            if let nav = sv.agy_nearestViewController?.navigationController,
+               let tc = nav.transitionCoordinator {
+                schedulePostTransitionReconcile(for: tc)
+                return
+            }
+            installRefreshControlIfNeeded(on: sv)
             emitMetrics(from: sv)
         }
 
@@ -866,6 +896,8 @@ struct ListScrollMetricsBridge: UIViewRepresentable {
 
         func detach() {
             recomputeCoalescer.cancel()
+            isRefreshInstallScheduled = false
+            isTransitionCompletionScheduled = false
             if let rc = refreshControl {
                 rc.detachOverlay()
                 if scrollView?.refreshControl === rc {
@@ -892,7 +924,23 @@ struct ListScrollMetricsBridge: UIViewRepresentable {
         private func emitMetrics(from sv: UIScrollView) {
             let visibleH = sv.bounds.height
             guard visibleH > 1 else { return }
-            installRefreshControlIfNeeded(on: sv)
+            // Never mutate refreshControl, host-container subviews, or overlayCanvas.frame synchronously
+            // inside KVO while UINavigationController is executing a push/pop transition (`layoutIfNeeded`).
+            if let nav = sv.agy_nearestViewController?.navigationController,
+               let tc = nav.transitionCoordinator {
+                schedulePostTransitionReconcile(for: tc)
+                return
+            }
+            let needsRefreshSync: Bool = {
+                if onPullRefresh == nil {
+                    return refreshControl != nil
+                }
+                guard let rc = refreshControl else { return true }
+                return sv.refreshControl !== rc || rc.needsOverlayAttachment(in: sv)
+            }()
+            if needsRefreshSync {
+                scheduleRefreshControlSync()
+            }
             let minY = -sv.adjustedContentInset.top
             let maxY = max(minY, sv.contentSize.height + sv.adjustedContentInset.bottom - visibleH)
             let rawY = sv.contentOffset.y
@@ -908,41 +956,47 @@ struct ListScrollMetricsBridge: UIViewRepresentable {
                 }
 
                 let rawPull = max(0, minY - rawY)
-                let extraInset = rc.isRefreshing ? max(0, sv.adjustedContentInset.top - restingTopInset) : 0
-                let effectivePull = rc.isRefreshing ? max(extraInset + rawPull, rawPull) : rawPull
+                let baseTopInset = restingTopInset > 0 ? restingTopInset : sv.adjustedContentInset.top
+                let signedScrollPull = rc.isHoldingRefresh ? (-baseTopInset - rawY) : (minY - rawY)
 
-                let slotFrame: CGRect = {
-                    guard let host = sv.superview else { return .zero }
+                let (slotFrame, signedSlotGap): (CGRect, CGFloat) = {
+                    guard let host = sv.superview else { return (.zero, 0) }
                     let navBar = observedNavBar ?? nav?.navigationBar
                     let slotTop: CGFloat
-                    var largeTitleGap: CGFloat = 0
+                    var signedLargeTitleGap: CGFloat? = nil
                     if let navBar, navBar.window != nil, navBar.bounds.height > 1 {
                         let contentRowMaxY = navBar.agy_topContentRowMaxY()
                         slotTop = max(0, navBar.convert(CGPoint(x: 0, y: contentRowMaxY), to: host).y)
                         if let ltFrame = navBar.agy_visibleLargeTitleContainerFrame(minY: contentRowMaxY) {
                             let ltTopInHost = navBar.convert(ltFrame, to: host).minY
-                            largeTitleGap = max(0, ltTopInHost - slotTop)
+                            signedLargeTitleGap = ltTopInHost - slotTop
                         }
                     } else {
                         slotTop = sv.safeAreaInsets.top
                     }
 
-                    let slotH: CGFloat
-                    if rc.isCompleting {
-                        slotH = max(effectivePull, largeTitleGap)
-                    } else if rc.isActiveCycle {
-                        slotH = max(effectivePull, largeTitleGap > 24 ? largeTitleGap : 0, 62)
-                    } else if effectivePull > 1.0 {
-                        slotH = max(effectivePull, largeTitleGap)
-                    } else {
-                        slotH = 0
-                    }
-                    return CGRect(x: sv.frame.minX, y: slotTop, width: sv.bounds.width, height: slotH)
+                    // Signed vertical gap from the top toolbar row (`slotTop`) to the list's real visual top:
+                    // positive when pulled down / holding refresh space, 0 at resting top, negative as the list
+                    // scrolls upward past the nav bar so the brand M tracks the list Y-axis 1:1 and hides cleanly.
+                    let contentGap = (sv.frame.minY - rawY) - slotTop
+                    let resolvedSignedGap = PullRefreshGeometry.resolveSignedSlotGap(
+                        signedScrollPull: signedScrollPull,
+                        signedLargeTitleGap: signedLargeTitleGap,
+                        contentGap: contentGap
+                    )
+
+                    let visibleSlotH = max(0, resolvedSignedGap)
+                    return (
+                        CGRect(x: sv.frame.minX, y: slotTop, width: sv.bounds.width, height: visibleSlotH),
+                        resolvedSignedGap
+                    )
                 }()
 
+                let effectivePull = max(0, signedSlotGap)
                 rc.updateScrollState(
                     pullDistance: effectivePull,
                     rawPullDistance: rawPull,
+                    signedSlotGap: signedSlotGap,
                     slotFrame: slotFrame,
                     isDragging: sv.isDragging,
                     suppressDisplay: suppressDisplay

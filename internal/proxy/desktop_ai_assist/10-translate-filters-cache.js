@@ -99,11 +99,14 @@
     "tsc", "eslint", "prettier", "vite", "webpack", "esbuild", "playwright", "vitest", "jest", "mocha", "cypress", "mgy"
   ]);
   const AMBIGUOUS_SHELL_CMDS = new Set([
-    "go", "make", "find", "open", "cat", "head", "tail", "sort", "cut", "diff", "kill", "time", "watch", "test",
+    "go", "swarm", "make", "find", "open", "cat", "head", "tail", "sort", "cut", "diff", "kill", "time", "watch", "test",
     "set", "echo", "export", "source", "patch", "date", "touch", "less", "more", "read", "wait", "sleep", "which", "ping", "env"
   ]);
   const GO_SUBCMDS = new Set([
     "build", "test", "run", "mod", "get", "vet", "fmt", "install", "tool", "env", "version", "generate", "work", "clean", "doc", "list"
+  ]);
+  const SWARM_SUBCMDS = new Set([
+    "status", "models", "add", "model", "kill", "title"
   ]);
 
   function looksLikeShellCommand(raw) {
@@ -141,6 +144,7 @@
     }
     if (AMBIGUOUS_SHELL_CMDS.has(cmd)) {
       if (cmd === "go" && idx + 1 < fields.length && GO_SUBCMDS.has(fields[idx + 1]) && glueCount <= 1) return true;
+      if (cmd === "swarm" && idx + 1 < fields.length && SWARM_SUBCMDS.has(fields[idx + 1]) && glueCount <= 1) return true;
       if ((hasFlag || hasChain || hasPath || hadEnv || (cmd === "export" && idx + 1 < fields.length && fields[idx + 1].includes("="))) && glueCount <= 1) {
         return true;
       }
@@ -167,7 +171,7 @@
     if (!t || t.length < 4 || t.length > 2400) return false;
     if (isEnglishTarget(targetLang)) return false;
     if ((t.startsWith("{") && t.endsWith("}")) || (t.startsWith("[") && t.endsWith("]"))) return false;
-    if (!t.includes(" ") && (t.startsWith("/") || t.includes("/Users/") || t.includes("C:\\") || /[._/:\\]/.test(t))) return false;
+    if (!t.includes(" ") && (t.startsWith("/") || t.includes("/Users/") || t.includes("C:\\") || /[._/:\\]/.test(t) || /^[a-z][a-z0-9_-]*$/.test(t))) return false;
     if (looksLikeShellCommand(t)) return false;
 
     const prose = stripNonProseTokens(t);
@@ -304,7 +308,7 @@
 
   function normalizeCacheKind(kind) {
     const k = String(kind || "").toLowerCase().trim();
-    if (!k || k === "detail" || k === "prose" || k === "manual_reply" || k === "tool_title" || k === "thought" || k === "artifact" || k === "focus" || k === "subagent" || k === "task" || k === "title") {
+    if (!k || k === "detail" || k === "prose" || k === "manual_reply" || k === "tool_title" || k === "thought" || k === "artifact" || k === "focus" || k === "subagent" || k === "task" || k === "title" || k === "side_question_title") {
       return "text";
     }
     return k;
@@ -317,7 +321,7 @@
   function isDomTranslationActive() {
     if (!state.loaded || IS_EN || !state.translateAvailable) return false;
     if (isEnglishTarget(effectiveTargetLang())) return false;
-    return !!(state.prefs.stepDetailTranslateEnabled || state.prefs.focusTranslateEnabled || state.prefs.stepPlanTranslateEnabled);
+    return !!(state.prefs.stepDetailTranslateEnabled || state.prefs.focusTranslateEnabled || state.prefs.stepPlanTranslateEnabled || state.prefs.titleTranslateEnabled);
   }
 
   function isKindEnabled(kind) {
@@ -329,6 +333,7 @@
     if (k === "thought" || k === "artifact") return !!state.prefs.stepDetailTranslateEnabled;
     if (k === "voice_summary") return !!state.prefs.voiceSummaryTranslateEnabled;
     if (k === "title" || k === "task") return !!(state.prefs.focusTranslateEnabled || state.prefs.stepPlanTranslateEnabled);
+    if (k === "side_question_title") return !!(state.prefs.titleTranslateEnabled || state.prefs.focusTranslateEnabled || state.prefs.stepPlanTranslateEnabled);
     if (k === "subagent") {
       return !!(state.prefs.stepDetailTranslateEnabled || state.prefs.focusTranslateEnabled || state.prefs.stepPlanTranslateEnabled);
     }
@@ -406,11 +411,13 @@
         if (st.sealedTimer) { clearTimeout(st.sealedTimer); st.sealedTimer = null; }
         if (st.tailTimer) { clearTimeout(st.tailTimer); st.tailTimer = null; }
         st.showingTr = false;
-        const sourceRoot = panelEl.firstElementChild;
-        const trBody = panelEl.querySelector(':scope > [data-mgy-thought-body="1"]');
-        if (sourceRoot && sourceRoot.getAttribute("data-mgy-ai-ui") !== "1") {
-          sourceRoot.style.display = "";
+        for (let i = 0; i < panelEl.children.length; i++) {
+          const ch = panelEl.children[i];
+          if (ch && ch.getAttribute("data-mgy-ai-ui") !== "1") {
+            ch.style.display = "";
+          }
         }
+        const trBody = panelEl.querySelector(':scope > [data-mgy-thought-body="1"]');
         if (trBody) {
           trBody.style.display = "none";
         }
@@ -539,13 +546,13 @@
     newConvoKickTimers.push(setTimeout(() => maybeKickTitleSync(true), 14000));
   }
 
-  async function callTranslateAPI(sourceModule, kind, items, force) {
+  async function callTranslateAPI(sourceModule, kind, items, force, cascadeIdOverride) {
     const lang = effectiveTargetLang();
     if (!items || !items.length) return {};
     const payload = {
       client: "desktop",
       sourceModule: sourceModule,
-      cascadeId: getActiveCascadeId(),
+      cascadeId: (cascadeIdOverride && String(cascadeIdOverride).trim()) || getActiveCascadeId(),
       targetLang: lang,
       force: !!force,
       items: items.map((it) => ({ id: it.id, kind: kind, text: it.text }))

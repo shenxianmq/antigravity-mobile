@@ -372,7 +372,7 @@ func (s *cascadeStreamSlot) run() {
 			lastSummarySig, haveSummarySig = p.cascadeSummarySignature(cascadeID, port, token)
 		} else if recentlyMutated || voiceActiveOrPending {
 			maxAge = 250 * time.Millisecond
-		} else if lastDetails.Status != "" && lastDetails.Status != "CASCADE_RUN_STATUS_RUNNING" && len(lastDetails.QueuedMessages) == 0 {
+		} else if lastDetails.Status != "" && !isActiveInteractionRunStatus(lastDetails.Status) && lastDetails.PendingInteraction == nil && len(lastDetails.QueuedMessages) == 0 {
 			maxAge = 15 * time.Second
 			if sig, ok := p.cascadeSummarySignature(cascadeID, port, token); ok {
 				if haveSummarySig && sig != lastSummarySig {
@@ -395,7 +395,7 @@ func (s *cascadeStreamSlot) run() {
 			(err != nil || (rawResp != nil && len(rawResp.Trajectory.Steps) == 0)) &&
 			port > 0 &&
 			!errors.Is(err, errUpstreamTrajectoryTooLarge) {
-			if p.IsCloudCascade(cascadeID) {
+			if p.IsCloudCascade(cascadeID) || p.IsRemoteControlCascade(cascadeID) {
 				if errors.Is(err, ErrUpstreamCascadeNotFound) {
 					p.maybeEvictNotFoundCascade(cascadeID)
 				}
@@ -457,7 +457,7 @@ func (s *cascadeStreamSlot) run() {
 		}
 		subFrame := p.newSubagentFrameView()
 		cmSig := p.contextMeterCacheSignature(cascadeID)
-		rawSig := rawTrajectorySignature(rawResp) + "|" + p.subagentLiveSignatureWithView(rawResp, subFrame) + "|" + p.sideQuestionLiveSignature(cascadeID) + "|" + GetSwarmSignature(cascadeID) + "|" + desktopModel + "|" + p.liveStreamAuxSignature(cascadeID) + "|" + p.proceedDismissedSignature(cascadeID, len(rawResp.Trajectory.Steps)) + "|ar:" + strconv.FormatInt(AttentionRevision(cascadeID), 10) + "|" + p.nextPromptSignature(cascadeID) + "|" + p.liveTextTranslateSignature(cascadeID) + "|" + cmSig + "|" + p.voiceChatsSignature(cascadeID) + "|ci:" + p.ciRunsSignature(cascadeID)
+		rawSig := rawTrajectorySignature(rawResp) + "|" + p.subagentLiveSignatureWithView(rawResp, subFrame) + "|" + p.sideQuestionLiveSignatureContext(s.ctx, cascadeID) + "|" + GetSwarmSignature(cascadeID) + "|" + desktopModel + "|" + p.liveStreamAuxSignature(cascadeID) + "|" + p.proceedDismissedSignature(cascadeID, len(rawResp.Trajectory.Steps)) + "|ar:" + strconv.FormatInt(AttentionRevision(cascadeID), 10) + "|" + p.nextPromptSignature(cascadeID) + "|" + p.liveTextTranslateSignature(cascadeID) + "|" + cmSig + "|" + p.voiceChatsSignature(cascadeID) + "|ci:" + p.ciRunsSignature(cascadeID)
 		if !firstFetch && rawSig == lastRawSig && (time.Since(lastTitleLookupTime) < 2*time.Second || cachedStreamTitle != "") {
 			s.deliverLatestToUnseeded(rawResp)
 			if lastDetails.Status == "CASCADE_RUN_STATUS_RUNNING" || len(lastDetails.QueuedMessages) > 0 {
@@ -502,17 +502,18 @@ func (s *cascadeStreamSlot) run() {
 		if time.Since(t2) > 100*time.Millisecond {
 			slog.Debug("stream perf: slow ParseTrajectoryDetails", "cascade_id", cascadeID, "took", time.Since(t2))
 		}
-		details.Subagents = p.enrichSubagentsWithView(details.Subagents, subFrame)
+		details.Subagents = p.enrichSubagentsForCascadeWithView(cascadeID, details.Subagents, subFrame)
 		for _, sa := range details.Subagents {
 			if sa.Status == subagentStatusRunning {
-				details.Status = "CASCADE_RUN_STATUS_RUNNING"
-				details.HasRunningSubagents = true
+				promoteDetailsForActiveSubagents(&details)
 				break
 			}
 		}
 		if !details.HasRunningSubagents && subFrame.hasRunningDescendant(cascadeID) {
-			details.Status = "CASCADE_RUN_STATUS_RUNNING"
-			details.HasRunningSubagents = true
+			promoteDetailsForActiveSubagents(&details)
+		}
+		if details.PendingInteraction == nil {
+			p.attachWaitingSubagentPendingInteraction(s.ctx, cascadeID, &details, subFrame, port, token)
 		}
 		details.AllMessages = p.enrichSubagentMessagesWithView(details.AllMessages, subFrame)
 		registerTrajectorySubagentLinks(cascadeID, details.ParentConversation, details.Subagents, details.AllMessages)

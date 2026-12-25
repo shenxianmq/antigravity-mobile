@@ -37,6 +37,7 @@ final class AntigravityRefreshControl: UIRefreshControl {
     private var lastPullDistance: CGFloat = 0
     private var lastRawPullDistance: CGFloat = 0
     private var lastSlotHeight: CGFloat = 0
+    private var lastSignedSlotGap: CGFloat = 0
     private var lastReleaseVelocityY: CGFloat = 0
     private var isUserDragging = false
     private var pendingRefreshOnRelease = false
@@ -49,8 +50,8 @@ final class AntigravityRefreshControl: UIRefreshControl {
     private let pullThreshold: CGFloat = 80
     /// Minimum visible duration for fast-flick bloom + elastic rebound + hover.
     private let minActiveDuration: CFTimeInterval = 0.88
-    /// Anti-gravity weightless upward float + slow frosted dissolve duration.
-    private let exitDuration: CFTimeInterval = 0.62
+    /// Anti-gravity weightless upward float + uniform dissolve duration.
+    private let exitDuration: CFTimeInterval = 0.66
 
     var isActiveCycle: Bool {
         overlayCanvas.isActiveCycle
@@ -115,6 +116,18 @@ final class AntigravityRefreshControl: UIRefreshControl {
         }
     }
 
+    func needsOverlayAttachment(in scrollView: UIScrollView) -> Bool {
+        guard let container = scrollView.superview else { return false }
+        if trackedScrollView !== scrollView { return true }
+        if overlayCanvas.superview !== container { return true }
+        if let svIdx = container.subviews.firstIndex(of: scrollView),
+           let cIdx = container.subviews.firstIndex(of: overlayCanvas),
+           cIdx < svIdx {
+            return true
+        }
+        return false
+    }
+
     func attachOverlay(to scrollView: UIScrollView) {
         guard let container = scrollView.superview else { return }
         if trackedScrollView !== scrollView {
@@ -170,6 +183,7 @@ final class AntigravityRefreshControl: UIRefreshControl {
     func updateScrollState(
         pullDistance: CGFloat,
         rawPullDistance: CGFloat = 0,
+        signedSlotGap: CGFloat? = nil,
         slotFrame: CGRect,
         isDragging: Bool,
         suppressDisplay: Bool
@@ -200,25 +214,38 @@ final class AntigravityRefreshControl: UIRefreshControl {
         lastPullDistance = clampedPull
         lastRawPullDistance = clampedRawPull
         let clampedSlotH = max(0, slotFrame.height)
+        let resolvedSignedGap = signedSlotGap ?? clampedSlotH
         lastSlotHeight = clampedSlotH
+        lastSignedSlotGap = resolvedSignedGap
 
-        if slotFrame.width > 10 && (clampedSlotH > 1 || overlayCanvas.isCompleting) {
-            // Keep top frosted fade corridor clear of the status bar / Dynamic Island on every device
-            // (Dynamic Island, notch, notchless SE, and iPad all have ~44–54pt open toolbar center).
-            let safeTop = hostView?.safeAreaInsets.top ?? trackedScrollView?.safeAreaInsets.top ?? 54.0
-            let maxSafeBleed = max(0, slotFrame.minY - (safeTop + 2.0))
-            let topBleed = min(AntigravityPullRefreshCanvasView.topBleedHeight, maxSafeBleed)
-            let expandedFrame = CGRect(
-                x: slotFrame.minX,
-                y: slotFrame.minY - topBleed,
-                width: slotFrame.width,
-                height: clampedSlotH + topBleed
-            )
-            if overlayCanvas.frame != expandedFrame {
-                overlayCanvas.frame = expandedFrame
+        var activeTopBleed: CGFloat = 0
+        let needsCanvasLayout = !overlayCanvas.isHidden
+            || isDragging
+            || overlayCanvas.isActiveCycle
+            || isRefreshing
+            || clampedPull > 1.0
+        if slotFrame.width > 10 {
+            // Extend the overlay canvas all the way to the top edge (`y = 0`) of `hostView` so the
+            // floating brand M rises freely without hitting any mid-air clipping edge or upper mask;
+            // the bottom edge remains flush with the list top (`slotFrame.maxY`) so it never paints
+            // over the Large Title or scrolled conversation cards.
+            let topBleed = PullRefreshGeometry.computeTopBleed(slotTopInHost: slotFrame.minY)
+            activeTopBleed = topBleed
+            if needsCanvasLayout {
+                let expandedFrame = CGRect(
+                    x: slotFrame.minX,
+                    y: slotFrame.minY - topBleed,
+                    width: slotFrame.width,
+                    height: clampedSlotH + topBleed
+                )
+                if PullRefreshGeometry.shouldUpdateCanvasFrame(current: overlayCanvas.frame, target: expandedFrame) {
+                    overlayCanvas.frame = expandedFrame
+                }
+                overlayCanvas.updateTopBleed(topBleed)
             }
-            overlayCanvas.updateTopBleed(topBleed)
         }
+
+        let scrolledCompletelyOutOfView = resolvedSignedGap <= -(activeTopBleed + 24.0)
 
         // If the user starts a deliberate downward pull while the previous exit is still floating away,
         // immediately preempt `.completing` so the rainbow spring maps 1:1 to their pull without delay.
@@ -231,9 +258,9 @@ final class AntigravityRefreshControl: UIRefreshControl {
         if wasDragging && !isDragging {
             handleDragEnded()
             if overlayCanvas.isActiveCycle {
-                overlayCanvas.isHidden = false
+                overlayCanvas.isHidden = scrolledCompletelyOutOfView
                 overlayCanvas.updateActiveScroll(
-                    slotHeight: overlayCanvas.isCompleting ? clampedSlotH : max(clampedSlotH, 68),
+                    signedSlotGap: resolvedSignedGap,
                     overPull: clampedRawPull,
                     isDragging: false
                 )
@@ -241,14 +268,15 @@ final class AntigravityRefreshControl: UIRefreshControl {
             }
         }
 
-        // While actively converging / refreshing / completing, keep tracking live slot height and
-        // allow direct Y-axis over-pull spring stretch if the user drags further down during `.refreshing`.
+        // While actively converging / refreshing / completing, keep tracking the live signed list gap
+        // so the brand M rides 1:1 with the list Y-axis (hiding above the nav bar when scrolled up)
+        // and still stretches the rainbow spring when over-pulled downward during `.refreshing`.
         if overlayCanvas.isActiveCycle {
-            if overlayCanvas.isHidden {
-                overlayCanvas.isHidden = false
+            if overlayCanvas.isHidden != scrolledCompletelyOutOfView {
+                overlayCanvas.isHidden = scrolledCompletelyOutOfView
             }
             overlayCanvas.updateActiveScroll(
-                slotHeight: clampedSlotH,
+                signedSlotGap: resolvedSignedGap,
                 overPull: clampedRawPull,
                 isDragging: isDragging
             )
@@ -301,6 +329,14 @@ final class AntigravityRefreshControl: UIRefreshControl {
             return
         }
 
+        if scrolledCompletelyOutOfView {
+            didFireThresholdHaptic = false
+            if !overlayCanvas.isIdle {
+                overlayCanvas.resetToIdle()
+            }
+            return
+        }
+
         let progress = clampedPull / pullThreshold
         if progress >= 1.0 && !didFireThresholdHaptic {
             didFireThresholdHaptic = true
@@ -311,7 +347,7 @@ final class AntigravityRefreshControl: UIRefreshControl {
         }
 
         overlayCanvas.updatePulling(
-            slotHeight: max(clampedSlotH, clampedPull),
+            signedSlotGap: resolvedSignedGap,
             progress: progress,
             isDragging: isDragging
         )
@@ -340,13 +376,16 @@ final class AntigravityRefreshControl: UIRefreshControl {
         if pendingRefreshOnRelease {
             pendingRefreshOnRelease = false
             needsEndRefreshingAfterDrag = false
-            // If user dragged far back up before lifting finger, abort cleanly instead of refreshing.
-            if lastPullDistance < pullThreshold * 0.55 {
+            let releaseVelY = lastReleaseVelocityY
+            lastReleaseVelocityY = 0
+            // If user dragged far back up or flicked upward before lifting finger, abort cleanly instead of refreshing.
+            if lastPullDistance < pullThreshold * 0.55 || releaseVelY < -200 {
                 if isRefreshing {
                     lastEndRefreshingTime = CACurrentMediaTime()
                     super.endRefreshing()
                 }
                 didFireThresholdHaptic = false
+                overlayCanvas.resetToIdle()
                 return
             }
             startConvergeAndRefresh()
@@ -361,8 +400,8 @@ final class AntigravityRefreshControl: UIRefreshControl {
             ? (lastRawPullDistance >= 28 && lastReleaseVelocityY >= 420)
             : (lastPullDistance >= 48 && lastReleaseVelocityY >= 420)
         let passedThreshold = needsEndRefreshingAfterDrag
-            ? (lastPullDistance >= max(pullThreshold, 96) && lastRawPullDistance >= 36)
-            : (lastPullDistance >= pullThreshold)
+            ? (lastPullDistance >= max(pullThreshold, 96) && lastRawPullDistance >= 36 && lastReleaseVelocityY > -200)
+            : (lastPullDistance >= pullThreshold && lastReleaseVelocityY > -200)
         lastReleaseVelocityY = 0
         if passedThreshold || isFastDownwardFlick {
             needsEndRefreshingAfterDrag = false
@@ -450,9 +489,10 @@ final class AntigravityRefreshControl: UIRefreshControl {
 
         let startTime = CACurrentMediaTime()
         let initialProgress = max(1.0, lastPullDistance / pullThreshold)
+        let initialGap = lastSignedSlotGap > 1.0 ? lastSignedSlotGap : max(lastSlotHeight, lastPullDistance, 62)
         let bloomExtraSec = overlayCanvas.beginElasticRebound(
             fromPullProgress: initialProgress,
-            currentSlotHeight: max(lastSlotHeight, lastPullDistance, 72)
+            currentSignedSlotGap: initialGap
         )
         let requiredActiveDuration = max(self.minActiveDuration, bloomExtraSec + 0.80)
 
@@ -486,8 +526,8 @@ final class AntigravityRefreshControl: UIRefreshControl {
         overlayCanvas.beginLiftOffExit(duration: duration)
 
         exitTask = Task { @MainActor [weak self] in
-            // Let the prism sheen sweep and the M lift clear of the title first,
-            // then trigger UIKit's smooth collapse while M keeps floating upward into the top frosted mist.
+            // Let the prism sheen sweep and the M begin lifting clear of the title first,
+            // then trigger UIKit's smooth collapse while M keeps floating smoothly upward and fading out.
             try? await Task.sleep(nanoseconds: UInt64((duration * 0.36) * 1_000_000_000))
             guard let self, !Task.isCancelled else { return }
             self.exitTask = nil
@@ -559,29 +599,37 @@ private final class AntigravityPullRefreshCanvasView: UIView {
         }
     }
 
-    static let topBleedHeight: CGFloat = 46.0
+    /// Soft upward headroom above `slotTop` for the 7 rainbow spring coils while dragging downward,
+    /// keeping coils cleanly framed without restricting the floating exit canvas above.
+    private static let pullCoilHeadroomAboveSlot: CGFloat = 30.0
 
-    private let featherMaskLayer = CAGradientLayer()
-    private var topBleed: CGFloat = topBleedHeight
+    private var topBleed: CGFloat = 0
 
     private var phase: Phase = .idle
     private var slotHeight: CGFloat = 0
+    private var signedSlotGap: CGFloat = 0
+    private var settleReferenceGap: CGFloat = 62.0
     private var pullProgress: CGFloat = 0
     private var isDragging = false
     private var refreshingOverPull: CGFloat = 0
     private var convergeStartProgress: CGFloat = 1.0
     private var phaseStartTime: CFTimeInterval = 0
-    private var exitDuration: CFTimeInterval = 0.62
+    private var exitDuration: CFTimeInterval = 0.66
     private var nowTime: CFTimeInterval = 0
     private var lastTickTime: CFTimeInterval = 0
     private nonisolated(unsafe) var displayLink: CADisplayLink?
 
-    /// Captured live hover state at `.refreshing -> .completing` handoff for C1-continuous anti-gravity lift-off.
+    /// Captured live hover state at `.refreshing -> .completing` handoff for C1-continuous anti-gravity lift-off,
+    /// paired with list-top anchoring so upward scrolls always carry the brand M upward off-screen with the list.
     private var lastRenderedMainY: CGFloat = 0
+    private var hasLastRenderedMainY: Bool = false
     private var lastRenderedScaleX: CGFloat = 1.0
     private var lastRenderedScaleY: CGFloat = 1.0
-    private var exitStartLocalY: CGFloat = 76.0
-    private var exitLiftDistance: CGFloat = 56.0
+    private var exitStartOffsetFromSlotTop: CGFloat = 31.0
+    private var exitStartSignedGap: CGFloat = 62.0
+    private var exitMinSignedGap: CGFloat = 62.0
+    private var exitAnchorAboveList: CGFloat = 30.0
+    private var exitLiftDistance: CGFloat = 108.0
     private var exitStartScaleX: CGFloat = 1.0
     private var exitStartScaleY: CGFloat = 1.0
 
@@ -597,7 +645,7 @@ private final class AntigravityPullRefreshCanvasView: UIView {
     private var coilLift: [CGFloat] = Array(repeating: 0, count: 7)
     private var coilVel: [CGFloat] = Array(repeating: 0, count: 7)
     private var coilActive: [Bool] = Array(repeating: false, count: 7)
-    private var mainReleaseCenterY: CGFloat = 44
+    private var mainReleaseOffsetAboveList: CGFloat = 24.0
 
     private let reboundDuration: CFTimeInterval = 0.54
     private static let unitMPath: CGPath = AntigravityMVector.makeUnitPath()
@@ -687,7 +735,6 @@ private final class AntigravityPullRefreshCanvasView: UIView {
         super.init(frame: frame)
         isOpaque = false
         contentMode = .redraw
-        configureFeatherMask()
     }
 
     required init?(coder: NSCoder) {
@@ -698,69 +745,21 @@ private final class AntigravityPullRefreshCanvasView: UIView {
         displayLink?.invalidate()
     }
 
-    private func configureFeatherMask() {
-        featherMaskLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
-        featherMaskLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
-        // Smooth cosine S-curve frosted-glass top dissolve across the top bleed corridor + gentle bottom cushion.
-        featherMaskLayer.colors = [
-            UIColor.black.withAlphaComponent(0.00).cgColor,
-            UIColor.black.withAlphaComponent(0.06).cgColor,
-            UIColor.black.withAlphaComponent(0.25).cgColor,
-            UIColor.black.withAlphaComponent(0.62).cgColor,
-            UIColor.black.withAlphaComponent(0.90).cgColor,
-            UIColor.black.withAlphaComponent(1.00).cgColor,
-            UIColor.black.withAlphaComponent(1.00).cgColor,
-            UIColor.black.withAlphaComponent(0.45).cgColor,
-            UIColor.black.withAlphaComponent(0.00).cgColor,
-        ]
-        layer.mask = featherMaskLayer
-    }
-
     func updateTopBleed(_ bleed: CGFloat) {
         let clamped = max(0, bleed)
         if abs(topBleed - clamped) > 0.25 {
             topBleed = clamped
-            updateFeatherMaskLayout()
+            if phase != .idle {
+                setNeedsDisplay()
+            }
         }
     }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        updateFeatherMaskLayout()
-    }
-
-    private func updateFeatherMaskLayout() {
-        let h = max(bounds.height, 1.0)
-        // Pin the top frosted-glass dissolve corridor to a fixed physical height (`topFadePt`) from the top edge
-        // so the mist gradient NEVER shifts brightness while `bounds.height` collapses during exit.
-        let topFadePt = min(topBleed * 0.72, 32.0)
-        let topEnd = min(0.85, topFadePt / h)
-        // Gentle bottom cushion right above Large Title (softens extreme overshoot while staying clear of floating M).
-        let botFeather = min(8.0, max(0, h - topFadePt - 2.0))
-        let botStart = max(topEnd + 0.02, 1.0 - botFeather / h)
-        let botMid = botStart + (1.0 - botStart) * 0.52
-
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        featherMaskLayer.frame = bounds
-        featherMaskLayer.locations = [
-            0.0,
-            NSNumber(value: Double(topEnd * 0.20)),
-            NSNumber(value: Double(topEnd * 0.42)),
-            NSNumber(value: Double(topEnd * 0.66)),
-            NSNumber(value: Double(topEnd * 0.86)),
-            NSNumber(value: Double(topEnd)),
-            NSNumber(value: Double(botStart)),
-            NSNumber(value: Double(botMid)),
-            1.0,
-        ]
-        CATransaction.commit()
-    }
-
-    func updatePulling(slotHeight: CGFloat, progress: CGFloat, isDragging: Bool) {
+    func updatePulling(signedSlotGap: CGFloat, progress: CGFloat, isDragging: Bool) {
         let wasIdle = (phase == .idle)
         phase = .pulling
-        self.slotHeight = max(0, slotHeight)
+        self.signedSlotGap = signedSlotGap
+        self.slotHeight = max(0, signedSlotGap)
         self.pullProgress = min(2.6, max(0, progress))
         self.isDragging = isDragging
         self.refreshingOverPull = 0
@@ -780,16 +779,23 @@ private final class AntigravityPullRefreshCanvasView: UIView {
         }
     }
 
-    func updateActiveScroll(slotHeight: CGFloat, overPull: CGFloat, isDragging: Bool) {
-        self.slotHeight = max(0, slotHeight)
+    func updateActiveScroll(signedSlotGap: CGFloat, overPull: CGFloat, isDragging: Bool) {
+        self.signedSlotGap = signedSlotGap
+        self.slotHeight = max(0, signedSlotGap)
         self.isDragging = isDragging
         if phase == .refreshing {
+            if !isDragging && overPull <= 1.5 && signedSlotGap >= 50.0 {
+                settleReferenceGap = Self.clamp(signedSlotGap, 56.0, 76.0)
+            }
             let clampedOver = max(0, overPull)
             let wasOverPulling = refreshingOverPull > 1.5
             refreshingOverPull = clampedOver
             if clampedOver > 1.5 || wasOverPulling {
                 syncOverPullTargets(slotH: max(max(0, bounds.height - topBleed), self.slotHeight), overPull: clampedOver)
             }
+        } else if phase == .completing {
+            // Track the furthest upward scroll observed during exit so a dismissed M never drops back down.
+            exitMinSignedGap = min(exitMinSignedGap, signedSlotGap)
         }
         if phase != .idle {
             setNeedsDisplay()
@@ -800,15 +806,21 @@ private final class AntigravityPullRefreshCanvasView: UIView {
     /// Only if the user executed an ultra-shallow rapid flick before the Y gap opened enough (`< 40pt`),
     /// inserts a short bloom-out beat so all 7 coils still fan cleanly before elastic rebound.
     @discardableResult
-    func beginElasticRebound(fromPullProgress progress: CGFloat, currentSlotHeight: CGFloat) -> CFTimeInterval {
+    func beginElasticRebound(fromPullProgress progress: CGFloat, currentSignedSlotGap: CGFloat) -> CFTimeInterval {
         let now = CACurrentMediaTime()
         convergeStartProgress = min(2.4, max(0.85, progress))
-        slotHeight = max(currentSlotHeight, 64)
-        let pullMainY = computePullMainCenterY(slotH: slotHeight, progress: convergeStartProgress)
-        mainReleaseCenterY = pullMainY
+        signedSlotGap = currentSignedSlotGap
+        let initialSlotH = max(currentSignedSlotGap, 64)
+        slotHeight = max(0, currentSignedSlotGap)
+        settleReferenceGap = Self.clamp(currentSignedSlotGap, 58.0, 72.0)
+
+        let pullMainY = computePullMainCenterY(slotH: initialSlotH, progress: convergeStartProgress)
+        let listTopAtRelease = topBleed + initialSlotH
+        let minOffsetAboveList = 10.0 + Self.baseMHeight * 0.5
+        mainReleaseOffsetAboveList = max(minOffsetAboveList, listTopAtRelease - pullMainY)
 
         // Ensure `coilLift` reflects at least the direct Y-axis span at release (never starts empty).
-        let span = computePullSpringSpan(slotH: slotHeight, mainCenterY: pullMainY)
+        let span = computePullSpringSpan(slotH: initialSlotH, mainCenterY: pullMainY)
         for (i, spec) in Self.rainbowCoils.enumerated() {
             let direct = span * spec.coilFrac
             if !coilActive[i] || coilLift[i] < direct * 0.78 {
@@ -826,8 +838,9 @@ private final class AntigravityPullRefreshCanvasView: UIView {
 
         if !UIAccessibility.isReduceMotionEnabled && deficit > 0.18 {
             bloomExpandDuration = 0.16 + CFTimeInterval(deficit) * 0.08
-            let lowMainY = topBleed + max(Self.baseMHeight * 0.5 + 4.0, slotHeight - 10.0 - Self.baseMHeight * 0.5)
-            bloomTargetSpan = min(max(50.0, lowMainY - (topBleed * 0.42)), 72.0)
+            let lowMainY = topBleed + max(Self.baseMHeight * 0.5 + 4.0, initialSlotH - 10.0 - Self.baseMHeight * 0.5)
+            let coilCeilingY = max(Self.baseMHeight * 0.5, topBleed - Self.pullCoilHeadroomAboveSlot)
+            bloomTargetSpan = min(max(50.0, lowMainY - coilCeilingY), 72.0)
             for (i, spec) in Self.rainbowCoils.enumerated() {
                 coilActive[i] = true
                 let desired = bloomTargetSpan * spec.coilFrac
@@ -851,12 +864,18 @@ private final class AntigravityPullRefreshCanvasView: UIView {
     func beginLiftOffExit(duration: CFTimeInterval) {
         let now = CACurrentMediaTime()
         exitDuration = max(0.32, duration)
-        let fallbackY = topBleed + max(max(0, bounds.height - topBleed), max(slotHeight, 62)) * 0.50
-        exitStartLocalY = lastRenderedMainY > 1.0 ? lastRenderedMainY : fallbackY
+        let currentListTopY = topBleed + signedSlotGap
+        let defaultAnchor = PullRefreshGeometry.refreshAnchorAboveList(settleReferenceGap: settleReferenceGap)
+        let fallbackY = currentListTopY - defaultAnchor
+        exitStartSignedGap = signedSlotGap
+        exitMinSignedGap = signedSlotGap
+        let startLocalY = hasLastRenderedMainY ? min(lastRenderedMainY, currentListTopY - 14.0) : fallbackY
+        exitStartOffsetFromSlotTop = startLocalY - topBleed
+        exitAnchorAboveList = max(18.0, currentListTopY - startLocalY)
         exitStartScaleX = lastRenderedScaleX
         exitStartScaleY = lastRenderedScaleY
-        // Generous anti-gravity vertical float path gliding straight up into the open top frosted mist.
-        exitLiftDistance = max(48.0, min(66.0, exitStartLocalY - topBleed * 0.20))
+        // Continuous anti-gravity vertical float path drifting freely upward while uniformly dissolving.
+        exitLiftDistance = PullRefreshGeometry.resolveExitLiftDistance(signedSlotGap: signedSlotGap)
 
         refreshingOverPull = 0
         for i in 0..<Self.rainbowCoils.count {
@@ -872,7 +891,7 @@ private final class AntigravityPullRefreshCanvasView: UIView {
         nowTime = now
         lastTickTime = now
         phase = .completing
-        isHidden = false
+        isHidden = signedSlotGap <= -(topBleed + 24.0)
         startDisplayLink()
         setNeedsDisplay()
     }
@@ -881,13 +900,20 @@ private final class AntigravityPullRefreshCanvasView: UIView {
         stopDisplayLink()
         phase = .idle
         slotHeight = 0
+        signedSlotGap = 0
+        settleReferenceGap = 62.0
         pullProgress = 0
         isDragging = false
         refreshingOverPull = 0
         bloomExpandDuration = 0
         lastRenderedMainY = 0
+        hasLastRenderedMainY = false
         lastRenderedScaleX = 1.0
         lastRenderedScaleY = 1.0
+        exitStartOffsetFromSlotTop = 31.0
+        exitStartSignedGap = 62.0
+        exitMinSignedGap = 62.0
+        exitAnchorAboveList = 30.0
         for i in 0..<Self.rainbowCoils.count {
             directCoilLift[i] = 0
             coilOsc[i] = 0
@@ -982,7 +1008,8 @@ private final class AntigravityPullRefreshCanvasView: UIView {
         // Direct Y-axis correspondence: spring span tracks the open vertical pull gap immediately
         // at EVERY pull speed (slow, medium, or fast) with zero speed dead-zone and zero coil crossing.
         let effectiveY = max(0, slotH - 12.0)
-        let headroom = max(0, mainCenterY - (topBleed * 0.34 + Self.baseMHeight * 0.36))
+        let coilCeilingY = max(Self.baseMHeight * 0.5, topBleed - Self.pullCoilHeadroomAboveSlot)
+        let headroom = max(0, mainCenterY - coilCeilingY)
         let onset = Self.smoothstep(0.0, 12.0, effectiveY)
         let rawSpan = min(headroom * 0.92, effectiveY * 0.98) * onset
         if rawSpan <= 116.0 {
@@ -1122,7 +1149,7 @@ private final class AntigravityPullRefreshCanvasView: UIView {
         }
     }
 
-    // MARK: - CoreGraphics Drawing (Zero Wave + Frosted-Edge Feathered Dissolve)
+    // MARK: - CoreGraphics Drawing (Zero Wave + Unobstructed Uniform Fade)
 
     override func draw(_ rect: CGRect) {
         guard phase != .idle, bounds.width > 10, bounds.height > 4 else { return }
@@ -1138,19 +1165,22 @@ private final class AntigravityPullRefreshCanvasView: UIView {
 
         let baseH = Self.baseMHeight
         let baseW = baseH * Self.mAspectRatio
+        let listTopLocalY = topBleed + signedSlotGap
+        let refreshAnchorAboveList = PullRefreshGeometry.refreshAnchorAboveList(settleReferenceGap: settleReferenceGap)
 
-        // Smooth collapse dissolve whenever the slot shrinks tightly so the logo never pops or clips abruptly.
-        let collapseAlpha: CGFloat = (phase == .pulling)
-            ? Self.smoothstep(4.0, 26.0, visibleSlotH)
-            : Self.smoothstep(6.0, 34.0, visibleSlotH)
-        let collapseFrost: CGFloat = 1.0 - Self.smoothstep(10.0, 42.0, visibleSlotH)
+        // Smooth fade-in while initially pulling open; once active, rely on whole-logo uniform opacity
+        // (zero mid-air spatial curtain) so M floats freely upward and dissolves smoothly.
+        let pullCollapseAlpha: CGFloat = Self.smoothstep(4.0, 26.0, visibleSlotH)
+        let pullCollapseFrost: CGFloat = 1.0 - Self.smoothstep(10.0, 42.0, visibleSlotH)
+        let scrollFade = PullRefreshGeometry.upwardScrollOpacity(signedSlotGap: signedSlotGap, topBleed: topBleed)
 
         if reduceMotion {
             drawReduceMotion(
                 ctx: ctx,
                 centerX: centerX,
-                visibleTop: topBleed,
-                visibleH: max(visibleSlotH, 1),
+                listTopLocalY: listTopLocalY,
+                refreshAnchorAboveList: refreshAnchorAboveList,
+                scrollFade: scrollFade,
                 baseW: baseW,
                 baseH: baseH
             )
@@ -1162,12 +1192,13 @@ private final class AntigravityPullRefreshCanvasView: UIView {
             return
 
         case .pulling:
-            guard collapseAlpha > 0.01 else { return }
+            guard pullCollapseAlpha > 0.01 && scrollFade > 0.01 else { return }
             let p = pullProgress
             let reveal = Self.smoothstep(0.05, 0.28, p)
             let mainScale = Self.lerp(0.84, 1.0, reveal)
-            let mainAlpha = Self.smoothstep(0.05, 0.22, p) * collapseAlpha
-            let mainCenterY = computePullMainCenterY(slotH: visibleSlotH, progress: p)
+            let mainCenterY = computePullMainCenterY(slotH: visibleSlotH, progress: p) + min(0, signedSlotGap)
+            guard mainCenterY + baseH * 0.70 > 0 else { return }
+            let mainAlpha = Self.smoothstep(0.05, 0.22, p) * pullCollapseAlpha * scrollFade
             let liveSpan = computePullSpringSpan(slotH: visibleSlotH, mainCenterY: mainCenterY)
 
             let armedBoost: CGFloat = p >= 1.0 ? 1.06 : 1.0
@@ -1177,7 +1208,7 @@ private final class AntigravityPullRefreshCanvasView: UIView {
                 let lift = max(0, direct + coilOsc[i])
                 guard lift > 0.8 else { continue }
                 let py = mainCenterY - lift
-                guard py > 2.0 && py < totalH - 2.0 else { continue }
+                guard py + baseH * 0.60 > 0 && py < totalH - 2.0 else { continue }
 
                 let revealK = Self.smoothstep(1.5, 10.0 + spec.coilFrac * 18.0, lift)
                 guard revealK > 0.01 else { continue }
@@ -1189,7 +1220,7 @@ private final class AntigravityPullRefreshCanvasView: UIView {
                 let sy = s * (1.0 + stretchRatio * 0.055)
                 let rgb = isDark ? spec.darkRGB : spec.lightRGB
                 let maxA = (isDark ? spec.darkAlpha : spec.lightAlpha) * armedBoost
-                let alpha = min(0.56, revealK * maxA) * collapseAlpha
+                let alpha = min(0.56, revealK * maxA) * pullCollapseAlpha * scrollFade
 
                 drawColoredOutline(
                     ctx: ctx,
@@ -1203,8 +1234,8 @@ private final class AntigravityPullRefreshCanvasView: UIView {
             }
 
             if mainAlpha > 0.01 {
-                let topEdgeFrost = 1.0 - Self.smoothstep(topBleed * 0.20, topBleed + 22.0, mainCenterY)
                 lastRenderedMainY = mainCenterY
+                hasLastRenderedMainY = true
                 lastRenderedScaleX = mainScale
                 lastRenderedScaleY = mainScale
                 drawBrandM(
@@ -1213,7 +1244,7 @@ private final class AntigravityPullRefreshCanvasView: UIView {
                     width: baseW * mainScale,
                     height: baseH * mainScale,
                     alpha: mainAlpha,
-                    frostBlur: max(collapseFrost * 0.65, topEdgeFrost * 0.85)
+                    frostBlur: pullCollapseFrost * 0.35
                 )
             }
 
@@ -1223,16 +1254,24 @@ private final class AntigravityPullRefreshCanvasView: UIView {
             let reboundElapsed = max(0, elapsed - bloomExpandDuration)
             let t = Self.clamp(CGFloat(reboundElapsed / reboundDuration), 0, 1)
 
-            // During brief bloom-out, hold main M lower so the 7 rainbow coils have generous sky to unfurl.
-            let lowMainY = topBleed + max(baseH * 0.5 + 4.0, visibleSlotH - 10.0 - baseH * 0.5)
-            let settleMainY = topBleed + visibleSlotH * 0.50
-            let clampedStartY = min(max(mainReleaseCenterY, topBleed + baseH * 0.5 + 2.0), lowMainY)
+            // Anchor every position strictly relative to `listTopLocalY` so upward list movement
+            // immediately carries the entire converging choreography upward with the list.
+            let lowOffsetAboveList = 10.0 + baseH * 0.5
+            let settleOffsetAboveList = PullRefreshGeometry.resolveRefreshAnchorAboveList(
+                signedSlotGap: signedSlotGap,
+                settleReferenceGap: settleReferenceGap
+            )
+            let startOffsetAboveList = max(lowOffsetAboveList, mainReleaseOffsetAboveList)
+
+            let lowMainY = listTopLocalY - lowOffsetAboveList
+            let settleMainY = listTopLocalY - settleOffsetAboveList
+            let startMainY = listTopLocalY - startOffsetAboveList
             let baseMainY: CGFloat
             if isBlooming {
                 let bu = Self.clamp(CGFloat(elapsed / max(bloomExpandDuration, 0.01)), 0, 1)
-                baseMainY = Self.lerp(clampedStartY, lowMainY, Self.easeOutCubic(bu))
+                baseMainY = Self.lerp(startMainY, lowMainY, Self.easeOutCubic(bu))
             } else {
-                let reboundStartY = bloomExpandDuration > 0 ? lowMainY : clampedStartY
+                let reboundStartY = bloomExpandDuration > 0 ? lowMainY : startMainY
                 baseMainY = Self.lerp(reboundStartY, settleMainY, Self.easeOutCubic(Self.clamp(t / 0.55, 0, 1)))
             }
 
@@ -1241,6 +1280,15 @@ private final class AntigravityPullRefreshCanvasView: UIView {
             let mainScaleX = 1.0 + bounceWave * 0.115
             let mainScaleY = 1.0 - bounceWave * 0.095
             let mainCenterY = baseMainY + bounceWave * 4.0
+
+            lastRenderedMainY = mainCenterY
+            hasLastRenderedMainY = true
+            lastRenderedScaleX = mainScaleX
+            lastRenderedScaleY = mainScaleY
+
+            guard mainCenterY + baseH * 0.85 > 0 else { return }
+            let visibility = scrollFade
+            guard visibility > 0.01 else { return }
 
             // Draw live blooming or underdamped-recoiling rainbow coils.
             let bloomVisibility = isBlooming
@@ -1255,6 +1303,7 @@ private final class AntigravityPullRefreshCanvasView: UIView {
 
                 let lift = coilLift[i]
                 let py = mainCenterY - lift
+                guard py + baseH * 0.60 > 0 && py < totalH - 1.0 else { continue }
                 let proximity = Self.clamp(abs(lift) / max(18.0, spec.coilFrac * 70.0), 0, 1)
                 let s = Self.lerp(1.0, spec.scale, proximity)
                 let bloomStretch = isBlooming ? Self.clamp(lift / 90.0, 0, 1) : 0
@@ -1278,7 +1327,7 @@ private final class AntigravityPullRefreshCanvasView: UIView {
                     width: baseW * sx,
                     height: baseH * sy,
                     rgb: rgb,
-                    alpha: alpha * collapseAlpha,
+                    alpha: alpha * visibility,
                     lineWidth: spec.lineWidth
                 )
             }
@@ -1293,37 +1342,48 @@ private final class AntigravityPullRefreshCanvasView: UIView {
                     center: CGPoint(x: centerX, y: mainCenterY),
                     width: baseW * (1.03 + grow * 0.46),
                     height: baseH * (1.03 + grow * 0.44),
-                    alpha: fade * (isDark ? 0.64 : 0.58) * collapseAlpha,
+                    alpha: fade * (isDark ? 0.64 : 0.58) * visibility,
                     lineWidth: 1.45
                 )
             }
 
             let mergeSheen: CGFloat? = (!isBlooming && t > 0.28 && t < 0.72) ? Self.clamp((t - 0.28) / 0.44, 0, 1) : nil
-            lastRenderedMainY = mainCenterY
-            lastRenderedScaleX = mainScaleX
-            lastRenderedScaleY = mainScaleY
             drawBrandM(
                 ctx: ctx,
                 center: CGPoint(x: centerX, y: mainCenterY),
                 width: baseW * mainScaleX,
                 height: baseH * mainScaleY,
-                alpha: collapseAlpha,
-                shimmerProgress: mergeSheen,
-                frostBlur: collapseFrost * 0.6
+                alpha: visibility,
+                shimmerProgress: mergeSheen
             )
 
         case .refreshing:
             let hoverAge = max(0, nowTime - phaseStartTime)
-            let hoverBaseY = topBleed + visibleSlotH * 0.50
+            let hoverAnchor = PullRefreshGeometry.resolveRefreshAnchorAboveList(
+                signedSlotGap: signedSlotGap,
+                settleReferenceGap: settleReferenceGap
+            )
+            let hoverBaseY = listTopLocalY - hoverAnchor
             let pullMainY = computePullMainCenterY(slotH: visibleSlotH, progress: 1.0)
             let overBlend = Self.smoothstep(2.0, 28.0, refreshingOverPull)
             let baseCenterY = Self.lerp(hoverBaseY, pullMainY, overBlend)
 
-            let floatWave = sin(CGFloat(hoverAge) * 3.6) * (1.0 - overBlend * 0.85)
-            let breathWave = sin(CGFloat(hoverAge) * 3.6 - 0.75) * (1.0 - overBlend * 0.6)
+            // Dampen idle bobbing when the user is pushing the list upward so Y-tracking feels crisp & rigid.
+            let idleBobDamping = Self.smoothstep(settleReferenceGap - 22.0, settleReferenceGap - 4.0, signedSlotGap)
+            let floatWave = sin(CGFloat(hoverAge) * 3.6) * (1.0 - overBlend * 0.85) * idleBobDamping
+            let breathWave = sin(CGFloat(hoverAge) * 3.6 - 0.75) * (1.0 - overBlend * 0.6) * idleBobDamping
             let sx = 1.0 + breathWave * 0.026
             let sy = 1.0 + breathWave * 0.028
             let mCenterY = baseCenterY + floatWave * 2.4
+
+            lastRenderedMainY = mCenterY
+            hasLastRenderedMainY = true
+            lastRenderedScaleX = sx
+            lastRenderedScaleY = sy
+
+            guard mCenterY + baseH * 0.85 > 0 else { return }
+            let visibility = scrollFade
+            guard visibility > 0.01 else { return }
 
             // If user pulls further down while already refreshing, immediately fan the rainbow spring coils!
             for i in stride(from: Self.rainbowCoils.count - 1, through: 0, by: -1) {
@@ -1331,7 +1391,7 @@ private final class AntigravityPullRefreshCanvasView: UIView {
                 let lift = coilLift[i]
                 guard lift > 0.8 else { continue }
                 let py = mCenterY - lift
-                guard py > 2.0 && py < totalH - 2.0 else { continue }
+                guard py + baseH * 0.60 > 0 && py < totalH - 2.0 else { continue }
                 let revealK = Self.smoothstep(1.5, 10.0 + spec.coilFrac * 18.0, lift)
                 guard revealK > 0.01 else { continue }
                 let stretchRatio = Self.clamp((lift - spec.coilFrac * 42.0) / 95.0, 0, 1)
@@ -1345,64 +1405,65 @@ private final class AntigravityPullRefreshCanvasView: UIView {
                     width: baseW * s * (1.0 - stretchRatio * 0.045),
                     height: baseH * s * (1.0 + stretchRatio * 0.055),
                     rgb: rgb,
-                    alpha: min(0.56, revealK * maxA) * collapseAlpha,
+                    alpha: min(0.56, revealK * maxA) * visibility,
                     lineWidth: spec.lineWidth
                 )
             }
 
             let cycle = CGFloat(hoverAge.truncatingRemainder(dividingBy: 1.35)) / 1.35
-            if cycle < 0.72 && overBlend < 0.35 {
+            if cycle < 0.72 && overBlend < 0.35 && idleBobDamping > 0.15 {
                 let eu = cycle / 0.72
                 let grow = Self.easeOutCubic(eu)
-                let fade = sin(eu * .pi) * (1.0 - eu * 0.42) * (1.0 - overBlend / 0.35)
+                let fade = sin(eu * .pi) * (1.0 - eu * 0.42) * (1.0 - overBlend / 0.35) * idleBobDamping
                 drawNeutralOutline(
                     ctx: ctx,
                     center: CGPoint(x: centerX, y: mCenterY),
                     width: baseW * (1.04 + grow * 0.38),
                     height: baseH * (1.04 + grow * 0.36),
-                    alpha: fade * (isDark ? 0.26 : 0.22) * collapseAlpha,
+                    alpha: fade * (isDark ? 0.26 : 0.22) * visibility,
                     lineWidth: 1.15,
                     isDark: isDark
                 )
             }
 
-            lastRenderedMainY = mCenterY
-            lastRenderedScaleX = sx
-            lastRenderedScaleY = sy
             drawBrandM(
                 ctx: ctx,
                 center: CGPoint(x: centerX, y: mCenterY),
                 width: baseW * sx,
                 height: baseH * sy,
-                alpha: collapseAlpha,
-                frostBlur: collapseFrost * 0.6
+                alpha: visibility
             )
 
         case .completing:
-            // Stage 4: Anti-Gravity Weightless Upward Float & Slow Frosted Dissolve
-            // Decoupled from the collapsing `visibleSlotH` so UIKit's `endRefreshing()` collapse
-            // never snaps, jerks, or prematurely chokes the floating M.
+            // Stage 4: Anti-Gravity Weightless Upward Float & Uniform Dissolve.
+            // Floats unobstructed all the way toward the top edge of the screen with pure uniform alpha
+            // fade (no mid-air occlusion mask), while staying clear above the rising list/Large Title.
             let elapsed = max(0, nowTime - phaseStartTime)
             let t = Self.clamp(CGFloat(elapsed / exitDuration), 0, 1)
 
             // Smooth zero-gravity buoyancy ascent right from `t = 0` (C1 continuous from `.refreshing` hover).
-            let lift = 0.35 * (t * t) + 0.65 * Self.smoothstep(0.0, 1.0, t)
-            let mCenterY = exitStartLocalY - lift * exitLiftDistance
+            let lift = 0.30 * (t * t) + 0.70 * Self.smoothstep(0.0, 1.0, t)
+            let naturalY = (topBleed + exitStartOffsetFromSlotTop) - lift * exitLiftDistance
+            let anchoredListTopY = topBleed + min(exitMinSignedGap, signedSlotGap)
+            let minClearanceAboveList = min(exitAnchorAboveList, Self.baseMHeight * 0.5 + 8.0)
+            let maxYAnchoredToList = anchoredListTopY - minClearanceAboveList
+            let mCenterY = min(naturalY, maxYAnchoredToList)
+
+            guard mCenterY + baseH * 0.85 > 0 else { return }
 
             let launchBreath = sin(Self.clamp(t / 0.36, 0, 1) * .pi) * 0.032
             let sx = Self.lerp(exitStartScaleX, 0.86, lift) + launchBreath
             let sy = Self.lerp(exitStartScaleY, 0.88, lift) + launchBreath
 
             let shimmerU = Self.clamp(t / 0.42, 0, 1)
-            let fadeU = Self.smoothstep(0.18, 0.96, t)
-            let mAlpha = pow(1.0 - fadeU, 1.25)
-            let topEdgeFrost = 1.0 - Self.smoothstep(topBleed * 0.15, topBleed * 0.95, mCenterY)
-            let frostAmount = max(topEdgeFrost, Self.smoothstep(0.24, 0.92, t)) * 0.85
+            let fadeU = Self.smoothstep(0.14, 0.96, t)
+            let mAlpha = pow(1.0 - fadeU, 1.35) * scrollFade
+            let frostAmount = Self.smoothstep(0.32, 0.96, t) * 0.38
 
             let eu = Self.clamp((t - 0.04) / 0.56, 0, 1)
-            if eu > 0 && eu < 1 {
+            if eu > 0 && eu < 1 && scrollFade > 0.01 {
                 let grow = Self.easeOutCubic(eu)
-                let fade = sin(eu * .pi) * (1.0 - eu * 0.38)
+                let fade = sin(eu * .pi) * (1.0 - eu * 0.38) * scrollFade
                 drawNeutralOutline(
                     ctx: ctx,
                     center: CGPoint(x: centerX, y: mCenterY),
@@ -1431,31 +1492,43 @@ private final class AntigravityPullRefreshCanvasView: UIView {
     private func drawReduceMotion(
         ctx: CGContext,
         centerX: CGFloat,
-        visibleTop: CGFloat,
-        visibleH: CGFloat,
+        listTopLocalY: CGFloat,
+        refreshAnchorAboveList: CGFloat,
+        scrollFade: CGFloat,
         baseW: CGFloat,
         baseH: CGFloat
     ) {
+        let mCenterY: CGFloat
         let alpha: CGFloat
         switch phase {
         case .idle:
             return
         case .pulling:
+            mCenterY = listTopLocalY - min(refreshAnchorAboveList, max(12.0, slotHeight * 0.50))
             alpha = Self.smoothstep(0.15, 0.85, pullProgress)
         case .converging, .refreshing:
+            let anchor = PullRefreshGeometry.resolveRefreshAnchorAboveList(
+                signedSlotGap: signedSlotGap,
+                settleReferenceGap: settleReferenceGap
+            )
+            mCenterY = listTopLocalY - anchor
             let age = max(0, nowTime - phaseStartTime)
             alpha = 0.72 + 0.28 * sin(CGFloat(age) * 3.0)
         case .completing:
+            let anchoredListTopY = topBleed + min(exitMinSignedGap, signedSlotGap)
+            mCenterY = anchoredListTopY - exitAnchorAboveList
             let u = Self.clamp(CGFloat((nowTime - phaseStartTime) / exitDuration), 0, 1)
             alpha = 1.0 - u
         }
-        guard alpha > 0.01 else { return }
+        guard mCenterY + baseH * 0.70 > 0 else { return }
+        let finalAlpha = alpha * scrollFade
+        guard finalAlpha > 0.01 else { return }
         drawBrandM(
             ctx: ctx,
-            center: CGPoint(x: centerX, y: visibleTop + visibleH * 0.5),
+            center: CGPoint(x: centerX, y: mCenterY),
             width: baseW,
             height: baseH,
-            alpha: alpha
+            alpha: finalAlpha
         )
     }
 

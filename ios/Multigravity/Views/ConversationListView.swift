@@ -23,10 +23,13 @@ public struct ConversationListView: View {
     @State var settingsInitialDestination: SettingsInitialDestination? = nil
     @State var desktopWorkbenchTargetCascadeID: String? = nil
     @State var gatewaySwitchRefreshTask: Task<Void, Never>? = nil
+    @State var pendingControlDeepLinkTask: Task<Void, Never>? = nil
     @State var versionGuard = GatewayVersionGuard.shared
     @State var conversationDragState = ConversationOrderDragState()
     @State var showQRScanner = false
     @State var showManualInput = false
+    @State var showDemoDesktopSetupSheet = false
+    @State var showExitDemoAlert = false
     @State var showNewConversation = false
     @State var pendingCreatedConversation: ConversationItem? = nil
     @State var pendingChatLaunchActions: [String: HomeScreenQuickAction.ChatLaunchAction] = [:]
@@ -280,9 +283,8 @@ public struct ConversationListView: View {
                     },
                     onEasterEggTap: handleEasterEggTap
                 )
-                // Keep the welcome page readable on wide screens.
-                .frame(maxWidth: 640)
-                .frame(maxWidth: .infinity)
+                // OnboardingGuideView constrains its own inner column width so the ambient glow spans full screen.
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if usesDesktopWorkbench {
                 DesktopWorkbenchView(
                     targetCascadeID: desktopWorkbenchTargetCascadeID,
@@ -550,7 +552,9 @@ public struct ConversationListView: View {
                 isSearchFocused: $isSplitSearchFocused,
                 isSearchPresented: $isCompactSearchPresented,
                 onBottomCapsuleAppear: handleSplitSearchFieldAppeared
-            ))
+            ) {
+                homeQuickViewMenuSplitCircleButton
+            })
             .onChange(of: viewModel.searchQuery) { _, newQuery in
                 // Defer side effects onto the next VSync so `.searchable` Liquid Glass `glassEffect()`
                 // never updates twice within a single SwiftUI frame during rapid typing or clear.
@@ -590,6 +594,56 @@ public struct ConversationListView: View {
                 // (which causes UIKit to reinstate its inline "Multigravity" label at alpha 1.0).
                 ToolbarItem(placement: .principal) {
                     collapsedNavigationTitleView
+                }
+                if #available(iOS 26.0, *) {
+                    if !usesSplitLayout {
+                        #if compiler(>=6.4.1)
+                        if #available(iOS 27.1, *) {
+                            VerticalBarHostNetworkToolbarContent(
+                                isPaired: settings.isPaired,
+                                isDemoMode: settings.isDemoMode,
+                                linkMonitor: viewModel.linkMonitor,
+                                onOpenSettingsRoot: {
+                                    dismissHomeDiscoveryTooltips()
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    settingsInitialDestination = nil
+                                    showSettings = true
+                                },
+                                onOpenPairedHosts: {
+                                    dismissHomeDiscoveryTooltips()
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    settingsInitialDestination = .pairedHosts
+                                    showSettings = true
+                                },
+                                onOpenNetworkDiagnostics: {
+                                    dismissHomeDiscoveryTooltips()
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    settingsInitialDestination = .networkDiagnostics
+                                    showSettings = true
+                                },
+                                onSelectGatewayProfile: { profile in
+                                    dismissHomeDiscoveryTooltips()
+                                    resetEasterEggTapStreak()
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    _ = GatewaySwitcher.shared.switchTo(
+                                        profileId: profile.id,
+                                        currentConversations: viewModel.conversations,
+                                        showToast: true
+                                    )
+                                }
+                            )
+                        }
+                        #endif
+                        ToolbarItem(placement: .bottomBar) {
+                            homeQuickViewMenuToolbarButton
+                        }
+                        ToolbarSpacer(.fixed, placement: .bottomBar)
+                        DefaultToolbarItem(kind: .search, placement: .bottomBar)
+                    }
+                } else if !usesSplitLayout {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        homeQuickViewMenuToolbarButton
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: 4) {

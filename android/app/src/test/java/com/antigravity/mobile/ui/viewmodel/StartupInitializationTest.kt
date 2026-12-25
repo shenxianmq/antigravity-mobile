@@ -151,15 +151,16 @@ class StartupInitializationTest {
     }
 
     @Test
-    fun `fresh defaults enable workbench mode with managed queue off and clear resets all flows`() {
+    fun `fresh defaults keep display and input preferences clean and clear resets all flows`() {
         val fakeCtx = FakeAppContext(tempFolder.newFolder("workbench-clear"))
         val prefs = PreferencesManager(fakeCtx)
 
-        assertTrue(prefs.groupConversationsByWorkspaceFlow.value)
-        assertTrue(prefs.showHomeStatusFilterBarFlow.value)
-        assertTrue(prefs.showConversationBranchBadgeFlow.value)
+        assertFalse(prefs.groupConversationsByWorkspaceFlow.value)
+        assertFalse(prefs.showHomeStatusFilterBarFlow.value)
+        assertFalse(prefs.showConversationBranchBadgeFlow.value)
+        assertTrue(prefs.cardIconWorkspaceFilterEnabledFlow.value)
         assertTrue(prefs.useFloatingOverviewHubFlow.value)
-        assertTrue(prefs.useGlassAttachmentPopoverFlow.value)
+        assertFalse(prefs.useGlassAttachmentPopoverFlow.value)
         assertFalse(prefs.useFloatingComposerFlow.value)
         assertFalse(prefs.managedQueueMergeEnabledFlow.value)
         assertFalse(prefs.newChatLaunchpadEnabled)
@@ -172,6 +173,7 @@ class StartupInitializationTest {
         prefs.groupConversationsByWorkspace = true
         prefs.showHomeStatusFilterBar = true
         prefs.showConversationBranchBadge = true
+        prefs.cardIconWorkspaceFilterEnabled = false
         prefs.useGlassAttachmentPopover = true
         prefs.useFloatingComposer = true
         prefs.managedQueueMergeEnabled = true
@@ -186,6 +188,7 @@ class StartupInitializationTest {
 
         assertFalse(prefs.useFloatingOverviewHubFlow.value)
         assertTrue(prefs.groupConversationsByWorkspaceFlow.value)
+        assertFalse(prefs.cardIconWorkspaceFilterEnabledFlow.value)
         assertTrue(prefs.useFloatingComposerFlow.value)
         assertTrue(prefs.confirmBeforeStopFlow.value)
         assertTrue(prefs.showInputBarPermissionChipFlow.value)
@@ -194,11 +197,12 @@ class StartupInitializationTest {
 
         assertEquals("system", com.antigravity.mobile.ui.util.L10n.getLanguagePreference())
 
-        assertTrue(prefs.groupConversationsByWorkspaceFlow.value)
-        assertTrue(prefs.showHomeStatusFilterBarFlow.value)
-        assertTrue(prefs.showConversationBranchBadgeFlow.value)
+        assertFalse(prefs.groupConversationsByWorkspaceFlow.value)
+        assertFalse(prefs.showHomeStatusFilterBarFlow.value)
+        assertFalse(prefs.showConversationBranchBadgeFlow.value)
+        assertTrue(prefs.cardIconWorkspaceFilterEnabledFlow.value)
         assertTrue(prefs.useFloatingOverviewHubFlow.value)
-        assertTrue(prefs.useGlassAttachmentPopoverFlow.value)
+        assertFalse(prefs.useGlassAttachmentPopoverFlow.value)
         assertFalse(prefs.useFloatingComposerFlow.value)
         assertFalse(prefs.managedQueueMergeEnabledFlow.value)
         assertFalse(prefs.confirmBeforeStop)

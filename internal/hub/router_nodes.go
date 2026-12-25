@@ -192,6 +192,10 @@ func (h *Hub) handleHubNodes(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		if !cfg.Enabled {
+			h.stopRemoteEventWatcher(cfg.ID)
+			h.purgeNodeIndices(cfg.ID)
+		}
 		h.probeNodeAndRefresh(cfg)
 		respNode := cfg
 		respNode.Token = ""
@@ -297,7 +301,8 @@ func (h *Hub) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusForbidden, "forbidden: hub node registration is restricted to direct LAN callers")
 		return
 	}
-	if h.registerRL != nil && !h.registerRL.Allow("hub_reg:"+auth.ExtractClientIP(r), 20, time.Minute) {
+	rateKey := auth.RateLimitKeyIP(auth.ExtractClientIP(r))
+	if h.registerRL != nil && (!h.registerRL.Allow("hub_reg:"+rateKey, 20, time.Minute) || !h.registerRL.Allow("hub_reg:global", 60, time.Minute)) {
 		writeJSONError(w, http.StatusTooManyRequests, "too many registration attempts")
 		return
 	}
@@ -345,10 +350,16 @@ func (h *Hub) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	// Block non-loopback LAN callers from registering Hub-local loopback addresses (Hub loopback SSRF).
+	// Block non-loopback LAN callers from registering Hub-local loopback addresses (including
+	// "localhost") or unverified mDNS *.local hostnames that could rebind to loopback/metadata/public IPs.
 	if parsedBase, pErr := url.Parse(baseURL); pErr == nil && !auth.IsLoopbackAddr(r.RemoteAddr) {
-		if auth.IsLoopbackAddr(parsedBase.Hostname()) {
+		host := parsedBase.Hostname()
+		if isLoopbackHost(host) {
 			writeJSONError(w, http.StatusForbidden, "forbidden: non-loopback caller cannot register loopback base_url")
+			return
+		}
+		if !auth.IsPrivateLANAddr(host) {
+			writeJSONError(w, http.StatusForbidden, "forbidden: non-loopback caller must register a literal private LAN IP")
 			return
 		}
 	}
@@ -504,20 +515,50 @@ func (h *Hub) dispatchNodeEvent(node NodeConfig, ev NodeEventPayload) {
 					return title, body
 				}
 			}
+			var (
+				subtitle           string
+				localizeSubtitleFn func(lang string) string
+			)
+			if !ev.Silent {
+				subtitle = ev.Subtitle
+				if len(ev.LocalizedSubtitles) > 0 {
+					subCopy := make(map[string]string, len(ev.LocalizedSubtitles))
+					for k, v := range ev.LocalizedSubtitles {
+						if trimmed := strings.TrimSpace(v); trimmed != "" {
+							subCopy[k] = trimmed
+						}
+					}
+					if len(subCopy) > 0 {
+						fallbackSub := subtitle
+						localizeSubtitleFn = func(lang string) string {
+							resolved := i18n.ResolveLang(lang)
+							if sub, ok := subCopy[resolved]; ok && sub != "" {
+								return sub
+							}
+							if sub, ok := subCopy[i18n.LangEn]; ok && sub != "" {
+								return sub
+							}
+							return fallbackSub
+						}
+					}
+				}
+			}
 			payload := notifier.PushPayload{
-				Title:       title,
-				Body:        body,
-				URL:         ev.URL,
-				Level:       ev.Level,
-				Sound:       ev.Sound,
-				Category:    ev.Category,
-				CascadeID:   ev.CascadeID,
-				GatewayName: nodeName,
+				Title:            title,
+				Subtitle:         subtitle,
+				Body:             body,
+				URL:              ev.URL,
+				Level:            ev.Level,
+				Sound:            ev.Sound,
+				Category:         ev.Category,
+				CascadeID:        ev.CascadeID,
+				GatewayName:      nodeName,
 				Silent:           ev.Silent,
 				Action:           ev.Action,
 				SkipTargetHashes: notifier.SanitizeTargetHashes(ev.DeliveredTargetHashes),
 				Meta:             ev.Meta.Clone(),
-				Localize:    localizeFn,
+				Localize:         localizeFn,
+				LocalizeSubtitle: localizeSubtitleFn,
 			}
 			go func() {
 				if err := h.opts.Notifier.DispatchForwardedPush(context.Background(), payload); err != nil {
@@ -537,18 +578,22 @@ func (h *Hub) dispatchNodeEvent(node NodeConfig, ev NodeEventPayload) {
 				if nodeName != "" && d.Title != "" && !strings.HasPrefix(d.Title, prefix) {
 					d.Title = prefix + d.Title
 				}
-				h.opts.Notifier.LiveActivity().EnqueueLatest(&d)
+				if ev.ExistingOnly {
+					h.opts.Notifier.LiveActivity().EnqueueExistingLatest(&d)
+				} else {
+					h.opts.Notifier.LiveActivity().EnqueueLatest(&d)
+				}
 			}
 		}
 
 	case "live_activity_end":
-		if h.opts.Notifier != nil && h.opts.Notifier.LiveActivity() != nil && ev.CascadeID != "" {
+		if h.opts.Notifier != nil && ev.CascadeID != "" {
 			title := ev.Title
 			prefix := "[" + nodeName + "] "
 			if nodeName != "" && title != "" && !strings.HasPrefix(title, prefix) {
 				title = prefix + title
 			}
-			go h.opts.Notifier.LiveActivity().EndSession(context.Background(), ev.CascadeID, title, ev.EndState, ev.TotalSteps)
+			go h.opts.Notifier.EmitLiveEnd(context.Background(), ev.CascadeID, title, ev.EndState, ev.TotalSteps)
 		}
 	}
 }

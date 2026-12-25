@@ -930,6 +930,10 @@ fun SettingsSheet(
                                             onUpstreamLaunched = onUpstreamLaunched
                                         )
                                         SettingsSubpage.HOME_LIST -> HomeListSubpageContent(
+                                            prefs = prefs,
+                                            onOpenQuickNewChatTarget = { openSubpage(SettingsSubpage.QUICK_NEW_CHAT_TARGET) }
+                                        )
+                                        SettingsSubpage.QUICK_NEW_CHAT_TARGET -> QuickNewChatTargetSubpageContent(
                                             prefs = prefs
                                         )
                                         SettingsSubpage.CHAT_INTERFACE -> ChatInterfaceSubpageContent(
@@ -1211,7 +1215,7 @@ fun SettingsSheet(
                                         SettingsSubpage.AI_ASSIST_LOGS -> AIAssistLogsSubpageContent(
                                             isPaired = prefs.isPaired()
                                         )
-                                        SettingsSubpage.TIPS -> TipsAndGesturesSubpageContent()
+                                        SettingsSubpage.TIPS -> TipsAndGesturesSubpageContent(isDemo = prefs.isDemoMode)
                                         SettingsSubpage.HOST_UPDATES -> {
                                             val gwStore = com.antigravity.mobile.data.service.GatewayProfileStore.sharedOrNull()
                                             val resolvedTargetId = hostUpdatesTargetProfileId ?: gwStore?.activeProfileId

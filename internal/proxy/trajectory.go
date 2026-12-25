@@ -617,17 +617,18 @@ func (p *Proxy) handleCascadeMessages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	subFrame := p.newSubagentFrameView()
-	details.Subagents = p.enrichSubagentsWithView(details.Subagents, subFrame)
+	details.Subagents = p.enrichSubagentsForCascadeWithView(cascadeID, details.Subagents, subFrame)
 	for _, sa := range details.Subagents {
 		if sa.Status == subagentStatusRunning {
-			details.Status = "CASCADE_RUN_STATUS_RUNNING"
-			details.HasRunningSubagents = true
+			promoteDetailsForActiveSubagents(&details)
 			break
 		}
 	}
 	if !details.HasRunningSubagents && subFrame.hasRunningDescendant(cascadeID) {
-		details.Status = "CASCADE_RUN_STATUS_RUNNING"
-		details.HasRunningSubagents = true
+		promoteDetailsForActiveSubagents(&details)
+	}
+	if !isMetaOnly && details.PendingInteraction == nil {
+		p.attachWaitingSubagentPendingInteraction(r.Context(), cascadeID, &details, subFrame, port, token)
 	}
 	uiLang := resolveRequestUILang(r)
 	if !isMetaOnly {
@@ -674,6 +675,7 @@ func (p *Proxy) handleCascadeMessages(w http.ResponseWriter, r *http.Request) {
 	)
 
 	if isMetaOnly {
+		p.ApplyLiveTextTranslations(cascadeID, &details, extractRequestLangHint(r), false)
 		sugResponses, sugSource := p.ResolveOrScheduleNextPrompt(cascadeID, &details, rawResp, false)
 		lastMod := lastActivityAt
 		if lastMod == "" {

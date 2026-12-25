@@ -211,10 +211,7 @@ func (h *Hub) dialNodeContext(ctx context.Context, network, addr string) (net.Co
 			return rt.listener.DialContext(ctx)
 		}
 	}
-	return (&net.Dialer{
-		Timeout:   800 * time.Millisecond,
-		KeepAlive: 30 * time.Second,
-	}).DialContext(ctx, network, addr)
+	return dialNodeTCP(ctx, network, addr)
 }
 
 func (h *Hub) isVirtualNode(id string) bool {
@@ -345,6 +342,7 @@ func (s *virtualPushRelaySender) Send(_ context.Context, payload notifier.PushPa
 		Type:      "push",
 		CascadeID: payload.CascadeID,
 		Title:     payload.Title,
+		Subtitle:  payload.Subtitle,
 		Body:      payload.Body,
 		URL:       payload.URL,
 		Level:     payload.Level,
@@ -355,14 +353,18 @@ func (s *virtualPushRelaySender) Send(_ context.Context, payload notifier.PushPa
 		Meta:      payload.Meta.Clone(),
 	}
 	if payload.Localize != nil {
-		ev.Localized = make(map[string][2]string, 20)
-		for _, lang := range []string{
-			i18n.LangZh, i18n.LangZhHant, i18n.LangEn, i18n.LangJa, i18n.LangTr,
-			i18n.LangVi, i18n.LangKo, i18n.LangPtBR, i18n.LangRu, i18n.LangEs,
-			i18n.LangDe, i18n.LangFr, i18n.LangId, i18n.LangTh, i18n.LangIt, i18n.LangPl, i18n.LangAr, i18n.LangUk, i18n.LangHe, i18n.LangMs,
-		} {
+		ev.Localized = make(map[string][2]string, len(i18n.AllLocales()))
+		for _, lang := range i18n.AllLocales() {
 			t, b := payload.Localize(lang)
 			ev.Localized[lang] = [2]string{t, b}
+		}
+	}
+	if payload.LocalizeSubtitle != nil {
+		ev.LocalizedSubtitles = make(map[string]string, len(i18n.AllLocales()))
+		for _, lang := range i18n.AllLocales() {
+			if sub := strings.TrimSpace(payload.LocalizeSubtitle(lang)); sub != "" {
+				ev.LocalizedSubtitles[lang] = sub
+			}
 		}
 	}
 	s.hub.IngestVirtualNodeEvent(s.nodeID, ev)
@@ -382,21 +384,26 @@ func (h *Hub) AttachVirtualNodeNotifier(nodeID string, vp *proxy.Proxy, vn *noti
 	}
 	nodeName := rt.config.Name
 
+	emitLive := func(details *proxy.TrajectoryDetails, existingOnly bool) {
+		if details == nil || details.CascadeID == "" {
+			return
+		}
+		trimmed := *details
+		trimmed.Steps = nil
+		trimmed.AllMessages = nil
+		trimmed.QueuedMessages = nil
+		h.IngestVirtualNodeEvent(rt.config.ID, NodeEventPayload{
+			Type:         "live_activity",
+			CascadeID:    trimmed.CascadeID,
+			Details:      &trimmed,
+			ExistingOnly: existingOnly,
+		})
+	}
+
 	vn.EnableHubRelay(
 		&virtualPushRelaySender{hub: h, nodeID: rt.config.ID},
 		func(details *proxy.TrajectoryDetails) {
-			if details == nil || details.CascadeID == "" {
-				return
-			}
-			trimmed := *details
-			trimmed.Steps = nil
-			trimmed.AllMessages = nil
-			trimmed.QueuedMessages = nil
-			h.IngestVirtualNodeEvent(rt.config.ID, NodeEventPayload{
-				Type:      "live_activity",
-				CascadeID: trimmed.CascadeID,
-				Details:   &trimmed,
-			})
+			emitLive(details, false)
 		},
 		func(cascadeID, title, state string, totalSteps int) {
 			if cascadeID == "" {
@@ -411,6 +418,9 @@ func (h *Hub) AttachVirtualNodeNotifier(nodeID string, vp *proxy.Proxy, vn *noti
 			})
 		},
 	)
+	vn.SetHubExistingLiveUpdateHook(func(details *proxy.TrajectoryDetails) {
+		emitLive(details, true)
+	})
 
 	vn.SetWebAlertSink(func(kind, cascadeID, title, body string) {
 		if vp == nil {

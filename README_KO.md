@@ -9,6 +9,7 @@
 
 > **Google Antigravity AI Agent를 위한 풀스택 모바일 및 원격 컴패니언.**  
 > 언제 어디서나 iPhone, iPhone Duo, iPad, Android 또는 모바일 브라우저에서 실시간 대화, 명령 승인, 멀티 에이전트 워크플로 제어, 컨텍스트 수위 및 할당량 모니터링을 수행하세요.  
+> ✨ **핵심 특징**: 네이티브 **iOS·Android 5시간/주간 할당량 위젯**, **Dynamic Island 및 잠금화면 원탭 승인**, **독립 Apple Watch 앱(`v1.3.9`)**, 그리고 **모바일 localhost 실시간 미리보기 및 요소 피커** 지원 — 20개 언어·100% 무료 MIT 오픈소스.  
 > 🔒 **공식 로컬 ConnectRPC 브리지 · 자격 증명 탈취 제로**: 로컬 Go 게이트웨이가 내 컴퓨터에서 실행 중인 정품 Antigravity 런타임과 로컬 **ConnectRPC**로 직접 통신합니다 — **Google OAuth 토큰을 절대 추출하지 않으며 API 프록시나 자동 계정 풀링(account pooling) 도구로 동작하지 않습니다**. 원격 릴레이 구간은 영지식 E2EE(`mgy-e2ee-v1`)를 강제하며, 선택형 예비 계정 할당량 조회는 백그라운드 폴링 없이 요청 시에만 지연 로드(lazy-load)됩니다.  
 > 
 > *저장소 이름은 `antigravity-mobile`, 공식 제품 브랜드는 **Multigravity**, 글로벌 CLI 도구는 **`mgy`**입니다.*
@@ -17,6 +18,7 @@
 [![Beta Channel](https://img.shields.io/badge/Beta%20Channel-Pre--release-F59E0B?style=flat-square&logo=github)](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)
 [![App Store](https://img.shields.io/badge/App%20Store-iOS%20Official-0D96F6?style=flat-square&logo=apple&logoColor=white)](https://apps.apple.com/app/id6835508934)
 [![TestFlight](https://img.shields.io/badge/TestFlight-Public%20Beta-007AFF?style=flat-square&logo=apple&logoColor=white)](https://testflight.apple.com/join/YM7f4aSK)
+[![Google Play](https://img.shields.io/badge/Google%20Play-Android%20Official-0F766E?style=flat-square&logo=googleplay&logoColor=white)](https://play.google.com/store/apps/details?id=com.ghsaimo.multigravity)
 [![Android](https://img.shields.io/badge/Android-APK%20Direct%20Install-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)
 [![Linux](https://img.shields.io/badge/Linux-x86__64%20%7C%20NAS-FCC624?style=flat-square&logo=linux&logoColor=black)](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)
 [![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%2B%20Intel-000000?style=flat-square&logo=apple&logoColor=white)](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)
@@ -33,7 +35,7 @@
 </p>
 
 <p align="center">
-  🌐 <b>공식 사이트</b>: <a href="https://multigravity.app/ko.html">multigravity.app/ko.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">iOS 다운로드</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">공개 베타</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">최신 릴리스 v1.3.8</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">베타 채널 (Beta)</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">WeChat 그룹</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">후원하기</a>
+  🌐 <b>공식 사이트</b>: <a href="https://multigravity.app/ko.html">multigravity.app/ko.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">iOS 다운로드</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">공개 베타</a> &nbsp;·&nbsp; ▶ <b>Google Play</b>: <a href="https://play.google.com/store/apps/details?id=com.ghsaimo.multigravity">Android 다운로드</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">최신 릴리스 v1.3.9</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">베타 채널 (Beta)</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">WeChat 그룹</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">후원하기</a>
 </p>
 
 > 🎉 **iOS용 Multigravity가 Apple App Store에 정식 출시되었습니다!**  
@@ -88,7 +90,7 @@ irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mob
 
 ### 2. 모바일 / 웹 클라이언트 설치 또는 열기
 - **iOS**: 🎉 Apple App Store 정식 출시! **[App Store](https://apps.apple.com/app/id6835508934)**에서 원탭 설치 (**한국어 / English / 简体中文 / 繁體中文 / 日本語 / Türkçe / Tiếng Việt / Português (BR) / Русский / Español / Deutsch / Français / Bahasa Indonesia / ไทย / Italiano / Polski / العربية / Українська / עברית / Bahasa Melayu 20개 언어 네이티브 UI**), **[TestFlight 공개 베타](https://testflight.apple.com/join/YM7f4aSK)** 참여, 또는 **[베타 채널](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)**에서 최신 `Multigravity-*-unsigned.ipa` 사이드로드 가능(미서명 IPA는 베타 채널에만 제공되며 안정판 iOS는 App Store 배포; 소스 빌드는 [iOS 로컬 빌드 가이드](docs/ios_build_guide_en.md) 참고).
-- **Android**: [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)에서 `Multigravity-v1.3.8.apk`를 직접 다운로드하세요(고정 릴리스 키스토어 서명, **설정 → 정보 → 버전** 내 SHA-256 검증 앱 내 자동 업데이트 및 [Obtainium](https://github.com/ImranR98/Obtainium) 추적 지원; `v1.2.7`–`v1.3.7` 사용자는 바로 덮어쓰기 업그레이드 가능하며 `v1.2.6` 이하 버전은 1회 삭제 후 설치 필요).
+- **Android**: 🎉 **[Google Play](https://play.google.com/store/apps/details?id=com.ghsaimo.multigravity)** 정식 출시(`v1.3.9`, 177개 국가/지역, 오프라인 데모 모드 내장). 또는 [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)에서 `Multigravity-v1.3.9.apk`를 직접 다운로드하세요(고정 릴리스 키스토어 서명, **설정 → 정보 → 버전** 내 SHA-256 검증 앱 내 자동 업데이트 및 [Obtainium](https://github.com/ImranR98/Obtainium) 추적 지원; `v1.2.7`–`v1.3.8` 사용자는 바로 덮어쓰기 업그레이드 가능하며 `v1.2.6` 이하 버전은 1회 삭제 후 설치 필요).
 - **PC 데스크톱 웹 / 모바일 PWA**: 앱 설치 불필요. `mgy` 콘솔에 표시된 영구 전용 서브도메인(`https://<8hex>.multigravity.app`)을 열면 PC에서 풀 **데스크톱 워크벤치(비 PWA)**를, 모바일에서는 홈 화면에 **PWA(`/?view=pwa`)**를 추가해 사용할 수 있으며 전 구간 E2EE 및 노드 전환 자동 추적을 지원합니다.
 - **🧪 상시 베타 채널 (미리보기 / 사이드로드)**: 고정 주소 **[GitHub Beta Channel](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)**에서 최신 프리뷰 게이트웨이, 동일 서명 키의 Android 베타 APK 및 **iOS 미서명 IPA**를 바로 다운로드할 수 있습니다. 데스크톱에서는 `mgy update --beta`로 베타를 추적하며, 안정판 사용자에게 영향을 주지 않고 `mgy update`로 언제든 안정판으로 복귀할 수 있습니다.
 
@@ -203,7 +205,7 @@ mgy
 mgy                  # 포그라운드로 게이트웨이 시작 및 페어링 QR 출력 (한국어: mgy --lang ko)
 mgy service install  # OS 네이티브 자동 실행 백그라운드 서비스 등록 (Windows Task Scheduler / macOS launchd / Linux systemd)
 mgy service status   # 데몬 상태 및 로그 조회 (start / stop / restart / logs -f / uninstall 지원)
-mgy update           # mgy 게이트웨이 버전 확인 및 자체 업데이트 (버전 지정 가능, 예: mgy update v1.3.8)
+mgy update           # mgy 게이트웨이 버전 확인 및 자체 업데이트 (버전 지정 가능, 예: mgy update v1.3.9)
 mgy pair             # 새 페어링 QR 코드 생성 (-copy / -uri / -hub 6자리 Hub 코드 지원)
 mgy hub              # 멀티 호스트 Hub 시작 (LAN 내 mgy 호스트 자동 스캔; -headless 지원)
 mgy hub pair <name>  # 6자리 확인 코드로 LAN 내 mgy 호스트 페어링
@@ -250,24 +252,24 @@ make test           # Go 단위 및 통합 테스트 실행
 
 | 기능 | 공식 Antigravity Mobile & Web | 원격 데스크톱 (RDP / RustDesk / VNC) | 서드파티 멀티 에이전트 래퍼 | **Multigravity (네이티브 로컬 컴패니언 · MIT)** |
 | :--- | :--- | :--- | :--- | :--- |
-| **OS·기기·지역 지원** | iOS 26+ / Android 14+ 필수(Android Wi-Fi 태블릿 미지원); EEA·영국·스위스·Gemini Enterprise 제외 | 범용 화면 스트리밍 뷰어 | 별도 래퍼 UI (제품별 상이) | **iOS 17+ / iPad / iPhone Duo(App Store), Android 8.0+(폰·태블릿·서명 APK) 및 Web; EEA/영국/Enterprise 포함 전 세계 사용 가능** |
+| **OS·기기·지역 지원** | iOS 26+ / Android 14+ 필수(Android Wi-Fi 태블릿 미지원); EEA·영국·스위스·Gemini Enterprise 제외 | 범용 화면 스트리밍 뷰어 | 별도 래퍼 UI (제품별 상이) | **iOS 17+ / iPad / iPhone Duo(App Store), Android 8.0+(폰·태블릿·Google Play/서명 APK) 및 Web; EEA/영국/Enterprise 포함 전 세계 사용 가능** |
 | **언어 및 AI 어시스트** | 영어 UI 전용 | 데스크톱 화면 그대로 미러링 | 벤더별 상이 | **UI·푸시 20개 언어 네이티브 지원(한국어 포함) + 내장 AI 지연 번역 및 다음 프롬프트 제안** |
-| **잠금 화면 승인 & Dynamic Island** | 민감 정보 가림 일반 푸시만 지원; Dynamic Island·실시간 현황·홈 위젯 없음 | 없음 (화면 뷰어 실행 필요) | 제한적 / 플랫폼별 상이 | **네이티브 APNs 잠금 화면 원탭 허용/거부, Dynamic Island 실시간 단계, 실시간 현황, CarPlay 및 독립형 watchOS(`v1.3.9 Beta`)** |
+| **잠금 화면 승인 & Dynamic Island** | 민감 정보 가림 일반 푸시만 지원; Dynamic Island·실시간 현황·홈 위젯 없음 | 없음 (화면 뷰어 실행 필요) | 제한적 / 플랫폼별 상이 | **네이티브 APNs 잠금 화면 원탭 허용/거부, Dynamic Island 실시간 단계, 실시간 현황, CarPlay 및 독립형 watchOS(`v1.3.9`)** |
 | **5시간/주간 할당량·캐시·멀티 계정** | 5시간/주간 위젯, 토큰 히트맵, 계정 빠른 전환 없음 | 데스크톱 화면에서만 확인 | Antigravity 실제 할당량 동기화 누락 잦음 | **5개 풀 5h/7d 게이지, iOS/Android 홈·잠금 위젯, 20주 히트맵, 컨텍스트 분석 및 본인 다계정 전환** |
 | **파워 유저 워크벤치 도구** | PTY 터미널, Git Commit/Push, Fork/롤백, 양방향 Live Voice, `/btw` 사이드 챗, 영상/음성/ZIP 업로드 미지원 | 전체 데스크톱 GUI (핀치 줌 필요) | 하네스·MCP·스킬 대체 또는 래핑 | **PTY 터미널, Git Commit & Push, 롤백/Fork, 전이중 음성 통화, `/btw` 서랍, 자동화, 200MB 미디어/ZIP 및 `/swarm` Hive** |
-| **아키텍처·클라우드 vs 로컬·프라이버시** | 비공개 Google 클라우드 릴레이·WebRTC; 노트북 꺼도 실행되는 클라우드 Remote Agents 강점(Workspace 기본 꺼짐) | 그래픽 데스크톱 유지 및 업체 릴레이 의존 | 외부 벤더 API/백엔드 의존 | **셀프호스트 ConnectRPC(macOS/Linux/NAS/Windows) + OAuth 토큰 비노출 영지식 E2EE(`mgy-e2ee-v1`); PC 계정 전환 시 재로그인 불필요, LAN/Tailscale/IPv6/`mgy-relay` Docker(`v1.3.9 Beta`) 및 Hub** |
+| **아키텍처·클라우드 vs 로컬·프라이버시** | 비공개 Google 클라우드 릴레이·WebRTC; 노트북 꺼도 실행되는 클라우드 Remote Agents 강점(Workspace 기본 꺼짐) | 그래픽 데스크톱 유지 및 업체 릴레이 의존 | 외부 벤더 API/백엔드 의존 | **셀프호스트 ConnectRPC(macOS/Linux/NAS/Windows) + OAuth 토큰 비노출 영지식 E2EE(`mgy-e2ee-v1`); PC 계정 전환 시 재로그인 불필요, LAN/Tailscale/IPv6/`mgy-relay` Docker(`v1.3.9`) 및 Hub** |
 | **라이선스·비용·오프라인 체험** | 무료 (Google 계정 필요); 비공개 소스 | 무료 / 유료 | 무료 / 구독제 | **100% 무료 MIT 오픈소스, 추적·페이월 없음, 5초 내장 오프라인 데모 모드** |
 
 ## ❓ 자주 묻는 질문 (FAQ)
 
 - **Google 공식 Antigravity Mobile 앱이 출시되었는데, 왜 Multigravity를 선택하거나 함께 쓰나요?**  
-  Google은 2026년 12월 공식 네이티브 **Antigravity Mobile**(`iOS 26+` / `Android 14+`)을 출시했으며, 노트북을 끈 채 Google 클라우드에서 **Remote Agents**를 돌릴 때 매우 편리합니다. **Multigravity**(`GHSaiMo/antigravity-mobile`, [multigravity.app/ko.html](https://multigravity.app/ko.html))는 공식 앱과 충돌 없이 보완하는 **100% 무료 MIT 오픈소스·로컬 우선 파워 유저 워크벤치**로, **EEA·영국·스위스, Gemini Enterprise 또는 원격 제어가 잠긴 Workspace 환경**, **iOS 17–25·Android 8–13·Android 태블릿·Google Play 없는 직접 APK 설치**, **한국어 포함 20개 언어 네이티브 UI 및 AI 자동 번역**, **Dynamic Island 원탭 승인·잠금 화면 실시간 현황·iOS/Android 5h/7d 할당량 위젯·20주 히트맵·계정 전환**, 모바일 **PTY 터미널·Git Commit & Push·코드 되돌리기·양방향 음성·`/btw`·200MB 미디어/ZIP 업로드**, 그리고 LAN/Tailscale/IPv6/자체 릴레이 기반 **영지식 E2EE**가 필요할 때 최적입니다. *(참고: 스토어의 동명 "Antigravity" 드론 앱과는 무관합니다.)*
+  Google은 2026년 12월 공식 네이티브 **Antigravity Mobile**(`iOS 26+` / `Android 14+`)을 출시했으며, 노트북을 끈 채 Google 클라우드에서 **Remote Agents**를 돌릴 때 매우 편리합니다. **Multigravity**(`GHSaiMo/antigravity-mobile`, [multigravity.app/ko.html](https://multigravity.app/ko.html))는 공식 앱과 충돌 없이 보완하는 **100% 무료 MIT 오픈소스·로컬 우선 파워 유저 워크벤치**로, **EEA·영국·스위스, Gemini Enterprise 또는 원격 제어가 잠긴 Workspace 환경**, **iOS 17–25·Android 8–13·Android 태블릿·[Google Play](https://play.google.com/store/apps/details?id=com.ghsaimo.multigravity)(`v1.3.9`, 177개 지역) 또는 직접 서명 APK 설치**, **한국어·일본어·히브리어 포함 20개 언어 네이티브 UI 및 AI 자동 번역**, **Dynamic Island 원탭 승인·잠금 화면 실시간 현황·iOS/Android 5h/7d 할당량 위젯·20주 히트맵·계정 전환**, 모바일 **PTY 터미널·Git Commit & Push·코드 되돌리기·양방향 음성·`/btw`·200MB 미디어/ZIP 업로드**, 그리고 LAN/Tailscale/IPv6/자체 릴레이 기반 **영지식 E2EE**가 필요할 때 최적입니다. *(참고: 스토어의 동명 "Antigravity" 드론 앱과는 무관합니다.)*
 - **Multigravity는 `multigravity-pro`나 T3 Code 같은 서드파티 래퍼와 어떻게 다른가요?**  
   Multigravity는 사용자의 공식 로컬 Antigravity IDE/CLI를 위한 순수 **모바일 및 원격 컴패니언**(CLI 바이너리 `mgy`, 공식 사이트 [multigravity.app/ko.html](https://multigravity.app/ko.html))입니다. 데스크톱 멀티 프로필 런처(`multigravity-pro`)나 서드파티 코딩 하네스가 아니며, 모든 모델 호출·스킬·MCP 서버·`/swarm` 워커는 내 컴퓨터의 공식 Antigravity가 그대로 실행합니다.
 - **내 소스 코드나 Google 계정 자격 증명이 외부 클라우드에 업로드되나요?**  
   아니요. Multigravity는 Google 인증 토큰을 추출하거나 Google API를 프록시하지 않습니다. 모든 대화, 코드 Diff, 첨부 파일은 내 휴대폰과 내 컴퓨터의 로컬 `mgy` 게이트웨이 사이에서만 전송되며, 원격 릴레이 연결은 종단간 암호화(`mgy-e2ee-v1`: ECDH P-256 + HKDF-SHA256 + AES-256-GCM; 평문은 HTTP 426으로 차단)를 강제합니다. 선택형 APNs 푸시 릴레이(`push.multigravity.app`) 역시 완전 무상태로 데이터베이스나 메시지 로그를 일절 저장하지 않습니다.
 - **데스크톱 게이트웨이를 설치하기 전에 먼저 체험해 볼 수 있나요?**  
-  네. 공식 **[iOS App Store 버전](https://apps.apple.com/app/id6835508934)**에는 별도 설정 없는 **오프라인 데모 모드**가 내장되어 있어 페어링 전에도 대화 UI, 승인 카드, `/swarm` 하이브, Mermaid 계획 검토, 할당량/토큰 대시보드를 바로 체험할 수 있습니다.
+  네. 공식 **[iOS App Store 버전](https://apps.apple.com/app/id6835508934)**과 **[Google Play(`v1.3.9`)](https://play.google.com/store/apps/details?id=com.ghsaimo.multigravity)** 모두 별도 설정 없는 **오프라인 데모 모드**가 내장되어 있어 페어링 전에도 대화 UI, 승인 카드, `/swarm` 하이브, Mermaid 계획 검토, 할당량/토큰 대시보드를 바로 체험할 수 있습니다.
 
 ---
 
@@ -338,8 +340,12 @@ make test           # Go 단위 및 통합 테스트 실행
 Multigravity가 첫 아이디어에서 지금의 멀티 플랫폼 컴패니언으로 성장하기까지 영감과 응원을 보내주고 직접 기여해 주신 커뮤니티와 동료분들께 깊이 감사드립니다:
 
 - **[@k7airos](https://github.com/k7airos) (아캉 / Akang · '자오자오지스 / 早早集市' 커뮤니티 운영자)**: Multigravity의 탄생 토대가 된 '早早集市' 기술 커뮤니티를 만들고 이끌어 주셔서 감사합니다. 2026년 9월 Antigravity와 AI 도구를 둘러싼 활발한 교류 속에서 첫 아이디어와 네이티브 프로토타입, 최초 오픈소스 공개가 이루어졌고, 초기 테스터들과 원격 네트워크 연결 방안을 함께 다듬어 나갔습니다. 아캉 님은 본 저장소의 첫 번째 커뮤니티 PR([#1](https://github.com/GHSaiMo/antigravity-mobile/pull/1))을 직접 제출하여 iOS 셀룰러 환경에서 Tailscale/VPN 엔드포인트로 자동 전환되도록 핵심 라우팅 문제도 해결해 주셨습니다.
-- **[@tuzkil](https://github.com/tuzkil) (BBB)**: 푸시 알림 E2EE와 멀티 노드 통합 허브(`mgy hub`)의 핵심 설계 아이디어를 제안해 주셨으며, Hub 아키텍처와 보안 경계에 대한 깊이 있는 감사 피드백([#54](https://github.com/GHSaiMo/antigravity-mobile/issues/54))에도 참여해 주셨습니다.
+- **[@tuzkil](https://github.com/tuzkil) (BBB)**: 초기 핵심 테스터이자 서포터로서 푸시 알림 E2EE와 멀티 노드 통합 허브(`mgy hub`)의 핵심 설계 아이디어를 제안해 주셨으며, Hub 아키텍처와 보안 경계에 대한 깊이 있는 감사 피드백([#54](https://github.com/GHSaiMo/antigravity-mobile/issues/54))에도 참여해 주셨습니다.
+- **[@SKBL5694](https://github.com/SKBL5694) (바이토우샹 / 白头像)**: 초기 핵심 서포터이자 공동 구축자로서 저장소 [#2](https://github.com/GHSaiMo/antigravity-mobile/pull/2)번 PR부터 꾸준히 함께하며 실사용 환경에서 다수의 크로스 플랫폼 심층 버그 분석([#126](https://github.com/GHSaiMo/antigravity-mobile/issues/126)–[#128](https://github.com/GHSaiMo/antigravity-mobile/issues/128))을 제공해 주셨고, iOS 긴 대화 입력 지연 근본 해결, 컴팩션 후 컨텍스트 복원(Post-Compact Rehydration) 강화 및 프로젝트별 범위 필터, 읽기 전용 Lifecycle Hooks 뷰어, iOS 알림 권한 동기화 및 라이브 액티비티 좀비 카드 개선 등 핵심 안정성 향상에 주도적으로 기여해 주셨습니다([#4](https://github.com/GHSaiMo/antigravity-mobile/pull/4), [#95](https://github.com/GHSaiMo/antigravity-mobile/pull/95)–[#100](https://github.com/GHSaiMo/antigravity-mobile/pull/100), [#220](https://github.com/GHSaiMo/antigravity-mobile/pull/220), [#222](https://github.com/GHSaiMo/antigravity-mobile/pull/222), [#235](https://github.com/GHSaiMo/antigravity-mobile/pull/235) 등).
+- **[@iamtmac](https://github.com/iamtmac) (39)**: 초기 핵심 테스터이자 서포터로서 2026년 11월부터 실환경 트러블슈팅에 참여해 모바일 플러그인 탭 크래시 수정과 Cockpit Tools v1.4 SQLite 계정 인덱스 호환([#5](https://github.com/GHSaiMo/antigravity-mobile/pull/5), [#6](https://github.com/GHSaiMo/antigravity-mobile/pull/6))을 기여해 주셨으며, 이후 Hub 데이터 레이스 및 노드 IP 마이그레이션 덮어쓰기 방지, Relay 탐색 정렬 일관성, 할당량 패널 캐시 정합성, Inspector 프로세스 비정상 판정, Windows 로그 로테이션 등 핵심 백엔드 경계 문제를 집중적으로 해결해 주셨습니다([#224](https://github.com/GHSaiMo/antigravity-mobile/pull/224)–[#229](https://github.com/GHSaiMo/antigravity-mobile/pull/229)).
 - **[@Miles0liu](https://github.com/Miles0liu) (바이야 / Baiya)**: 핵심 오픈소스 기여자로서 Multigravity 전 영역, 특히 **iOS 프런트엔드 UX와 인터랙션 디테일 완성도** 향상에 크게 기여해 주셨습니다 — 반투명 글래스 제자리 전체화면 입력창, 커서 기준 `@` 멘션 및 전송 직후 오작동 중지 방지 가드, 하단 스크롤 점프 버튼 오표시 수정, 대화별 권한 모드 개별 지정, 펼칠 때만 동작하는 단계/사고 과정 지연 번역, 120Hz 좌측 스와이프 정밀 타임스탬프 및 AI 응답 소요 시간 표시, 드래그 앤 드롭 대화 정렬, iOS 18+ 하위 호환, `@Observable` 렌더링 최적화, 자체 서명 빌드 파라미터화를 폭넓게 다듬어 주셨으며, 크로스 디바이스 로밍 초안 엔진, 커스텀 AI 어시스트 API, Desktop/Web 로컬라이제이션 및 Go 게이트웨이 동시성·보안·성능 강화에도 깊이 기여해 주셨습니다.
+
+또한 코드 기여, 버그 제보, 다국어 문서 개선 및 커뮤니티 피드백 공유로 Multigravity를 함께 키워 주시는 **[모든 오픈소스 기여자 여러분](https://github.com/GHSaiMo/antigravity-mobile/graphs/contributors)**께도 진심으로 감사드립니다.
 
 ---
 

@@ -6,6 +6,8 @@ import UserNotifications
 
 public enum SettingsInitialDestination: Hashable, Sendable {
     case hostUpdates(profileId: String? = nil)
+    case pairedHosts
+    case networkDiagnostics
 }
 
 public struct SettingsSheet: View {
@@ -69,6 +71,25 @@ public struct SettingsSheet: View {
         self.onUpstreamLaunched = onUpstreamLaunched
     }
     
+    private var pairedHostsDestinationView: some View {
+        PairedHostsSettingsView(
+            onAddGateway: {
+                if let onAddGateway {
+                    onAddGateway()
+                    dismiss()
+                } else {
+                    dismiss()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        NotificationCenter.default.post(name: .requestAddGatewayFromSettings, object: nil)
+                    }
+                }
+            },
+            onDismissSettings: {
+                dismiss()
+            }
+        )
+    }
+
     public var body: some View {
         NavigationStack(path: $navPath) {
             Form {
@@ -94,22 +115,7 @@ public struct SettingsSheet: View {
                 ) {
                     if canManageHosts {
                         NavigationLink {
-                            PairedHostsSettingsView(
-                                onAddGateway: {
-                                    if let onAddGateway {
-                                        onAddGateway()
-                                        dismiss()
-                                    } else {
-                                        dismiss()
-                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                                            NotificationCenter.default.post(name: .requestAddGatewayFromSettings, object: nil)
-                                        }
-                                    }
-                                },
-                                onDismissSettings: {
-                                    dismiss()
-                                }
-                            )
+                            pairedHostsDestinationView
                         } label: {
                             HStack(spacing: 8) {
                                 Text("已配对主机")
@@ -562,20 +568,7 @@ public struct SettingsSheet: View {
                                 .foregroundColor(.secondary)
                         }
                     } else if pushManager.authorizationStatus == .denied {
-                        Button {
-                            if let url = URL(string: UIApplication.openSettingsURLString) {
-                                UIApplication.shared.open(url)
-                            }
-                        } label: {
-                            HStack {
-                                Text("推送通知")
-                                    .foregroundColor(.primary)
-                                Spacer()
-                                Text("前往系统设置开启")
-                                    .font(.subheadline)
-                                    .foregroundColor(.indigo)
-                            }
-                        }
+                        SystemSettingsRedirectRow(title: "推送通知")
                     } else if pushManager.authorizationStatus == .notDetermined {
                         Button {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -603,19 +596,26 @@ public struct SettingsSheet: View {
                             }
                     }
 
-                    NavigationLink {
-                        LiveActivitySettingsView()
-                    } label: {
-                        HStack(spacing: 8) {
-                            Text("灵动岛与实时活动")
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.84)
-                                .layoutPriority(1)
-                            Spacer(minLength: 6)
-                            Text(settings.enableLiveActivities ? String(localized: "已启用") : String(localized: "已关闭"))
-                                .font(.subheadline)
-                                .foregroundColor(.secondary)
-                                .lineLimit(1)
+                    if PushPermissionSyncPolicy.shouldShowLiveActivitySystemSettingsPrompt(
+                        isDemoMode: settings.isDemoMode,
+                        systemEnabled: pushManager.liveActivityAuthorizationEnabled
+                    ) {
+                        SystemSettingsRedirectRow(title: "灵动岛与实时活动")
+                    } else {
+                        NavigationLink {
+                            LiveActivitySettingsView()
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text("灵动岛与实时活动")
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.84)
+                                    .layoutPriority(1)
+                                Spacer(minLength: 6)
+                                Text(settings.enableLiveActivities ? String(localized: "已启用") : String(localized: "已关闭"))
+                                    .font(.subheadline)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
                         }
                     }
 
@@ -1006,6 +1006,13 @@ public struct SettingsSheet: View {
                             if let gStatus { gatewayUpdateStatus = gStatus }
                         }
                     )
+                case .pairedHosts:
+                    pairedHostsDestinationView
+                case .networkDiagnostics:
+                    NetworkDiagnosticsSettingsView(
+                        linkMonitor: linkMonitor,
+                        onUpstreamLaunched: onUpstreamLaunched
+                    )
                 }
             }
         }
@@ -1013,7 +1020,13 @@ public struct SettingsSheet: View {
         .onAppear {
             if !hasAppliedInitialDestination, let dest = initialDestination {
                 hasAppliedInitialDestination = true
-                if settings.isPaired && !settings.isDemoMode {
+                let canOpenInitialDestination: Bool = switch dest {
+                case .networkDiagnostics:
+                    settings.isPaired
+                case .hostUpdates, .pairedHosts:
+                    settings.isPaired && !settings.isDemoMode
+                }
+                if canOpenInitialDestination {
                     navPath.append(dest)
                 }
             }
@@ -1078,6 +1091,7 @@ public struct SettingsSheet: View {
         }
         .task {
             DiagnosticLogStore.shared.setCurrentScreen("Settings")
+            ActivityManager.shared.reconcileActiveActivities()
             async let authRefresh: Void = pushManager.refreshAuthorizationStatus()
             if settings.isPaired && !settings.isDemoMode {
                 Task { @MainActor in
@@ -1179,6 +1193,7 @@ public struct SettingsSheet: View {
             gatewayUpdateStatus = nil
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            ActivityManager.shared.reconcileActiveActivities()
             Task {
                 await pushManager.refreshAuthorizationStatus()
             }
@@ -1422,7 +1437,7 @@ public struct SettingsSheet: View {
             && !settings.showHomeStatusFilterBar
             && !settings.showConversationBranchBadge
             && settings.weeklyPaceCursorEnabled
-            && !(gatewayStore.profiles.count > 1 && settings.showActiveHostAsHomeTitle)
+            && !settings.showActiveHostAsHomeTitle
         return isDefault ? String(localized: "默认") : String(localized: "自定义")
     }
 

@@ -357,7 +357,7 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 			continue
 		}
 		if h, ok := hierarchyCache[id]; ok {
-			if h.parentID != "" || h.depth > 0 {
+			if h.parentID != "" || h.depth > 0 || h.hiddenAlways || h.defaultCLIProject || h.hasSubagentOrScript {
 				hierarchyByID[id] = h
 			}
 			if cs.status == "CASCADE_RUN_STATUS_RUNNING" {
@@ -370,30 +370,38 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 	hierarchyMu.RUnlock()
 	if len(needHierarchy) > 0 {
 		EnrichSummariesHierarchyForDB(listCtx, p.getAntigravityDBPath(), needHierarchy)
+		hierarchyMu.RLock()
 		for id, m := range needHierarchy {
-			pid := extractSummaryParentID(m)
-			depth := summaryStepCount(m["nestingDepth"])
-			if pid != "" || depth > 0 {
-				hierarchyByID[id] = hierarchyMeta{parentID: pid, depth: depth}
+			h := hierarchyCache[id]
+			if h.parentID == "" {
+				h.parentID = extractSummaryParentID(m)
+			}
+			if h.depth == 0 {
+				h.depth = summaryStepCount(m["nestingDepth"])
+			}
+			if h.parentID != "" || h.depth > 0 || h.hiddenAlways || h.defaultCLIProject || h.hasSubagentOrScript {
+				hierarchyByID[id] = h
 			}
 		}
+		hierarchyMu.RUnlock()
 	}
 
 	// Build zombie-filtered ID set without mutating shared cached raw maps.
 	zombieCheck := make(map[string]map[string]interface{}, len(parsedEntries))
 	for id, cs := range parsedEntries {
-		if p.shouldHideCLITrajectoryMap(cs.data) {
-			continue
-		}
 		zombieCheck[id] = cs.data
 	}
 	if zombies := p.filterDeletedZombieSummaries(zombieCheck); len(zombies) > 0 {
 		p.evictExternallyDeletedCascades(zombies, false)
 	}
 
+	isCLIUpstream := p.isCLIUpstreamForVisibility()
+	annHomeCandidates := p.antigravityHomeCandidates()
+	annHomePrefix := candidatesCachePrefix(annHomeCandidates)
 	rawStatuses := make(map[string]string, len(zombieCheck))
 	rawModTimes := make(map[string]time.Time, len(zombieCheck))
 	subagentIDs := make(map[string]bool)
+	hiddenIDs := make(map[string]bool)
 	subagentParents := make(map[string]string)
 	subagentRoots := make(map[string]string)
 	sideParentByID := make(map[string]string)
@@ -412,7 +420,8 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 			rawModTimes[id] = cs.modTime
 		}
 		hMeta := hierarchyByID[id]
-		isSub := cs.isSubagent || hMeta.parentID != "" || hMeta.depth > 0
+		isNonSubBranch := cs.isSideQuestion || isKnownStandaloneCascade(id) || isStandaloneForkSummaryMap(cs.data)
+		isSub := !isNonSubBranch && (cs.isSubagent || hMeta.parentID != "" || hMeta.depth > 0 || hMeta.hasSubagentOrScript)
 		if isSub {
 			subagentIDs[id] = true
 			pid := cs.parentID
@@ -430,7 +439,24 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 				subagentRoots[id] = cs.rootID
 			}
 		}
-		if !IsCascadeDeletedOrEvicted(id) {
+		isHidden := false
+		if !cs.isSideQuestion {
+			if cs.isHiddenAlways || hMeta.hiddenAlways {
+				isHidden = true
+			} else if !isCLIUpstream && (cs.isDefaultCLISession || hMeta.defaultCLIProject) {
+				diskPID := ""
+				if cs.annProjectID == "" && !isCloudSummaryMap(cs.data) && !p.IsCloudCascade(id) && !p.IsRemoteControlCascade(id) {
+					diskPID = readAnnotationFieldsInDirsWithPrefix(annHomeCandidates, annHomePrefix, id).projectID
+				}
+				if isDefaultCLISessionWithOverrides(cs.isDefaultCLISession, hMeta.defaultCLIProject, cs.annProjectID, diskPID) {
+					isHidden = true
+				}
+			}
+		}
+		if isHidden {
+			hiddenIDs[id] = true
+		}
+		if !IsCascadeDeletedOrEvicted(id) && !isSub && !isHidden {
 			if !cs.archived {
 				rawPreset := cs.permissionPreset
 				if rawPreset == "" {
@@ -448,6 +474,12 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 	}
 	for pid, children := range snapshotSubagentLinks() {
 		for _, cid := range children {
+			if cs := parsedEntries[cid]; cs != nil && (cs.isSideQuestion || isStandaloneForkSummaryMap(cs.data)) {
+				continue
+			}
+			if isKnownStandaloneCascade(cid) || defaultBtwTracker.isSideQuestion(cid) {
+				continue
+			}
 			if subagentParents[cid] == "" {
 				subagentParents[cid] = pid
 			}
@@ -495,6 +527,7 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 		return ""
 	}
 
+	now := time.Now()
 	runningSubagentParents := make(map[string]bool)
 	waitingSubagentParents := make(map[string]bool)
 	subagentLatestModTime := make(map[string]time.Time)
@@ -510,10 +543,10 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 		if ancestor == "" {
 			continue
 		}
-		if waitingSteps, _ := cs.data["waitingSteps"].([]interface{}); len(waitingSteps) > 0 {
+		if waitingSteps, _ := cs.data["waitingSteps"].([]interface{}); len(waitingSteps) > 0 && isSubagentBusyFresh(cs.status, cs.modTime, now) {
 			waitingSubagentParents[ancestor] = true
 		}
-		if cs.status == "CASCADE_RUN_STATUS_RUNNING" {
+		if (cs.status == "CASCADE_RUN_STATUS_RUNNING" || cs.status == "CASCADE_RUN_STATUS_BUSY") && isSubagentBusyFresh(cs.status, cs.modTime, now) {
 			runningSubagentParents[ancestor] = true
 		}
 		if !cs.modTime.IsZero() {
@@ -523,7 +556,6 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 		}
 	}
 
-	annHomeCandidates := p.antigravityHomeCandidates()
 	// Keep active /teamwork root conversations marked as having running subagents even when
 	// every trajectory momentarily reports IDLE.
 	if len(subagentIDs) > 0 {
@@ -575,7 +607,20 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 	}
 	perIDGlobalGen := p.enrichedList.currentPerIDGen()
 	autoTitleEnabled := !isEnglishLangTag(langHint) && p.AIAssistPrefs().TitleTranslateEnabled && p.IsTranslationAvailable()
-	now := time.Now()
+	var (
+		autoTitleBypass    map[string]bool
+		titleBaselineIDs   map[string]bool
+		titleEnabledAt     time.Time
+		hasTitleEnabledAt  bool
+		gwTitleTargetLang  string
+	)
+	if autoTitleEnabled || (titleTransActive && reqTitleLang != "") {
+		autoTitleBypass, titleBaselineIDs, titleEnabledAt, hasTitleEnabledAt, gwTitleTargetLang =
+			p.collectAutoTitlePerIDBypass(zombieCheck, parsedEntries, now)
+	}
+	if titleTransActive && reqTitleLang != "" {
+		p.liveTextTranslator.ensureLoaded(liveTextCacheFilePath())
+	}
 
 	reusedPerID := make(map[string]*perIDEnrichedSummaryEntry, len(zombieCheck))
 	dirtySummaries := make(map[string]map[string]interface{})
@@ -596,7 +641,7 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 		isCloud := isCloudSummaryMap(cs.data) || p.IsCloudCascade(id)
 		h.flag(isCloud)
 
-		annFields := readAnnotationFieldsInDirs(annHomeCandidates, id)
+		annFields := readAnnotationFieldsInDirsWithPrefix(annHomeCandidates, annHomePrefix, id)
 		isArch := cs.archived
 		if !isArch && annFields.hasArchived && annFields.archived {
 			isArch = true
@@ -650,7 +695,7 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 				h.u8(0)
 			}
 
-			if sw := InspectSwarmCoordinatorForList(id, rawStatuses, rawModTimes); sw != nil && sw.HasSwarm {
+			if sw := InspectSwarmCoordinatorForListInDirs(annHomeCandidates, annHomePrefix, id, rawStatuses, rawModTimes); sw != nil && sw.HasSwarm {
 				h.u8(1)
 				h.num(sw.TotalMembers)
 				h.num(sw.WorkingCount)
@@ -695,11 +740,39 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 					}
 				}
 				if effTitle != "" {
-					if tr, hit := p.lookupLiveTextTranslation(liveTextKindStep, reqTitleLang, effTitle); hit {
+					if tr, hit := p.liveTextTranslator.lookupLoaded(liveTextKindStep, reqTitleLang, effTitle); hit {
+						h.u8(1)
 						h.str(tr)
-					} else if titleNeedsTranslation(effTitle, reqTitleLang) {
-						// Translation missing: fall through to dirty path so translation gets scheduled.
-						return 0, false
+					} else {
+						h.u8(0)
+						// Only force dirty-path scheduling when ApplyLiveSummaryTitleTranslationsForLang
+						// would actually schedule a new LLM translation for this conversation.
+						if hasTitleEnabledAt &&
+							!titleBaselineIDs[id] &&
+							isSummaryAfterEnabledAt(cs.data, titleEnabledAt) &&
+							(isRemoteControlMirrorSummary(cs.data) || p.IsRemoteControlCascade(id) || !strings.EqualFold(reqTitleLang, gwTitleTargetLang)) &&
+							titleNeedsTranslation(effTitle, reqTitleLang) {
+							return 0, false
+						}
+					}
+				}
+				if len(cs.sideTitles) > 0 {
+					sids := make([]string, 0, len(cs.sideTitles))
+					for sid := range cs.sideTitles {
+						sids = append(sids, sid)
+					}
+					sort.Strings(sids)
+					for _, sid := range sids {
+						st := cs.sideTitles[sid]
+						h.str(sid)
+						if st != "" && titleNeedsTranslation(st, reqTitleLang) {
+							if tr, hit := p.liveTextTranslator.lookupLoaded(liveTextKindStep, reqTitleLang, st); hit && tr != "" && tr != st {
+								h.u8(1)
+								h.str(tr)
+								continue
+							}
+						}
+						h.u8(0)
 					}
 				}
 			}
@@ -718,7 +791,7 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 
 	// Partition entries into O(1) per-ID cache hits vs O(|delta|) dirty entries to enrich.
 	for id := range zombieCheck {
-		if IsCascadeDeletedOrEvicted(id) || subagentIDs[id] {
+		if IsCascadeDeletedOrEvicted(id) || subagentIDs[id] || hiddenIDs[id] {
 			continue
 		}
 		cs := parsedEntries[id]
@@ -731,7 +804,7 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 			!runningSubagentParents[id] &&
 			!waitingSubagentParents[id] &&
 			subagentLatestModTime[id].IsZero() &&
-			!autoTitleEnabled
+			(!autoTitleEnabled || !autoTitleBypass[id])
 
 		if canTryPerID {
 			if enrichSig, okSig := computeEnrichSig(id, cs); okSig {
@@ -790,8 +863,29 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 	// For side-question branches whose parent hit perIDCache, pull parent's summary map from
 	// parsedEntries/dirtySummaries cleanly when inheriting parent title/workspace/projectId.
 	var summaries = dirtySummaries
-	sidecarProjectIDs := fetchSidecarProjectIDs()
-	resolveWorkspace := p.BuildWorkspaceResolver()
+	var (
+		sidecarProjectIDsLoaded bool
+		sidecarProjectIDs       map[string]bool
+		resolveWorkspaceLoaded  bool
+		resolveWorkspaceFn      func(projectID string, workspaceURIs []string, sourceMetadata map[string]interface{}) resolvedWorkspaceInfo
+	)
+	isSidecarProjectID := func(pid string) bool {
+		if pid == "" {
+			return false
+		}
+		if !sidecarProjectIDsLoaded {
+			sidecarProjectIDsLoaded = true
+			sidecarProjectIDs = fetchSidecarProjectIDs()
+		}
+		return sidecarProjectIDs[pid]
+	}
+	resolveWorkspace := func(projectID string, workspaceURIs []string, sourceMetadata map[string]interface{}) resolvedWorkspaceInfo {
+		if !resolveWorkspaceLoaded {
+			resolveWorkspaceLoaded = true
+			resolveWorkspaceFn = p.BuildWorkspaceResolver()
+		}
+		return resolveWorkspaceFn(projectID, workspaceURIs, sourceMetadata)
+	}
 	var (
 		fallbackProjectsLoaded bool
 		fallbackProjects       []ProjectItem
@@ -871,6 +965,7 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 	}
 
 	var keptSideQuestionIDs []string
+	var desktopSideForTranslate map[string]map[string]interface{}
 	var forkedStandaloneIDs []string
 	untitledIDs := make(map[string]bool)
 	rawTitlesForTranslate := make(map[string]rawSummaryTitles, len(summaries))
@@ -883,7 +978,7 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 			delete(summaries, id)
 			continue
 		}
-		if isSubagentTrajectoryMap(s, id) || subagentIDs[id] {
+		if isSubagentTrajectoryMap(s, id) || subagentIDs[id] || hiddenIDs[id] || isHiddenConversationMap(s, id) {
 			delete(summaries, id)
 			continue
 		}
@@ -891,6 +986,17 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 		isSideQ := isSideQuestionTrajectoryMap(s, id)
 		if isSideQ {
 			if !isApiClient || isWidgetLite {
+				if !isWidgetLite && autoTitleEnabled {
+					if desktopSideForTranslate == nil {
+						desktopSideForTranslate = make(map[string]map[string]interface{})
+					}
+					sCopy := shallowCopySummaryMap(s)
+					sCopy["isSideQuestion"] = true
+					if pid := sideParentByID[id]; pid != "" {
+						sCopy["branchParentId"] = pid
+					}
+					desktopSideForTranslate[id] = sCopy
+				}
 				delete(summaries, id)
 				continue
 			}
@@ -962,7 +1068,7 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 			}
 		}
 
-		annFields := readAnnotationFieldsInDirs(annHomeCandidates, id)
+		annFields := readAnnotationFieldsInDirsWithPrefix(annHomeCandidates, annHomePrefix, id)
 
 		// Backfill archived state from top-level archived flag or disk .pbtxt when upstream omits annotations.archived.
 		if ann, ok := s["annotations"].(map[string]interface{}); !ok || ann == nil || ann["archived"] == nil {
@@ -1174,7 +1280,7 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 			s["workspaceName"] = "Chat"
 		} else {
 			resolvedPID, resolvedWSName := wsRes.ProjectID, wsRes.WorkspaceName
-			if annPID == "" && (curPID == "" || curPID == "outside-of-project" || sidecarProjectIDs[curPID]) && len(wsURIs) > 0 {
+			if annPID == "" && (curPID == "" || curPID == "outside-of-project" || isSidecarProjectID(curPID)) && len(wsURIs) > 0 {
 				if resolvedPID == "" {
 					resolvedPID = lazyMatchProjectID(wsURIs)
 					if resolvedPID != "" && resolvedWSName == "" {
@@ -1370,7 +1476,10 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 
 	// Non-blocking auto-translation check for newly generated recent conversation titles.
 	if !isEnglishLangTag(langHint) && len(summaries) > 0 {
-		p.maybeAutoTranslateSummaries(summaries, rawTitlesForTranslate)
+		p.maybeAutoTranslateSummariesWithSideHints(summaries, rawTitlesForTranslate, sideParentByID, sideTitleByID)
+	}
+	if !isEnglishLangTag(langHint) && len(desktopSideForTranslate) > 0 {
+		p.maybeAutoTranslateSummariesWithSideHints(desktopSideForTranslate, nil, sideParentByID, sideTitleByID)
 	}
 	if len(summaries) > 0 {
 		p.ApplyLiveSummaryTitleTranslationsForLang(summaries, langHint)

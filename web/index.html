@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="color-scheme" content="light dark" />
   <link rel="manifest" href="/manifest-en.json" />
-  <script src="/js/boot.js?v=33"></script>
+  <script src="/js/boot.js?v=36"></script>
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f2f2f7" />
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f172a" />
   <meta name="theme-color" id="meta-theme-color" content="#0f172a" />
@@ -16,7 +16,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png?v=4" />
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=4" />
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=4" />
-  <link rel="stylesheet" href="/style.css?v=139" />
+  <link rel="stylesheet" href="/style.css?v=141" />
   <link rel="stylesheet" href="/js/vendor/katex/katex.min.css?v=1" data-mgy-katex-css="1" />
 </head>
 <body>
@@ -117,6 +117,21 @@
 
         <!-- iOS .searchable Search Bar -->
         <div class="ios-search-bar">
+          <button
+            type="button"
+            id="btn-home-quick-menu"
+            class="search-filter-circle-btn"
+            aria-label="列表展示"
+            data-i18n-aria="列表展示"
+            aria-haspopup="menu"
+            aria-expanded="false"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="4" y1="6" x2="20" y2="6"></line>
+              <line x1="7" y1="12" x2="17" y2="12"></line>
+              <line x1="10" y1="18" x2="14" y2="18"></line>
+            </svg>
+          </button>
           <div class="search-capsule">
             <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="11" cy="11" r="8"></circle>
@@ -1011,7 +1026,7 @@
                 <input type="checkbox" id="settings-wb-folder-collapse" class="ios-switch-input" />
               </label>
             </div>
-            <div class="settings-note" style="margin: 6px 4px 12px;" data-i18n="在首页长按或右键配额条，也可快速开关「列表分组」「状态筛选」与「分支标签」。">在首页长按或右键配额条，也可快速开关「列表分组」「状态筛选」与「分支标签」。</div>
+            <div class="settings-note" style="margin: 6px 4px 12px;" data-i18n="在首页点击搜索框左侧按钮，也可快速开关「列表分组」「状态筛选」「分支标签」或查看「已归档」。">在首页点击搜索框左侧按钮，也可快速开关「列表分组」「状态筛选」「分支标签」或查看「已归档」。</div>
           </div>
 
           <div id="settings-sub-chat-interface" class="hidden">
@@ -2698,37 +2713,37 @@
     </form>
   </dialog>
 
-  <script defer src="/js/i18n.js?v=76"></script>
+  <script defer src="/js/i18n.js?v=79"></script>
   <script defer src="/js/shared/mgy_dialog.js?v=5"></script>
   <script defer src="/js/shared/text_interactions.js?v=4"></script>
   <script defer src="/js/shared/browser_alerts.js?v=8"></script>
   <script defer src="/js/shared/events_bus.js?v=1"></script>
   <script defer src="/js/shared/turn_outline.js?v=8"></script>
-  <script defer src="/js/shared/ai_assist_extras.js?v=9"></script>
+  <script defer src="/js/shared/ai_assist_extras.js?v=10"></script>
   <script defer src="/js/shared/composer_extras.js?v=5"></script>
-  <script defer src="/js/shared/power_ux.js?v=4"></script>
+  <script defer src="/js/shared/power_ux.js?v=5"></script>
   <script defer src="/js/shared/ui_prefs_sync.js?v=14"></script>
-  <script defer src="/js/shared/drafts_sync.js?v=7"></script>
+  <script defer src="/js/shared/drafts_sync.js?v=8"></script>
   <script defer src="/js/e2ee.js?v=19"></script>
-  <script defer src="/js/error_diagnostics.js?v=15"></script>
-  <script defer src="/js/core.js?v=82"></script>
-  <script defer src="/js/nav.js?v=100"></script>
-  <script defer src="/js/wechat_archive.js?v=4"></script>
-  <script defer src="/js/chat.js?v=92"></script>
-  <script defer src="/js/actions.js?v=73"></script>
+  <script defer src="/js/error_diagnostics.js?v=16"></script>
+  <script defer src="/js/core.js?v=85"></script>
+  <script defer src="/js/nav.js?v=103"></script>
+  <script defer src="/js/wechat_archive.js?v=5"></script>
+  <script defer src="/js/chat.js?v=94"></script>
+  <script defer src="/js/actions.js?v=74"></script>
   <script defer src="/js/vendor/katex/katex.min.js?v=1"></script>
   <script defer src="/js/vendor/katex/mhchem.min.js?v=1"></script>
-  <script defer src="/js/media.js?v=64"></script>
+  <script defer src="/js/media.js?v=66"></script>
   <script defer src="/js/msgmenu.js?v=17"></script>
   <script defer src="/js/slash.js?v=12"></script>
-  <script defer src="/js/models.js?v=11"></script>
-  <script defer src="/js/subagents.js?v=8"></script>
+  <script defer src="/js/models.js?v=12"></script>
+  <script defer src="/js/subagents.js?v=9"></script>
   <script defer src="/js/swarm.js?v=17"></script>
-  <script defer src="/js/phase3.js?v=46"></script>
-  <script defer src="/js/v233.js?v=34"></script>
+  <script defer src="/js/phase3.js?v=48"></script>
+  <script defer src="/js/v233.js?v=35"></script>
   <script defer src="/js/push_channels.js?v=8"></script>
-  <script defer src="/js/guest_share_host.js?v=4"></script>
+  <script defer src="/js/guest_share_host.js?v=7"></script>
   <!-- init.js 必须最后加载：它在执行时就会调用 initApp()，依赖前面所有脚本里的函数 -->
-  <script defer src="/js/init.js?v=109"></script>
+  <script defer src="/js/init.js?v=112"></script>
 </body>
 </html>

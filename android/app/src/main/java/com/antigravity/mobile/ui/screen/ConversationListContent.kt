@@ -181,10 +181,16 @@ internal fun ConversationListContent(
     onSelectSortOrder: (String) -> Unit = {},
     groupConversationsByWorkspace: Boolean = false,
     onToggleGrouping: () -> Unit = {},
+    conversationGroupBy: com.antigravity.mobile.data.service.ConversationGroupBy = if (groupConversationsByWorkspace) com.antigravity.mobile.data.service.ConversationGroupBy.PROJECT else com.antigravity.mobile.data.service.ConversationGroupBy.NONE,
+    sortProjectFoldersByRecentActivity: Boolean = false,
+    onSelectGroupBy: ((com.antigravity.mobile.data.service.ConversationGroupBy) -> Unit)? = null,
+    onToggleSortProjectsByRecentActivity: (() -> Unit)? = null,
     showHomeStatusFilterBar: Boolean = false,
-    onToggleStatusFilterBar: () -> Unit = {},
     showConversationBranchBadge: Boolean = false,
-    onToggleBranchBadge: () -> Unit = {},
+    cardIconWorkspaceFilterEnabled: Boolean = true,
+    showActiveHostAsHomeTitle: Boolean = false,
+    onToggleShowActiveHostAsHomeTitle: () -> Unit = {},
+    onToggleWeeklyPaceCursor: () -> Unit = {},
     selectedStatusFilter: StatusQuickFilter = StatusQuickFilter.ALL,
     statusFilterCounts: StatusFilterCounts = StatusFilterCounts(),
     onSelectStatusFilter: (StatusQuickFilter) -> Unit = {},
@@ -226,6 +232,11 @@ internal fun ConversationListContent(
     onHeroLongPressOpened: () -> Unit,
     onSelectGatewayProfile: (GatewayProfile) -> Unit,
     onAddGateway: () -> Unit,
+    isDemoMode: Boolean = false,
+    onDemoConnectScan: () -> Unit = {},
+    onDemoOpenSetupGuide: () -> Unit = {},
+    onDemoManualPair: () -> Unit = {},
+    onDemoExit: () -> Unit = {},
     onQuotaTap: () -> Unit,
     onBackgroundTasksTap: () -> Unit,
     onRefresh: () -> Unit,
@@ -450,6 +461,19 @@ internal fun ConversationListContent(
             }
         }
 
+        // Demo Mode Ribbon (zero UI footprint for real paired users; gives Demo users a clear exit & pairing menu)
+        if (isDemoMode) {
+            item(key = "header_demo_ribbon", contentType = "header_demo_ribbon") {
+                DemoModeRibbonRow(
+                    onScan = onDemoConnectScan,
+                    onOpenSetupGuide = onDemoOpenSetupGuide,
+                    onManualPair = onDemoManualPair,
+                    onExitDemo = onDemoExit,
+                    modifier = Modifier.padding(bottom = 6.dp)
+                )
+            }
+        }
+
         // Quota Status Bar (scoped collector inside header item so quota refreshes never recompose home list)
         if (hasQuotaBar) {
             item(key = "header_quota", contentType = "header_quota") {
@@ -458,13 +482,10 @@ internal fun ConversationListContent(
                     selectedQuotaBucketFlow = selectedQuotaBucketFlow,
                     showWeeklyPaceCursorFlow = showWeeklyPaceCursorFlow,
                     linkSnapshot = linkSnapshot,
-                    showHomeStatusFilterBar = showHomeStatusFilterBar,
-                    groupConversationsByWorkspace = groupConversationsByWorkspace,
-                    showConversationBranchBadge = showConversationBranchBadge,
+                    showActiveHostAsHomeTitle = showActiveHostAsHomeTitle,
                     onQuotaTap = onQuotaTap,
-                    onToggleStatusFilterBar = onToggleStatusFilterBar,
-                    onToggleGrouping = onToggleGrouping,
-                    onToggleBranchBadge = onToggleBranchBadge
+                    onToggleShowActiveHostAsHomeTitle = onToggleShowActiveHostAsHomeTitle,
+                    onToggleWeeklyPaceCursor = onToggleWeeklyPaceCursor
                 )
             }
         }
@@ -621,7 +642,11 @@ internal fun ConversationListContent(
                             onBackgroundTasksTap = onBackgroundTasksTap,
                             onToggleAllCollapse = { onToggleAllFoldersCollapse(headerSections) },
                             onSelectSortOrder = onSelectSortOrder,
-                            onToggleGrouping = onToggleGrouping
+                            onToggleGrouping = onToggleGrouping,
+                            conversationGroupBy = conversationGroupBy,
+                            sortProjectFoldersByRecentActivity = sortProjectFoldersByRecentActivity,
+                            onSelectGroupBy = onSelectGroupBy,
+                            onToggleSortProjectsByRecentActivity = onToggleSortProjectsByRecentActivity
                         )
                     } else if (hasGlobalTasks) {
                         if (groupConversationsByWorkspace) {
@@ -841,12 +866,16 @@ internal fun ConversationListContent(
                                         )
                                     }
                                 },
-                                onWorkspaceTap = {
-                                    if (swipedConversationId != null) {
-                                        onSwipedConversationIdChange(null)
-                                    } else {
-                                        onWorkspaceTagTap(conversation)
+                                onWorkspaceTap = if (cardIconWorkspaceFilterEnabled) {
+                                    {
+                                        if (swipedConversationId != null) {
+                                            onSwipedConversationIdChange(null)
+                                        } else {
+                                            onWorkspaceTagTap(conversation)
+                                        }
                                     }
+                                } else {
+                                    null
                                 },
                                 onWorkspaceIconBoundsChanged = null,
                                 onLongClick = { onRename(conversation) },
@@ -1010,14 +1039,18 @@ internal fun ConversationListContent(
                                 )
                             }
                         },
-                        onWorkspaceTap = {
-                            if (swipedConversationId != null) {
-                                onSwipedConversationIdChange(null)
-                            } else {
-                                onWorkspaceTagTap(conversation)
+                        onWorkspaceTap = if (cardIconWorkspaceFilterEnabled) {
+                            {
+                                if (swipedConversationId != null) {
+                                    onSwipedConversationIdChange(null)
+                                } else {
+                                    onWorkspaceTagTap(conversation)
+                                }
                             }
+                        } else {
+                            null
                         },
-                        onWorkspaceIconBoundsChanged = if (isFirst) onFirstCardWorkspaceIconBoundsChanged else null,
+                        onWorkspaceIconBoundsChanged = if (isFirst && cardIconWorkspaceFilterEnabled) onFirstCardWorkspaceIconBoundsChanged else null,
                         onLongClick = { onRename(conversation) },
                         onDelete = {
                             onSwipedConversationIdChange(null)

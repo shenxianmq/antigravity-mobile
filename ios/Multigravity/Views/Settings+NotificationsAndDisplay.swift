@@ -558,30 +558,90 @@ private extension LiveActivitySummaryVisibility {
 
 // MARK: - 灵动岛与实时活动二级页
 
+/// Shared System Settings redirect row for Push Notifications and Live Activities.
+/// Keeps a single horizontal line when both title and CTA fit untruncated (e.g. CJK / wide widths),
+/// and automatically falls back to a clean two-line stack in longer locales (e.g. EN / DE / FR).
+struct SystemSettingsRedirectRow: View {
+    let title: LocalizedStringKey
+    let actionLabel: LocalizedStringKey
+
+    init(
+        title: LocalizedStringKey,
+        actionLabel: LocalizedStringKey = "前往系统设置开启"
+    ) {
+        self.title = title
+        self.actionLabel = actionLabel
+    }
+
+    var body: some View {
+        Button {
+            if let url = URL(string: UIApplication.openSettingsURLString) {
+                UIApplication.shared.open(url)
+            }
+        } label: {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    Text(title)
+                        .foregroundColor(.primary)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    Text(actionLabel)
+                        .font(.subheadline)
+                        .foregroundColor(.indigo)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .foregroundColor(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(actionLabel)
+                        .font(.subheadline)
+                        .foregroundColor(.indigo)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .contentShape(Rectangle())
+        }
+    }
+}
+
 struct LiveActivitySettingsView: View {
     @State private var settings = AppSettings.shared
     @State private var pushManager = PushNotificationManager.shared
 
     var body: some View {
+        let isSystemDisabled = PushPermissionSyncPolicy.shouldShowLiveActivitySystemSettingsPrompt(
+            isDemoMode: settings.isDemoMode,
+            systemEnabled: pushManager.liveActivityAuthorizationEnabled
+        )
+
         Form {
             Section(
                 footer: Text("在灵动岛和锁屏上显示任务进展及后台命令。")
             ) {
-                Toggle(isOn: $settings.enableLiveActivities) {
-                    Text("灵动岛与实时活动")
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.84)
-                }
-                .onChange(of: settings.enableLiveActivities) { _, enabled in
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    if !enabled {
-                        ActivityManager.shared.endAllActivities(finalStatus: "CANCELLED", dismissalPolicy: .immediate)
+                if isSystemDisabled {
+                    SystemSettingsRedirectRow(title: "灵动岛与实时活动")
+                } else {
+                    Toggle(isOn: $settings.enableLiveActivities) {
+                        Text("灵动岛与实时活动")
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.84)
                     }
-                    pushManager.syncPreferencesWithGateway()
+                    .onChange(of: settings.enableLiveActivities) { _, enabled in
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        if enabled {
+                            pushManager.syncAllTokensIfPaired(force: true)
+                        } else {
+                            ActivityManager.shared.endAllActivities(finalStatus: "CANCELLED", dismissalPolicy: .immediate)
+                            pushManager.syncPreferencesWithGateway()
+                        }
+                    }
                 }
             }
 
-            if settings.enableLiveActivities {
+            if !isSystemDisabled && settings.enableLiveActivities {
                 Section(
                     footer: Text(settings.liveActivitySummaryVisibility.footerDescription)
                 ) {
@@ -650,6 +710,12 @@ struct LiveActivitySettingsView: View {
         }
         .navigationTitle(String(localized: "灵动岛与实时活动"))
         .navigationBarTitleDisplayMode(.inline)
+        .task {
+            ActivityManager.shared.reconcileActiveActivities()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            ActivityManager.shared.reconcileActiveActivities()
+        }
     }
 }
 
@@ -939,19 +1005,15 @@ struct FilesAndStorageSettingsView: View {
 
 struct HomeListSettingsView: View {
     @State private var settings = AppSettings.shared
-    @State private var gatewayStore = GatewayProfileStore.shared
 
     var body: some View {
-        let isMultiHost = gatewayStore.profiles.count > 1 && !settings.isDemoMode
         Form {
             Section("标题与配额") {
-                if isMultiHost {
-                    settingsDisplayToggle(
-                        title: "首页大标题显示当前主机名",
-                        subtitle: "开启后，首页顶部大标题将直接显示当前活跃主机名称；仅保留 1 台主机时自动恢复为 Multigravity。",
-                        isOn: $settings.showActiveHostAsHomeTitle
-                    )
-                }
+                settingsDisplayToggle(
+                    title: "首页大标题显示当前主机名",
+                    subtitle: "开启后，首页顶部大标题将直接显示当前主机名称；关闭则显示 Multigravity。",
+                    isOn: $settings.showActiveHostAsHomeTitle
+                )
                 settingsDisplayToggle(
                     title: "配额条匀速刻度针",
                     subtitle: "在首页与配额条上显示时间均速基准刻度针",
@@ -961,7 +1023,7 @@ struct HomeListSettingsView: View {
 
             Section(
                 header: Text("列表展示"),
-                footer: Text("在首页长按配额条，也可快速开关「列表分组」「状态筛选」与「分支标签」。")
+                footer: Text("在首页点击搜索框左侧按钮，也可快速开关「列表分组」「状态筛选」「分支标签」「项目聚合」或查看「已归档」。")
             ) {
                 VStack(alignment: .leading, spacing: 4) {
                     Picker(String(localized: "列表分组"), selection: $settings.conversationGroupBy) {

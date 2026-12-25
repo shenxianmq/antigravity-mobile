@@ -3160,7 +3160,7 @@
     "分支标签": "Znacznik gałęzi",
     "在首页会话卡片上显示当前所属分支（如 main）": "Pokazuj znacznik bieżącej gałęzi Git (np. main) na kartach rozmów na ekranie głównym",
     "调整外观模式、字号缩放与语言，并按首页界面、对话界面与输入交互分别自定义体验。": "Dostosuj tryb wyglądu, rozmiar czcionki i język oraz osobno skonfiguruj Ekran główny, Widok czatu i Wprowadzanie.",
-    "在首页长按或右键配额条，也可快速开关「列表分组」「状态筛选」与「分支标签」。": "Przytrzymaj lub kliknij PPM pasek limitu na ekranie głównym, aby szybko przełączać „Grupowanie listy”, „Filtr statusu” i „Znacznik gałęzi”.",
+    "在首页点击搜索框左侧按钮，也可快速开关「列表分组」「状态筛选」「分支标签」或查看「已归档」。": "Dotknij przycisku po lewej stronie paska wyszukiwania na ekranie głównym, aby szybko przełączać „Grupowanie listy”, „Filtr statusu”, „Znacznik gałęzi” lub wyświetlić „Zarchiwizowane”.",
     "公网中继 24 小时流量已达上限": "Osiągnięto 24-godzinny limit ruchu publicznego Relay",
     "当前隧道或所在出口 IP 在过去 24 小时内通过免费公网中继传输的数据已触及防滥用硬顶，系统已临时限流保护节点。": "Ilość danych przesłanych przez darmowy publiczny Relay w ciągu ostatnich 24 godzin dla tego tunelu lub wyjściowego IP osiągnęła próg ochrony przed nadużyciami. Ruch został tymczasowo ograniczony dla ochrony węzłów.",
     "手机与电脑连入同一局域网 Wi-Fi 直连，完全不走公网中继流量": "Połącz telefon i komputer z tą samą siecią Wi-Fi LAN, aby uzyskać bezpośredni dostęp bez zużywania limitu publicznego Relay",
@@ -3378,10 +3378,11 @@
     "30 分钟": "30 min",
     "1 小时": "1 godz.",
     "2 小时 · 默认": "2h · Domyślnie",
+    "6 小时": "6 godz.",
     "AI 仍会记得本会话前文": "AI nadal pamięta wcześniejszy kontekst",
     "前面的消息不会展示给访客，但模型上下文仍包含历史对话。若前文含密码或密钥，建议新建对话后再分享。": "Wcześniejsze wiadomości są ukryte przed gościem, ale pozostają w kontekście modelu. Jeśli zawierają hasła lub klucze, rozpocznij nowy czat przed udostępnieniem.",
     "默认进入「请求审批」模式": "Domyślnie startuje w trybie zatwierdzania",
-    "本会话工具与终端操作将强制推到你的 App 确认；随时可切「仅围观」或「撤销」。": "Narzędzia i polecenia terminala wymagają zatwierdzenia w aplikacji; w każdej chwili możesz włączyć podgląd lub odwołać link.",
+    "本会话工具与终端操作将强制推到你的 App 确认；分享期间可点击顶部「审批协作」调整权限，或切「仅围观」「撤销」。": "Narzędzia i polecenia terminala wymagają zatwierdzenia w aplikacji; podczas udostępniania dotknij «Z zatwierdz.» u góry, aby zmienić uprawnienia, lub przełącz na «Podgląd» / «Cofnij».",
     "创建并复制链接": "Utwórz i skopiuj link",
     "创建分享失败": "Nie udało się utworzyć udostępniania",
     "已开启审批协作分享，链接已复制": "Włączono udostępnianie z zatwierdzaniem, link skopiowany",
@@ -3569,7 +3570,13 @@
     "在内置浏览器直接接管登录": "Zaloguj się we wbudowanej przeglądarce",
     "该认证使用电脑本机回调地址 (127.0.0.1 / localhost)。推荐直接在内置浏览器接管完成登录，或登录后将回调链接粘贴回此处转发给电脑端。": "To logowanie używa lokalnego adresu zwrotnego (127.0.0.1 / localhost). Zaloguj się we wbudowanej przeglądarce lub wklej poniżej link zwrotny, aby przekazać go na komputer.",
     "该认证使用电脑本机回调地址 (127.0.0.1 / localhost)。请在手机系统浏览器完成登录后，将回调链接粘贴回此处转发给电脑端。": "To logowanie używa lokalnego adresu zwrotnego (127.0.0.1 / localhost). Dokończ logowanie w przeglądarce telefonu, a następnie wklej poniżej link zwrotny, aby przekazać go na komputer.",
-    "仅代理电脑端白名单 localhost 开发端口（经既有 E2EE 隧道加密）。": "Przekierowuje tylko dozwolone porty deweloperskie localhost przez istniejący tunel E2EE."
+    "仅代理电脑端白名单 localhost 开发端口（经既有 E2EE 隧道加密）。": "Przekierowuje tylko dozwolone porty deweloperskie localhost przez istniejący tunel E2EE.",
+    "请求参数未通过网关校验": "Parametry żądania odrzucone przez Gateway",
+    "已连上电脑端 mgy 网关，但本次请求参数未通过网关本地校验（非 Antigravity 上游拒绝）。": "Połączono z Gateway mgy na komputerze, ale parametry żądania nie przeszły lokalnej walidacji Gateway (odrzucenie nie pochodzi z Antigravity).",
+    "该错误由电脑端 mgy 网关本地参数校验拦截，并非 Antigravity 服务端拒绝": "Ten błąd wynika z lokalnej walidacji parametrów w Gateway mgy, a nie z odrzucenia przez serwer Antigravity",
+    "请检查当前操作的参数、名称或表单内容是否合法，或在电脑端运行 mgy update 升级网关后重试": "Sprawdź, czy parametry, nazwa lub pola formularza są prawidłowe, albo uruchom mgy update na komputerze i spróbuj ponownie",
+    "可展开下方技术详情查看网关返回的具体错误码与说明": "Rozwiń Szczegóły techniczne poniżej, aby zobaczyć dokładny kod błędu i komunikat zwrócony przez Gateway",
+    "已归档": "Zarchiwizowane"
   },
   "rules": [
     [

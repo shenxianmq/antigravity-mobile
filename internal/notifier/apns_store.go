@@ -18,6 +18,7 @@ const (
 	maxStoredPushDevices       = 32
 	maxActivityTokensPerDevice = 20
 	liveActivityStartRunTTL    = 2 * time.Hour
+	liveActivityUpdateTokenTTL = 24 * time.Hour
 	apnsEnvProduction          = "production"
 	apnsEnvSandbox             = "sandbox"
 )
@@ -33,9 +34,10 @@ type PushDeviceRecord struct {
 	ActivityTokens        map[string]string `json:"activity_tokens,omitempty"` // cascadeID -> update token
 	ActivityUpdatedAt     map[string]int64  `json:"activity_updated_at,omitempty"`
 	ActivityStartedAt     map[string]int64  `json:"activity_started_at,omitempty"` // cascadeID -> push-to-start unix ts for active working run
-	NotificationsEnabled  bool              `json:"notifications_enabled"`
-	LiveActivitiesEnabled bool              `json:"live_activities_enabled"`
-	SoundComplete         string            `json:"sound_complete,omitempty"`
+	NotificationsEnabled      bool              `json:"notifications_enabled"`
+	LiveActivitiesEnabled     bool              `json:"live_activities_enabled"`
+	FCMSilentLiveEndSupported bool              `json:"fcm_silent_live_end_supported,omitempty"`
+	SoundComplete             string            `json:"sound_complete,omitempty"`
 	SoundAction           string            `json:"sound_action,omitempty"`
 	SoundError            string            `json:"sound_error,omitempty"`
 	Lang                  string            `json:"lang,omitempty"`
@@ -99,6 +101,14 @@ type PushDeviceStore struct {
 	mu       sync.RWMutex
 	filePath string
 	devices  map[string]*PushDeviceRecord
+	nowFunc  func() time.Time
+}
+
+func (s *PushDeviceStore) now() time.Time {
+	if s != nil && s.nowFunc != nil {
+		return s.nowFunc()
+	}
+	return time.Now()
 }
 
 // NewPushDeviceStore initializes a PushDeviceStore and loads existing entries from filePath if present.
@@ -107,6 +117,7 @@ func NewPushDeviceStore(filePath string) (*PushDeviceStore, error) {
 	s := &PushDeviceStore{
 		filePath: strings.TrimSpace(filePath),
 		devices:  make(map[string]*PushDeviceRecord),
+		nowFunc:  time.Now,
 	}
 	if s.filePath != "" {
 		if err := s.load(); err != nil && !os.IsNotExist(err) {
@@ -272,9 +283,10 @@ func (s *PushDeviceStore) UpsertLiveActivityToken(deviceID, platform, cascadeID,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	now := s.now()
 	rec := s.getOrCreateLocked(deviceID, platform, apnsEnv)
 	rec.ActivityTokens[cascadeID] = token
-	rec.ActivityUpdatedAt[cascadeID] = time.Now().Unix()
+	rec.ActivityUpdatedAt[cascadeID] = now.Unix()
 	for otherID, other := range s.devices {
 		if otherID != deviceID && other.ActivityTokens[cascadeID] == token {
 			delete(other.ActivityTokens, cascadeID)
@@ -285,22 +297,44 @@ func (s *PushDeviceStore) UpsertLiveActivityToken(deviceID, platform, cascadeID,
 			}
 		}
 	}
-	pruneActivityTokensLocked(rec)
-	rec.UpdatedAt = time.Now()
+	pruneActivityTokensLockedAt(rec, now)
+	rec.UpdatedAt = now
 	return s.saveLocked()
 }
 
-func pruneActivityTokensLocked(rec *PushDeviceRecord) {
+func isActivityTokenExpired(rec *PushDeviceRecord, cascadeID string, now time.Time) bool {
+	if rec == nil || rec.ActivityUpdatedAt == nil {
+		return false
+	}
+	ts := rec.ActivityUpdatedAt[cascadeID]
+	return ts > 0 && now.Sub(time.Unix(ts, 0)) >= liveActivityUpdateTokenTTL
+}
+
+func pruneActivityTokensLockedAt(rec *PushDeviceRecord, now time.Time) bool {
+	if rec == nil {
+		return false
+	}
+	pruned := false
+	cutoff := now.Add(-liveActivityUpdateTokenTTL).Unix()
 	if len(rec.ActivityStartedAt) > 0 {
-		cutoff := time.Now().Add(-24 * time.Hour).Unix()
 		for cid, ts := range rec.ActivityStartedAt {
-			if ts < cutoff {
+			if ts > 0 && ts < cutoff {
 				delete(rec.ActivityStartedAt, cid)
+				pruned = true
+			}
+		}
+	}
+	if len(rec.ActivityTokens) > 0 {
+		for cid := range rec.ActivityTokens {
+			if isActivityTokenExpired(rec, cid, now) {
+				delete(rec.ActivityTokens, cid)
+				delete(rec.ActivityUpdatedAt, cid)
+				pruned = true
 			}
 		}
 	}
 	if len(rec.ActivityTokens) <= maxActivityTokensPerDevice {
-		return
+		return pruned
 	}
 	type pair struct {
 		cid string
@@ -315,7 +349,38 @@ func pruneActivityTokensLocked(rec *PushDeviceRecord) {
 	for i := 0; i < excess; i++ {
 		delete(rec.ActivityTokens, items[i].cid)
 		delete(rec.ActivityUpdatedAt, items[i].cid)
+		pruned = true
 	}
+	return pruned
+}
+
+func pruneActivityTokensLocked(rec *PushDeviceRecord) {
+	pruneActivityTokensLockedAt(rec, time.Now())
+}
+
+// PruneExpiredActivityTokens removes expired Live Activity update tokens and start markers
+// across all stored devices and persists the store if any entries were removed.
+func (s *PushDeviceStore) PruneExpiredActivityTokens() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	prunedCount := 0
+	for _, rec := range s.devices {
+		before := len(rec.ActivityTokens) + len(rec.ActivityStartedAt)
+		if pruneActivityTokensLockedAt(rec, now) {
+			after := len(rec.ActivityTokens) + len(rec.ActivityStartedAt)
+			if diff := before - after; diff > 0 {
+				prunedCount += diff
+			} else {
+				prunedCount++
+			}
+			rec.UpdatedAt = now
+		}
+	}
+	if prunedCount > 0 {
+		_ = s.saveLocked()
+	}
+	return prunedCount
 }
 
 func normalizeSoundPreference(raw string) string {
@@ -540,12 +605,71 @@ func (s *PushDeviceStore) ListFCMTargets() []FCMAlertTarget {
 	return out
 }
 
+// UpdateFCMLiveActivitiesPreference records an Android device's Live Updates opt-in toggle
+// and marks the client as supporting silent end_live_activity FCM payloads (Android v1.4.0+).
+// Older Android clients (<= v1.3.9) never send live_activities_enabled and do not recognize
+// silent end_live_activity actions, so keeping FCMSilentLiveEndSupported=false prevents them
+// from displaying blank fallback notification banners.
+func (s *PushDeviceStore) UpdateFCMLiveActivitiesPreference(deviceID string, liveEnabled *bool) error {
+	deviceID = strings.TrimSpace(deviceID)
+	if deviceID == "" || liveEnabled == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.devices[deviceID]
+	if !ok {
+		return nil
+	}
+	rec.LiveActivitiesEnabled = *liveEnabled
+	rec.FCMSilentLiveEndSupported = true
+	rec.UpdatedAt = time.Now()
+	return s.saveLocked()
+}
+
+// ListFCMLiveTargets returns all Android devices with an active FCM token, Live Updates enabled,
+// and explicit silent live-end capability (Android v1.4.0+), independent of the loud push toggle.
+func (s *PushDeviceStore) ListFCMLiveTargets() []FCMAlertTarget {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []FCMAlertTarget
+	for _, rec := range s.devices {
+		if rec.LiveActivitiesEnabled && rec.FCMSilentLiveEndSupported && rec.FCMDeviceToken != "" {
+			out = append(out, FCMAlertTarget{
+				DeviceID:         rec.DeviceID,
+				Token:            rec.FCMDeviceToken,
+				SoundComplete:    rec.SoundComplete,
+				SoundAction:      rec.SoundAction,
+				SoundError:       rec.SoundError,
+				Lang:             i18n.NormalizeLang(rec.Lang),
+				RawLocale:        rec.RawLocale,
+				ShowGatewayLabel: rec.ShowGatewayLabel,
+				GatewayLabel:     rec.GatewayLabel,
+			})
+		}
+	}
+	return out
+}
+
 // HasFCMTargets reports whether at least one Android device is subscribed to FCM notifications.
 func (s *PushDeviceStore) HasFCMTargets() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, rec := range s.devices {
 		if rec.NotificationsEnabled && rec.FCMDeviceToken != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// HasFCMLiveTargets reports whether at least one Android device has an FCM token with Live Updates
+// enabled and supports silent live-end payloads.
+func (s *PushDeviceStore) HasFCMLiveTargets() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, rec := range s.devices {
+		if rec.LiveActivitiesEnabled && rec.FCMSilentLiveEndSupported && rec.FCMDeviceToken != "" {
 			return true
 		}
 	}
@@ -577,8 +701,63 @@ func (s *PushDeviceStore) RemoveLiveActivityToken(deviceID, cascadeID string) {
 	}
 	delete(rec.ActivityTokens, cascadeID)
 	delete(rec.ActivityUpdatedAt, cascadeID)
-	rec.UpdatedAt = time.Now()
+	rec.UpdatedAt = s.now()
 	_ = s.saveLocked()
+}
+
+// GetLiveActivityToken returns the active, non-expired Live Activity update target for (deviceID, cascadeID).
+func (s *PushDeviceStore) GetLiveActivityToken(deviceID, cascadeID string) (APNsLiveActivityTarget, bool) {
+	deviceID = strings.TrimSpace(deviceID)
+	cascadeID = strings.TrimSpace(cascadeID)
+	if deviceID == "" || cascadeID == "" {
+		return APNsLiveActivityTarget{}, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rec, ok := s.devices[deviceID]
+	if !ok || !rec.LiveActivitiesEnabled {
+		return APNsLiveActivityTarget{}, false
+	}
+	tok := rec.ActivityTokens[cascadeID]
+	if tok == "" || isActivityTokenExpired(rec, cascadeID, s.now()) {
+		return APNsLiveActivityTarget{}, false
+	}
+	return APNsLiveActivityTarget{
+		DeviceID:         rec.DeviceID,
+		CascadeID:        cascadeID,
+		Token:            tok,
+		Env:              normalizeAPNSEnv(rec.APNSEnv),
+		Lang:             i18n.NormalizeLang(rec.Lang),
+		RawLocale:        rec.RawLocale,
+		ShowGatewayLabel: rec.ShowGatewayLabel,
+		GatewayLabel:     rec.GatewayLabel,
+		IsStart:          false,
+	}, true
+}
+
+// RemoveLiveActivityTokenIfMatch deletes the Live Activity update token for (deviceID, cascadeID)
+// only if it still matches expectedToken, preventing races against a freshly rotated token.
+func (s *PushDeviceStore) RemoveLiveActivityTokenIfMatch(deviceID, cascadeID, expectedToken string) bool {
+	deviceID = strings.TrimSpace(deviceID)
+	cascadeID = strings.TrimSpace(cascadeID)
+	expectedToken = strings.TrimSpace(expectedToken)
+	if deviceID == "" || cascadeID == "" || expectedToken == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.devices[deviceID]
+	if !ok || rec.ActivityTokens == nil {
+		return false
+	}
+	if rec.ActivityTokens[cascadeID] != expectedToken {
+		return false
+	}
+	delete(rec.ActivityTokens, cascadeID)
+	delete(rec.ActivityUpdatedAt, cascadeID)
+	rec.UpdatedAt = s.now()
+	_ = s.saveLocked()
+	return true
 }
 
 // MarkLiveActivityStarted persists that a Push-to-Start was sent for (deviceID, cascadeID)
@@ -593,9 +772,10 @@ func (s *PushDeviceStore) MarkLiveActivityStarted(deviceID, cascadeID string, at
 	if rec.ActivityStartedAt == nil {
 		rec.ActivityStartedAt = make(map[string]int64)
 	}
+	now := s.now()
 	rec.ActivityStartedAt[cascadeID] = at.Unix()
-	pruneActivityTokensLocked(rec)
-	rec.UpdatedAt = time.Now()
+	pruneActivityTokensLockedAt(rec, now)
+	rec.UpdatedAt = now
 	_ = s.saveLocked()
 }
 
@@ -635,12 +815,16 @@ func (s *PushDeviceStore) ClearLiveActivityStartedForCascade(cascadeID string) {
 	}
 }
 
-// HasLiveActivityStateForCascade reports whether any device holds an update token or active Push-to-Start marker for cascadeID.
+// HasLiveActivityStateForCascade reports whether any device holds a non-expired update token or active Push-to-Start marker for cascadeID.
 func (s *PushDeviceStore) HasLiveActivityStateForCascade(cascadeID string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	storeNow := s.now()
 	for _, rec := range s.devices {
-		if rec.ActivityTokens[cascadeID] != "" || rec.ActivityStartedAt[cascadeID] > 0 {
+		if tok := rec.ActivityTokens[cascadeID]; tok != "" && !isActivityTokenExpired(rec, cascadeID, storeNow) {
+			return true
+		}
+		if startedTs := rec.ActivityStartedAt[cascadeID]; startedTs > 0 && storeNow.Sub(time.Unix(startedTs, 0)) < liveActivityUpdateTokenTTL {
 			return true
 		}
 	}
@@ -732,13 +916,20 @@ func (s *PushDeviceStore) ListAlertTargets() []APNsAlertTarget {
 // otherwise, if the device has a push-to-start token and includeStart is true (and no active run start was already sent),
 // it returns the start target (IsStart=true).
 func (s *PushDeviceStore) ListLiveActivityTargets(cascadeID string, includeStart bool) []APNsLiveActivityTarget {
-	return s.ListLiveActivityTargetsAt(cascadeID, includeStart, time.Now())
+	return s.ListLiveActivityTargetsAt(cascadeID, includeStart, s.now())
 }
 
-// ListLiveActivityTargetsAt behaves like ListLiveActivityTargets using an explicit reference clock.
+// ListLiveActivityTargetsAt behaves like ListLiveActivityTargets using an explicit reference clock
+// for ActivityStartedAt (which callers stamp via MarkLiveActivityStarted), while evaluating
+// ActivityTokens TTL against s.now() (the same clock UpsertLiveActivityToken uses to stamp ActivityUpdatedAt).
 func (s *PushDeviceStore) ListLiveActivityTargetsAt(cascadeID string, includeStart bool, now time.Time) []APNsLiveActivityTarget {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	storeNow := s.now()
+	refNow := now
+	if refNow.IsZero() {
+		refNow = storeNow
+	}
 	var out []APNsLiveActivityTarget
 	for _, rec := range s.devices {
 		if !rec.LiveActivitiesEnabled {
@@ -746,7 +937,7 @@ func (s *PushDeviceStore) ListLiveActivityTargetsAt(cascadeID string, includeSta
 		}
 		env := normalizeAPNSEnv(rec.APNSEnv)
 		lang := i18n.NormalizeLang(rec.Lang)
-		if tok := rec.ActivityTokens[cascadeID]; tok != "" {
+		if tok := rec.ActivityTokens[cascadeID]; tok != "" && !isActivityTokenExpired(rec, cascadeID, storeNow) {
 			out = append(out, APNsLiveActivityTarget{
 				DeviceID:         rec.DeviceID,
 				CascadeID:        cascadeID,
@@ -759,7 +950,7 @@ func (s *PushDeviceStore) ListLiveActivityTargetsAt(cascadeID string, includeSta
 				IsStart:          false,
 			})
 		} else if includeStart && rec.PushToStartToken != "" {
-			if startedTs := rec.ActivityStartedAt[cascadeID]; startedTs > 0 && now.Sub(time.Unix(startedTs, 0)) < liveActivityStartRunTTL {
+			if startedTs := rec.ActivityStartedAt[cascadeID]; startedTs > 0 && refNow.Sub(time.Unix(startedTs, 0)) < liveActivityStartRunTTL {
 				continue
 			}
 			out = append(out, APNsLiveActivityTarget{
@@ -794,12 +985,18 @@ func (s *PushDeviceStore) HasAlertTargets() bool {
 func (s *PushDeviceStore) HasLiveActivityTargets() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	storeNow := s.now()
 	for _, rec := range s.devices {
 		if !rec.LiveActivitiesEnabled {
 			continue
 		}
-		if rec.PushToStartToken != "" || len(rec.ActivityTokens) > 0 {
+		if rec.PushToStartToken != "" {
 			return true
+		}
+		for cid, tok := range rec.ActivityTokens {
+			if tok != "" && !isActivityTokenExpired(rec, cid, storeNow) {
+				return true
+			}
 		}
 	}
 	return false
@@ -832,6 +1029,8 @@ func (s *PushDeviceStore) load() error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := s.now()
+	prunedAny := false
 	s.devices = make(map[string]*PushDeviceRecord, len(list))
 	for _, rec := range list {
 		if rec == nil || rec.DeviceID == "" {
@@ -846,7 +1045,16 @@ func (s *PushDeviceStore) load() error {
 		if rec.ActivityStartedAt == nil {
 			rec.ActivityStartedAt = make(map[string]int64)
 		}
+		if pruneActivityTokensLockedAt(rec, now) {
+			rec.UpdatedAt = now
+			prunedAny = true
+		}
 		s.devices[rec.DeviceID] = rec
+	}
+	if prunedAny && s.filePath != "" {
+		if err := s.saveLocked(); err != nil {
+			slog.Warn("[PushStore] failed to persist pruned expired activity tokens on load", "path", s.filePath, "err", err)
+		}
 	}
 	return nil
 }

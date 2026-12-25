@@ -146,11 +146,26 @@ func summaryInt(s map[string]interface{}, key string) int {
 	}
 }
 
+// isStandaloneForkSummaryMap reports whether a summary map represents a standalone forked or
+// promoted conversation (Desktop forkParentConversationId or negative forkStepIndex branch).
+func isStandaloneForkSummaryMap(s map[string]interface{}) bool {
+	if s == nil {
+		return false
+	}
+	if fp, _ := s["forkParentConversationId"].(string); strings.TrimSpace(fp) != "" {
+		return true
+	}
+	if bp, _ := s["branchParentId"].(string); strings.TrimSpace(bp) != "" && summaryInt(s, "forkStepIndex") < 0 {
+		return true
+	}
+	return false
+}
+
 func isSummarySubagentMap(s map[string]interface{}) bool {
 	if s == nil {
 		return false
 	}
-	if summaryBool(s, "isSideQuestion") {
+	if summaryBool(s, "isSideQuestion") || isStandaloneForkSummaryMap(s) {
 		return false
 	}
 	if summaryBool(s, "isSubagent") {
@@ -217,7 +232,7 @@ func ComputeCanonicalSummaryState(s map[string]interface{}, queuedCount int, now
 	}
 
 	isArchived := isSummaryArchivedMap(s)
-	isSubagent := isSummarySubagentMap(s)
+	isSubagent := isSummarySubagentMap(s) || isHiddenConversationMap(s, "")
 	isSideQuestion := summaryBool(s, "isSideQuestion")
 
 	rawStatus, _ := s["status"].(string)
@@ -241,6 +256,7 @@ func ComputeCanonicalSummaryState(s map[string]interface{}, queuedCount int, now
 
 	isWorking := st == "CASCADE_RUN_STATUS_RUNNING" ||
 		st == "RUNNING" ||
+		st == "CASCADE_RUN_STATUS_BUSY" ||
 		st == "CASCADE_RUN_STATUS_TASK_RUNNING" ||
 		hasRunningTasks ||
 		hasRunningSubagents ||

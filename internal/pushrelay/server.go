@@ -3,6 +3,8 @@ package pushrelay
 import (
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -32,6 +34,41 @@ var (
 	safeFCMDataKeyRe  = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 	safeCollapseKeyRe = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
 )
+
+const maxRawCollapseIDBytes = 256
+
+func hasControlChar(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeAPNsCollapseID validates and normalizes an optional APNs collapse_id.
+// Control characters (CR/LF/NUL/etc.) and oversized payloads (>256 bytes) are rejected
+// with ok=false (HTTP 400) to block header injection. Valid keys matching safeCollapseKeyRe
+// pass through unchanged; benign printable legacy keys (e.g. <=v1.3.8 gateways forwarding
+// slash/space/Unicode/>64-byte IDs) are deterministically hashed to "norm-<32hex>" so the
+// push still coalesces at APNs and legacy gateways exit EndSession 4xx retry loops cleanly.
+func normalizeAPNsCollapseID(raw string) (string, bool) {
+	if hasControlChar(raw) {
+		return "", false
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", true
+	}
+	if len(trimmed) > maxRawCollapseIDBytes {
+		return "", false
+	}
+	if safeCollapseKeyRe.MatchString(trimmed) {
+		return trimmed, true
+	}
+	sum := sha256.Sum256([]byte(trimmed))
+	return "norm-" + hex.EncodeToString(sum[:16]), true
+}
 
 // defaultCloudflareCIDRs lists Cloudflare's published edge proxy IPv4/IPv6 ranges so
 // CF-Connecting-IP is trusted only when the TCP peer is actually Cloudflare or listed
@@ -138,6 +175,9 @@ func NewServer(cfg Config) (*Server, error) {
 					Timeout:   5 * time.Second,
 					KeepAlive: 30 * time.Second,
 				}).DialContext,
+				TLSClientConfig: &tls.Config{
+					MinVersion: tls.VersionTLS12,
+				},
 				ForceAttemptHTTP2:     true,
 				MaxIdleConns:          64,
 				MaxIdleConnsPerHost:   32,
@@ -306,9 +346,11 @@ func (s *Server) isTrustedProxyPeer(remoteAddr string) bool {
 
 func (s *Server) extractClientIP(r *http.Request) string {
 	if s.isTrustedProxyPeer(r.RemoteAddr) && strings.TrimSpace(r.Header.Get("CF-Ray")) != "" {
-		if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
-			if parsed := net.ParseIP(strings.Trim(cf, "[]")); parsed != nil {
-				return parsed.String()
+		if vals := r.Header.Values("CF-Connecting-IP"); len(vals) == 1 {
+			if cf := strings.TrimSpace(vals[0]); cf != "" {
+				if parsed := net.ParseIP(strings.Trim(cf, "[]")); parsed != nil {
+					return parsed.String()
+				}
 			}
 		}
 	}
@@ -320,11 +362,14 @@ func (s *Server) extractClientIP(r *http.Request) string {
 }
 
 func isSafePushTargetURL(raw string) bool {
+	if hasControlChar(raw) {
+		return false
+	}
 	u := strings.TrimSpace(raw)
 	if u == "" || len(u) > 512 {
 		return false
 	}
-	if strings.ContainsAny(u, "\r\n\t\\") || strings.Contains(u, "..") {
+	if strings.ContainsRune(u, '\\') || strings.Contains(u, "..") {
 		return false
 	}
 	if strings.HasPrefix(u, "/") {
@@ -385,8 +430,8 @@ func (s *Server) handleAPNsAlert(w http.ResponseWriter, r *http.Request, rawBody
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "disallowed topic_suffix"}, nil)
 		return
 	}
-	collapseID := strings.TrimSpace(body.CollapseID)
-	if collapseID != "" && !safeCollapseKeyRe.MatchString(collapseID) {
+	collapseID, ok := normalizeAPNsCollapseID(body.CollapseID)
+	if !ok {
 		markResponseErrorReason(w, "local", "invalid_collapse_id")
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid collapse_id"}, nil)
 		return
@@ -535,8 +580,8 @@ func (s *Server) handleAPNsBackground(w http.ResponseWriter, r *http.Request, ra
 	if len(bgCascadeID) > 128 {
 		bgCascadeID = bgCascadeID[:128]
 	}
-	bgCollapseID := strings.TrimSpace(body.CollapseID)
-	if bgCollapseID != "" && !safeCollapseKeyRe.MatchString(bgCollapseID) {
+	bgCollapseID, ok := normalizeAPNsCollapseID(body.CollapseID)
+	if !ok {
 		markResponseErrorReason(w, "local", "invalid_collapse_id")
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid collapse_id"}, nil)
 		return
@@ -662,8 +707,9 @@ func (s *Server) handleAPNsLiveActivity(w http.ResponseWriter, r *http.Request, 
 	}
 	laCollapseID := ""
 	if event != "start" {
-		laCollapseID = strings.TrimSpace(body.CollapseID)
-		if laCollapseID != "" && !safeCollapseKeyRe.MatchString(laCollapseID) {
+		var cidOK bool
+		laCollapseID, cidOK = normalizeAPNsCollapseID(body.CollapseID)
+		if !cidOK {
 			markResponseErrorReason(w, "local", "invalid_collapse_id")
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid collapse_id"}, nil)
 			return

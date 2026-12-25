@@ -128,7 +128,7 @@ func pruneHierarchyCacheLocked() {
 		return
 	}
 	for cid, meta := range hierarchyCache {
-		if IsDeletedCascade(cid) || meta.parentID == "" {
+		if IsDeletedCascade(cid) || (meta.parentID == "" && !meta.hiddenAlways && !meta.defaultCLIProject && !meta.hasSubagentOrScript) {
 			delete(hierarchyCache, cid)
 			if len(hierarchyCache) <= maxHierarchyCacheEntries*3/4 {
 				return
@@ -144,8 +144,11 @@ func pruneHierarchyCacheLocked() {
 }
 
 type hierarchyMeta struct {
-	parentID string
-	depth    int
+	parentID            string
+	depth               int
+	hiddenAlways        bool
+	defaultCLIProject   bool
+	hasSubagentOrScript bool
 }
 
 type sqliteDBStampKey struct {
@@ -1294,9 +1297,14 @@ def open_db(path):
 
 conn = open_db(db_path)
 cur = conn.cursor()
-sql = '''
+cur.execute("PRAGMA table_info(conversation_summaries)")
+cols = {row[1] for row in cur.fetchall()}
+src_expr = "COALESCE(source, '')" if "source" in cols else "''"
+pid_expr = "COALESCE(project_id, '')" if "project_id" in cols else "''"
+sql = f'''
 SELECT conversation_id, title, preview, step_count, last_modified_time, 
-       workspace_uris, status, parent_conversation_id, nesting_depth
+       workspace_uris, status, parent_conversation_id, nesting_depth,
+       {src_expr}, {pid_expr}
 FROM conversation_summaries
 ORDER BY last_modified_time DESC
 '''
@@ -1304,7 +1312,7 @@ cur.execute(sql)
 rows = cur.fetchall()
 summaries = {}
 for r in rows:
-    cid, title, preview, step_count, mod_time, ws_uris, status, parent_id, depth = r
+    cid, title, preview, step_count, mod_time, ws_uris, status, parent_id, depth, source, project_id = r
     status_str = "CASCADE_RUN_STATUS_COMPLETED"
     if status == "running" or status == "CASCADE_RUN_STATUS_RUNNING":
         status_str = "CASCADE_RUN_STATUS_RUNNING"
@@ -1323,7 +1331,7 @@ for r in rows:
             if isinstance(ws_uris, str) and ws_uris.strip():
                 parsed_ws = [ws_uris.strip()]
 
-    summaries[cid] = {
+    entry = {
         "cascadeId": cid,
         "status": status_str,
         "lastModifiedTime": str(mod_time) if mod_time else "",
@@ -1340,6 +1348,11 @@ for r in rows:
             }
         }
     }
+    if source:
+        entry["source"] = str(source).strip()
+    if project_id:
+        entry["trajectoryMetadata"] = {"projectId": str(project_id).strip()}
+    summaries[cid] = entry
 sys.stdout.buffer.write(json.dumps(summaries, ensure_ascii=False).encode('utf-8'))
 `
 
@@ -1475,7 +1488,13 @@ func seedHierarchyCacheFromSummaries(summaries map[string]map[string]interface{}
 				pruneHierarchyCacheLocked()
 			}
 		}
-		hierarchyCache[cid] = hierarchyMeta{parentID: pid, depth: depth}
+		hierarchyCache[cid] = hierarchyMeta{
+			parentID:            pid,
+			depth:               depth,
+			hiddenAlways:        isHiddenConversationMap(s, cid),
+			defaultCLIProject:   isDefaultCLISessionMap(s, cid),
+			hasSubagentOrScript: isSubagentTrajectoryMap(s, cid),
+		}
 		if pid != "" {
 			registerSubagentLink(pid, cid)
 		}
@@ -1612,9 +1631,13 @@ func EnrichSummariesHierarchyForDB(ctx context.Context, dbPath string, summaries
 		if pureRows, pureErr := readConversationSummariesPureGo(dbPath); pureErr == nil {
 			res = make(map[string]hierarchyMeta, len(pureRows))
 			for _, r := range pureRows {
+				hiddenAlways, defaultCLI, hasSub := classifyPureSummaryRowVisibility(r)
 				res[r.ConversationID] = hierarchyMeta{
-					parentID: r.ParentConversationID,
-					depth:    r.NestingDepth,
+					parentID:            r.ParentConversationID,
+					depth:               r.NestingDepth,
+					hiddenAlways:        hiddenAlways,
+					defaultCLIProject:   defaultCLI,
+					hasSubagentOrScript: hasSub,
 				}
 				if r.ParentConversationID != "" {
 					registerSubagentLink(r.ParentConversationID, r.ConversationID)
@@ -1625,8 +1648,10 @@ func EnrichSummariesHierarchyForDB(ctx context.Context, dbPath string, summaries
 			res = make(map[string]hierarchyMeta, len(rows))
 			for _, r := range rows {
 				res[r.ConversationID] = hierarchyMeta{
-					parentID: r.ParentConversationID,
-					depth:    r.NestingDepth,
+					parentID:          r.ParentConversationID,
+					depth:             r.NestingDepth,
+					hiddenAlways:      isSubagentSourceValue(r.Source),
+					defaultCLIProject: strings.TrimSpace(r.ProjectID) == defaultCLIProjectID,
 				}
 				if r.ParentConversationID != "" {
 					registerSubagentLink(r.ParentConversationID, r.ConversationID)
@@ -1648,7 +1673,13 @@ func EnrichSummariesHierarchyForDB(ctx context.Context, dbPath string, summaries
 				case float64:
 					depth = int(d)
 				}
-				res[cid] = hierarchyMeta{parentID: pid, depth: depth}
+				res[cid] = hierarchyMeta{
+					parentID:            pid,
+					depth:               depth,
+					hiddenAlways:        isHiddenConversationMap(loc, cid),
+					defaultCLIProject:   isDefaultCLISessionMap(loc, cid),
+					hasSubagentOrScript: isSubagentTrajectoryMap(loc, cid),
+				}
 				if pid != "" {
 					registerSubagentLink(pid, cid)
 				}
@@ -1735,6 +1766,93 @@ type sqliteHierarchyRow struct {
 	ConversationID       string `json:"conversation_id"`
 	ParentConversationID string `json:"parent_conversation_id"`
 	NestingDepth         int    `json:"nesting_depth"`
+	Source               string `json:"source"`
+	ProjectID            string `json:"project_id"`
+}
+
+// snapshotLocalVisibilityMeta returns cached hierarchy/visibility metadata for dbPath,
+// refreshing via singleflight + pure-Go SQLite scan only when the DB+WAL stamp changes.
+func snapshotLocalVisibilityMeta(dbPath string) map[string]hierarchyMeta {
+	if strings.TrimSpace(dbPath) == "" {
+		return nil
+	}
+	curStampVal, hasStampVal := readSQLiteDBStampKey(dbPath)
+	if hasStampVal {
+		hierarchyMu.RLock()
+		if hierarchyDBStamp != "" {
+			if prevVal, ok := hierarchyDBStampByPath[dbPath]; ok && curStampVal == prevVal {
+				cp := make(map[string]hierarchyMeta, len(hierarchyCache))
+				for k, v := range hierarchyCache {
+					cp[k] = v
+				}
+				hierarchyMu.RUnlock()
+				return cp
+			}
+		}
+		hierarchyMu.RUnlock()
+	}
+
+	curStamp := ""
+	if hasStampVal {
+		curStamp = curStampVal.format()
+	}
+	flightKey := curStamp
+	if flightKey == "" {
+		flightKey = dbPath
+	}
+	_, _ = hierarchyFlights.do(flightKey, func() (map[string]hierarchyMeta, error) {
+		pureRows, err := readConversationSummariesPureGo(dbPath)
+		if err != nil {
+			return nil, err
+		}
+		res := make(map[string]hierarchyMeta, len(pureRows))
+		for _, r := range pureRows {
+			hiddenAlways, defaultCLI, hasSub := classifyPureSummaryRowVisibility(r)
+			res[r.ConversationID] = hierarchyMeta{
+				parentID:            r.ParentConversationID,
+				depth:               r.NestingDepth,
+				hiddenAlways:        hiddenAlways,
+				defaultCLIProject:   defaultCLI,
+				hasSubagentOrScript: hasSub,
+			}
+			if r.ParentConversationID != "" {
+				registerSubagentLink(r.ParentConversationID, r.ConversationID)
+			}
+		}
+		hierarchyMu.Lock()
+		if len(hierarchyCache)+len(res) >= maxHierarchyCacheEntries {
+			pruneHierarchyCacheLocked()
+		}
+		for cid, meta := range res {
+			if len(hierarchyCache) >= maxHierarchyCacheEntries {
+				if _, exists := hierarchyCache[cid]; !exists {
+					pruneHierarchyCacheLocked()
+				}
+			}
+			hierarchyCache[cid] = meta
+		}
+		if curStamp != "" {
+			if hierarchyDBStamp == "" {
+				clear(hierarchyDBStampByPath)
+			}
+			if hierarchyDBStampByPath == nil || len(hierarchyDBStampByPath) >= 8 {
+				hierarchyDBStampByPath = make(map[string]sqliteDBStampKey)
+			}
+			hierarchyDBStampByPath[dbPath] = curStampVal
+			hierarchyDBStamp = curStamp
+			hierarchyDBStampVal = curStampVal
+		}
+		hierarchyMu.Unlock()
+		return res, nil
+	})
+
+	hierarchyMu.RLock()
+	cp := make(map[string]hierarchyMeta, len(hierarchyCache))
+	for k, v := range hierarchyCache {
+		cp[k] = v
+	}
+	hierarchyMu.RUnlock()
+	return cp
 }
 
 func fetchHierarchyViaSQLiteCLI(ctx context.Context, dbPath string) ([]sqliteHierarchyRow, error) {
@@ -1749,21 +1867,31 @@ func fetchHierarchyViaSQLiteCLI(ctx context.Context, dbPath string) ([]sqliteHie
 	execCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 	defer cancel()
 
-	const sqlQuery = `SELECT conversation_id, COALESCE(parent_conversation_id, '') AS parent_conversation_id, COALESCE(nesting_depth, 0) AS nesting_depth FROM conversation_summaries`
-	args := make([]string, 0, 6)
-	if roFlag {
-		args = append(args, "-readonly")
+	runQuery := func(sqlQuery string) ([]byte, error) {
+		args := make([]string, 0, 6)
+		if roFlag {
+			args = append(args, "-readonly")
+		}
+		args = append(args, "-cmd", ".timeout 2500", "-json", safeDB, sqlQuery)
+		cmd := procutil.HideWindow(exec.CommandContext(execCtx, bin, args...))
+		var outBuf, errBuf bytes.Buffer
+		cmd.Stdout = &outBuf
+		cmd.Stderr = &errBuf
+		if err := cmd.Run(); err != nil {
+			return nil, fmt.Errorf("sqlite3 hierarchy query error: %w (%s)", err, errBuf.String())
+		}
+		return bytes.TrimSpace(outBuf.Bytes()), nil
 	}
-	args = append(args, "-cmd", ".timeout 2500", "-json", safeDB, sqlQuery)
 
-	cmd := procutil.HideWindow(exec.CommandContext(execCtx, bin, args...))
-	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("sqlite3 hierarchy query error: %w (%s)", err, errBuf.String())
+	const extendedSQL = `SELECT conversation_id, COALESCE(parent_conversation_id, '') AS parent_conversation_id, COALESCE(nesting_depth, 0) AS nesting_depth, COALESCE(source, '') AS source, COALESCE(project_id, '') AS project_id FROM conversation_summaries`
+	const legacySQL = `SELECT conversation_id, COALESCE(parent_conversation_id, '') AS parent_conversation_id, COALESCE(nesting_depth, 0) AS nesting_depth FROM conversation_summaries`
+	trimmed, err := runQuery(extendedSQL)
+	if err != nil {
+		trimmed, err = runQuery(legacySQL)
+		if err != nil {
+			return nil, err
+		}
 	}
-	trimmed := bytes.TrimSpace(outBuf.Bytes())
 	if len(trimmed) == 0 {
 		return nil, nil
 	}
@@ -1779,7 +1907,7 @@ func fetchSummariesViaPureGo(dbPath string) (map[string]map[string]interface{}, 
 	if err != nil {
 		return nil, err
 	}
-	rows, err := cockpit.ReadConversationSummariesPureGo(safeDB)
+	rows, err := readConversationSummariesPureGo(safeDB)
 	if err != nil {
 		return nil, err
 	}
@@ -1812,6 +1940,38 @@ func fetchSummariesViaPureGo(dbPath string) (map[string]map[string]interface{}, 
 		if r.LastUserInputTime != "" {
 			entry["lastUserInputTime"] = r.LastUserInputTime
 		}
+		if r.Source != "" {
+			entry["source"] = r.Source
+		}
+		if r.IsSideQuestion {
+			entry["trajectoryType"] = "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION"
+		}
+		meta := make(map[string]interface{})
+		if r.ProjectID != "" {
+			meta["projectId"] = r.ProjectID
+		}
+		if r.InteractionMode == 2 {
+			meta["interactionMode"] = interactionModeNonInteractive
+		}
+		if r.HasSubagentOrScript {
+			meta["agentScript"] = map[string]interface{}{"name": firstNonEmpty(r.AgentName, "subagent")}
+		}
+		if r.HideFromConversationList || r.CLIInvocationMode == 1 || r.CLIInvocationMode == 2 {
+			sm := make(map[string]interface{})
+			if r.HideFromConversationList {
+				sm["hideFromConversationList"] = true
+			}
+			switch r.CLIInvocationMode {
+			case 1:
+				sm["cliInvocationMode"] = cliInvocationModePrint
+			case 2:
+				sm["cliInvocationMode"] = cliInvocationModeStreamJSON
+			}
+			meta["sourceMetadata"] = sm
+		}
+		if len(meta) > 0 {
+			entry["trajectoryMetadata"] = meta
+		}
 		res[r.ConversationID] = entry
 	}
 	return res, nil
@@ -1829,31 +1989,38 @@ func fetchSummariesViaSQLiteCLI(ctx context.Context, dbPath string) (map[string]
 	execCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
-	const modernSQLQuery = `SELECT conversation_id, COALESCE(title, '') AS title, COALESCE(preview, '') AS preview, COALESCE(step_count, 0) AS step_count, COALESCE(CAST(last_modified_time AS TEXT), '') AS last_modified_time, COALESCE(CAST(last_user_input_time AS TEXT), '') AS last_user_input_time, COALESCE(workspace_uris, '') AS workspace_uris, COALESCE(status, '') AS status, COALESCE(parent_conversation_id, '') AS parent_conversation_id, COALESCE(nesting_depth, 0) AS nesting_depth FROM conversation_summaries ORDER BY last_modified_time DESC`
-	const legacySQLQuery = `SELECT conversation_id, COALESCE(title, '') AS title, COALESCE(preview, '') AS preview, COALESCE(step_count, 0) AS step_count, COALESCE(CAST(last_modified_time AS TEXT), '') AS last_modified_time, COALESCE(workspace_uris, '') AS workspace_uris, COALESCE(status, '') AS status, COALESCE(parent_conversation_id, '') AS parent_conversation_id, COALESCE(nesting_depth, 0) AS nesting_depth FROM conversation_summaries ORDER BY last_modified_time DESC`
-	runSQL := func(q string) ([]byte, string, error) {
+	runQuery := func(sqlQuery string) ([]byte, error) {
 		args := make([]string, 0, 6)
 		if roFlag {
 			args = append(args, "-readonly")
 		}
-		args = append(args, "-cmd", ".timeout 2500", "-json", safeDB, q)
+		args = append(args, "-cmd", ".timeout 2500", "-json", safeDB, sqlQuery)
 		cmd := procutil.HideWindow(exec.CommandContext(execCtx, bin, args...))
 		var outBuf, errBuf bytes.Buffer
 		cmd.Stdout = &outBuf
 		cmd.Stderr = &errBuf
-		err := cmd.Run()
-		return outBuf.Bytes(), errBuf.String(), err
+		if err := cmd.Run(); err != nil {
+			return nil, fmt.Errorf("sqlite3 summaries query error: %w (%s)", err, errBuf.String())
+		}
+		return bytes.TrimSpace(outBuf.Bytes()), nil
 	}
-	rawOut, errText, err := runSQL(modernSQLQuery)
-	if err != nil && strings.Contains(strings.ToLower(errText), "last_user_input_time") {
-		rawOut, errText, err = runSQL(legacySQLQuery)
-	}
+
+	const extendedModernSQL = `SELECT conversation_id, COALESCE(title, '') AS title, COALESCE(preview, '') AS preview, COALESCE(step_count, 0) AS step_count, COALESCE(CAST(last_modified_time AS TEXT), '') AS last_modified_time, COALESCE(CAST(last_user_input_time AS TEXT), '') AS last_user_input_time, COALESCE(workspace_uris, '') AS workspace_uris, COALESCE(status, '') AS status, COALESCE(parent_conversation_id, '') AS parent_conversation_id, COALESCE(nesting_depth, 0) AS nesting_depth, COALESCE(source, '') AS source, COALESCE(project_id, '') AS project_id FROM conversation_summaries ORDER BY last_modified_time DESC`
+	const extendedSQL = `SELECT conversation_id, COALESCE(title, '') AS title, COALESCE(preview, '') AS preview, COALESCE(step_count, 0) AS step_count, COALESCE(CAST(last_modified_time AS TEXT), '') AS last_modified_time, COALESCE(workspace_uris, '') AS workspace_uris, COALESCE(status, '') AS status, COALESCE(parent_conversation_id, '') AS parent_conversation_id, COALESCE(nesting_depth, 0) AS nesting_depth, COALESCE(source, '') AS source, COALESCE(project_id, '') AS project_id FROM conversation_summaries ORDER BY last_modified_time DESC`
+	const legacySQL = `SELECT conversation_id, COALESCE(title, '') AS title, COALESCE(preview, '') AS preview, COALESCE(step_count, 0) AS step_count, COALESCE(CAST(last_modified_time AS TEXT), '') AS last_modified_time, COALESCE(workspace_uris, '') AS workspace_uris, COALESCE(status, '') AS status, COALESCE(parent_conversation_id, '') AS parent_conversation_id, COALESCE(nesting_depth, 0) AS nesting_depth FROM conversation_summaries ORDER BY last_modified_time DESC`
+
+	trimmed, err := runQuery(extendedModernSQL)
 	if err != nil {
-		return nil, fmt.Errorf("sqlite3 summaries query error: %w (%s)", err, errText)
+		trimmed, err = runQuery(extendedSQL)
+		if err != nil {
+			trimmed, err = runQuery(legacySQL)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	res := make(map[string]map[string]interface{})
-	trimmed := bytes.TrimSpace(rawOut)
 	if len(trimmed) == 0 {
 		return res, nil
 	}
@@ -1869,6 +2036,8 @@ func fetchSummariesViaSQLiteCLI(ctx context.Context, dbPath string) (map[string]
 		Status               string `json:"status"`
 		ParentConversationID string `json:"parent_conversation_id"`
 		NestingDepth         int    `json:"nesting_depth"`
+		Source               string `json:"source"`
+		ProjectID            string `json:"project_id"`
 	}
 	if err := json.Unmarshal(trimmed, &rows); err != nil {
 		return nil, err
@@ -1900,6 +2069,14 @@ func fetchSummariesViaSQLiteCLI(ctx context.Context, dbPath string) (map[string]
 		}
 		if r.LastUserInputTime != "" {
 			entry["lastUserInputTime"] = r.LastUserInputTime
+		}
+		if src := strings.TrimSpace(r.Source); src != "" {
+			entry["source"] = src
+		}
+		if pid := strings.TrimSpace(r.ProjectID); pid != "" {
+			entry["trajectoryMetadata"] = map[string]interface{}{
+				"projectId": pid,
+			}
 		}
 		res[r.ConversationID] = entry
 	}

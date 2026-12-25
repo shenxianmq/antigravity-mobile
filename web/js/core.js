@@ -147,11 +147,11 @@ const sessionStepsLRU = [];
 // Keeps secondary modal/feature JS (~400 KB raw) off the critical boot path while
 // preserving strict script-src 'self' CSP and exact sw.js ?v=N Cache-First parity.
 const LAZY_SCRIPT_URLS = {
-  cockpit: "/js/cockpit.js?v=68",
-  phase4: "/js/phase4.js?v=16",
+  cockpit: "/js/cockpit.js?v=70",
+  phase4: "/js/phase4.js?v=17",
   workflows: "/js/workflows.js?v=8",
   hub_devices: "/js/shared/hub_devices.js?v=8",
-  share_card: "/js/shared/share_card.js?v=11",
+  share_card: "/js/shared/share_card.js?v=12",
   git: "/js/git.js?v=19",
   changes: "/js/changes.js?v=5",
   scan: "/js/scan.js?v=4",
@@ -2243,7 +2243,7 @@ function hasActiveRunningTasks(tasks) {
 function isCascadeRunning(cascadeId) {
   if (!cascadeId) return false;
   const summary = currentTrajectories[cascadeId];
-  return summary?.status === "CASCADE_RUN_STATUS_RUNNING" || hasActiveRunningTasks(summary?.runningTasks);
+  return summary?.status === "CASCADE_RUN_STATUS_RUNNING" || summary?.status === "CASCADE_RUN_STATUS_BUSY" || hasActiveRunningTasks(summary?.runningTasks);
 }
 
 // --- 视口适配（添加到主屏幕的独立模式）---
