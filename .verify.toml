@@ -46,7 +46,7 @@ require_selectors = ["#ios-navbar", "#view-conversations", "#btn-settings"]
   [[routes.probes]]
   name = "search-input-border"
   type = "focus_blur"
-  selector = "#search-input, .ios-search-bar input"
+  selector = "#conv-search"
   viewport = "desktop"
   theme = "light"
 
