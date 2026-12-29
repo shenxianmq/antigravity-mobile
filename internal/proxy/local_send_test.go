@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"antigravity-mobile/internal/inspector"
 )
@@ -71,7 +72,7 @@ func TestSendLocalCascadeMessagePayloadMapping(t *testing.T) {
 	}
 	port, _ := strconv.Atoi(u.Port())
 
-	p := NewProxy(nil)
+	p := NewProxy(inspector.NewInspector(time.Hour))
 	t.Cleanup(p.Shutdown)
 	p.updateUpstream(inspector.InstanceInfo{Port: port, CSRFToken: "csrf-local-send", IsHealthy: true})
 
