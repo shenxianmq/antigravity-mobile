@@ -1731,6 +1731,9 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 		if errDismissed {
 			s["errorDismissed"] = true
 			s["hasError"] = false
+			if !IsErrorExplicitlyDismissed(id, stepCount) {
+				s["errorViewed"] = true
+			}
 		}
 		if interDismissed {
 			s["interactionDismissed"] = true
@@ -1779,6 +1782,9 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 				s["hasError"] = true
 			} else if errorDismissed {
 				s["errorDismissed"] = true
+				if !IsErrorExplicitlyDismissed(entry.CascadeID, entry.StepCount) {
+					s["errorViewed"] = true
+				}
 			}
 		} else if sn, ok := cachedByID[id]; ok && isTrajectorySnapshotFreshForSummary(s, status, sn.fetchedAt, sn.data) {
 			inspectedTasks = true
@@ -1793,6 +1799,9 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 				s["hasError"] = true
 			} else if details.ErrorDismissed {
 				s["errorDismissed"] = true
+				if details.ErrorViewed {
+					s["errorViewed"] = true
+				}
 			}
 		}
 		if needsInput {

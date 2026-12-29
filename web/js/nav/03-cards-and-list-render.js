@@ -34,7 +34,7 @@ function renderConversationCardHtml(item, { isAttachedBranchChild = false, isLas
   const unreadDotHtml = isUnread
     ? `<div class="status-unread-dot" title="${escapeHtml(_tr("未读新消息"))}" data-testid="status-unread-dot"><div class="dot-halo"></div><div class="dot-core"></div></div>`
     : "";
-  const isIgnored = Boolean(item.attentionDismissed || item.errorDismissed || item.interactionDismissed || item.proceedDismissed);
+  const isIgnored = Boolean(item.attentionDismissed || (item.errorDismissed && !item.errorViewed) || item.interactionDismissed || item.proceedDismissed);
   const actionKindLabel = item.actionKind === "approval"
     ? _tr("待审批")
     : (item.actionKind === "question" ? _tr("待回答") : (item.actionKind === "proceed" ? _tr("待确认计划") : _tr("待确认")));

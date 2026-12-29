@@ -1315,6 +1315,7 @@ public final class ChatViewModel {
     public var loadingStepDetail: String? = nil
     /// Attention dismissal flags synced from gateway.
     public var errorDismissed: Bool = false
+    public var errorViewed: Bool = false
     public var interactionDismissed: Bool = false
     /// Monotonic gateway causal revision for attention dismissals, with 2s wall-clock fallback for older gateways.
     @ObservationIgnored var ackedAttentionRev: Int64 = 0
@@ -1346,6 +1347,7 @@ public final class ChatViewModel {
         defer { self.attentionDismissInFlight = max(0, self.attentionDismissInFlight - 1) }
         if kind == "error" || kind == "all" {
             self.errorDismissed = true
+            self.errorViewed = false
         }
         if kind == "interaction" || kind == "all" {
             self.interactionDismissed = true
@@ -1396,8 +1398,10 @@ public final class ChatViewModel {
     
     /// Whether the latest message from the Agent in this conversation is an unrecovered error message
     public var isLatestMessageError: Bool {
-        // Hide Continue button while actively running, sending, awaiting response, or ignored
-        guard !isActivelyRunning, !isSending, !errorDismissed else { return false }
+        // Hide Continue button while actively running, sending, awaiting response, or explicitly ignored
+        // (viewing an error clears list badges without hiding the in-chat Continue button).
+        let errorExplicitlyIgnored = errorDismissed && !errorViewed
+        guard !isActivelyRunning, !isSending, !errorExplicitlyIgnored else { return false }
         
         // 1. Direct check: if the very last message in the chat is an error
         if let last = messages.last {

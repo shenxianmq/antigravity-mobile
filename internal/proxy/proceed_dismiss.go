@@ -25,6 +25,7 @@ type dismissedProceedStore struct {
 // Any dismissal auto-expires as soon as the conversation advances past the recorded stepCount.
 type AttentionDismissEntry struct {
 	ErrorAtStep       *int  `json:"errorAtStep,omitempty"`
+	ErrorViewedAtStep *int  `json:"errorViewedAtStep,omitempty"`
 	InteractionAtStep *int  `json:"interactionAtStep,omitempty"`
 	ProceedAtStep     *int  `json:"proceedAtStep,omitempty"`
 	UpdatedAtMs       int64 `json:"updatedAtMs,omitempty"`
@@ -112,14 +113,19 @@ func AttentionRevision(cascadeID string) int64 {
 }
 
 // SnapshotAttentionDismiss atomically captures the attention dismissal watermarks and their
-// causal attentionRev for cascadeID at currentTotalSteps. Because proceed mutations write
-// dismissedProceedSteps BEFORE bumping attentionRev, reading (entry, rev) under
-// dismissedAttentionMu first and then reading IsProceedDismissed guarantees that any frame
-// carrying a newer attentionRev will never pair it with stale pre-mutation dismissal flags.
+// causal attentionRev for cascadeID at currentTotalSteps.
 func SnapshotAttentionDismiss(cascadeID string, currentTotalSteps int) (proceedDismissed, errorDismissed, interactionDismissed bool, attentionRev int64) {
+	proceedDismissed, errorDismissed, _, interactionDismissed, attentionRev = SnapshotAttentionDismissState(cascadeID, currentTotalSteps)
+	return proceedDismissed, errorDismissed, interactionDismissed, attentionRev
+}
+
+// SnapshotAttentionDismissState atomically captures the attention dismissal watermarks,
+// distinguishing view-acknowledged errors (errorViewed=true, errorDismissed=true) from
+// explicitly ignored errors (errorViewed=false, errorDismissed=true).
+func SnapshotAttentionDismissState(cascadeID string, currentTotalSteps int) (proceedDismissed, errorDismissed, errorViewed, interactionDismissed bool, attentionRev int64) {
 	cascadeID = strings.TrimSpace(cascadeID)
 	if cascadeID == "" {
-		return false, false, false, 0
+		return false, false, false, false, 0
 	}
 	path := getDismissedAttentionFilePath()
 	var entry AttentionDismissEntry
@@ -146,11 +152,14 @@ func SnapshotAttentionDismiss(cascadeID string, currentTotalSteps int) (proceedD
 	}
 
 	if ok {
-		errorDismissed = stepWatermarkActive(entry.ErrorAtStep, currentTotalSteps)
+		explicitErr := stepWatermarkActive(entry.ErrorAtStep, currentTotalSteps)
+		viewedErr := positiveStepWatermarkActive(entry.ErrorViewedAtStep, currentTotalSteps)
+		errorDismissed = explicitErr || viewedErr
+		errorViewed = viewedErr && !explicitErr
 		interactionDismissed = stepWatermarkActive(entry.InteractionAtStep, currentTotalSteps)
 	}
 	proceedDismissed = IsProceedDismissed(cascadeID, currentTotalSteps)
-	return proceedDismissed, errorDismissed, interactionDismissed, attentionRev
+	return proceedDismissed, errorDismissed, errorViewed, interactionDismissed, attentionRev
 }
 
 func getDismissedProceedFilePath() string {
@@ -181,7 +190,7 @@ func ensureDismissedAttentionLoadedLocked() {
 	}
 	for cid, entry := range store.Entries {
 		if cid = strings.TrimSpace(cid); cid != "" {
-			if entry.ErrorAtStep != nil || entry.InteractionAtStep != nil || entry.ProceedAtStep != nil {
+			if entry.ErrorAtStep != nil || entry.ErrorViewedAtStep != nil || entry.InteractionAtStep != nil || entry.ProceedAtStep != nil {
 				dismissedAttentionEntries[cid] = entry
 			}
 		}
@@ -218,6 +227,44 @@ func stepWatermarkActive(dismissedAt *int, currentTotalSteps int) bool {
 		return true
 	}
 	return currentTotalSteps <= *dismissedAt
+}
+
+// positiveStepWatermarkActive requires a strictly positive recorded step watermark so
+// view-based error acknowledgements never suppress future errors when stepCount was unknown.
+func positiveStepWatermarkActive(dismissedAt *int, currentTotalSteps int) bool {
+	if dismissedAt == nil || *dismissedAt <= 0 {
+		return false
+	}
+	if currentTotalSteps <= 0 {
+		return false
+	}
+	return currentTotalSteps <= *dismissedAt
+}
+
+// MarkErrorViewed records that the user opened and viewed an errored conversation at stepCount.
+// It clears list/badge/Live Activity error alerts without marking the conversation as manually
+// ignored ("已忽略") and automatically expires as soon as the conversation advances past stepCount.
+func MarkErrorViewed(cascadeID string, stepCount int) bool {
+	cascadeID = strings.TrimSpace(cascadeID)
+	if cascadeID == "" || stepCount <= 0 {
+		return false
+	}
+	stepVal := stepCount
+
+	dismissedAttentionMu.Lock()
+	ensureDismissedAttentionLoadedLocked()
+	entry := dismissedAttentionEntries[cascadeID]
+	if entry.ErrorViewedAtStep != nil && *entry.ErrorViewedAtStep >= stepVal {
+		dismissedAttentionMu.Unlock()
+		return false
+	}
+	v := stepVal
+	entry.ErrorViewedAtStep = &v
+	entry.UpdatedAtMs = nextAttentionRevLocked(cascadeID)
+	dismissedAttentionEntries[cascadeID] = entry
+	saveDismissedAttentionLocked()
+	dismissedAttentionMu.Unlock()
+	return true
 }
 
 func normalizeAttentionDismissKind(kind string) string {
@@ -301,6 +348,10 @@ func ClearAttentionDismissed(cascadeID string, kind string) {
 				entry.ErrorAtStep = nil
 				changed = true
 			}
+			if entry.ErrorViewedAtStep != nil {
+				entry.ErrorViewedAtStep = nil
+				changed = true
+			}
 		case "interaction":
 			if entry.InteractionAtStep != nil {
 				entry.InteractionAtStep = nil
@@ -318,7 +369,7 @@ func ClearAttentionDismissed(cascadeID string, kind string) {
 		if changed {
 			rev := nextAttentionRevLocked(cascadeID)
 			if normKind != "all" {
-				if entry.ErrorAtStep == nil && entry.InteractionAtStep == nil && entry.ProceedAtStep == nil {
+				if entry.ErrorAtStep == nil && entry.ErrorViewedAtStep == nil && entry.InteractionAtStep == nil && entry.ProceedAtStep == nil {
 					delete(dismissedAttentionEntries, cascadeID)
 				} else {
 					entry.UpdatedAtMs = rev
@@ -356,13 +407,36 @@ func getAttentionDismissEntry(cascadeID string) (AttentionDismissEntry, bool) {
 	return entry, ok
 }
 
-// IsErrorDismissed reports whether an error state at currentTotalSteps was explicitly ignored by the user.
-func IsErrorDismissed(cascadeID string, currentTotalSteps int) bool {
+// IsErrorExplicitlyDismissed reports whether an error state at currentTotalSteps was explicitly ignored by the user.
+func IsErrorExplicitlyDismissed(cascadeID string, currentTotalSteps int) bool {
 	entry, ok := getAttentionDismissEntry(cascadeID)
 	if !ok {
 		return false
 	}
 	return stepWatermarkActive(entry.ErrorAtStep, currentTotalSteps)
+}
+
+// IsErrorViewed reports whether an error state at currentTotalSteps was cleared by viewing (not explicitly ignored).
+func IsErrorViewed(cascadeID string, currentTotalSteps int) bool {
+	entry, ok := getAttentionDismissEntry(cascadeID)
+	if !ok {
+		return false
+	}
+	if stepWatermarkActive(entry.ErrorAtStep, currentTotalSteps) {
+		return false
+	}
+	return positiveStepWatermarkActive(entry.ErrorViewedAtStep, currentTotalSteps)
+}
+
+// IsErrorDismissed reports whether an error state at currentTotalSteps was either explicitly ignored
+// or acknowledged by viewing the conversation.
+func IsErrorDismissed(cascadeID string, currentTotalSteps int) bool {
+	entry, ok := getAttentionDismissEntry(cascadeID)
+	if !ok {
+		return false
+	}
+	return stepWatermarkActive(entry.ErrorAtStep, currentTotalSteps) ||
+		positiveStepWatermarkActive(entry.ErrorViewedAtStep, currentTotalSteps)
 }
 
 // IsInteractionDismissed reports whether a waiting/asking interaction at currentTotalSteps was ignored by the user.
@@ -524,14 +598,111 @@ func (p *Proxy) proceedDismissedSignature(cascadeID string, currentTotalSteps in
 		pd = 1
 	}
 	ed := 0
-	if IsErrorDismissed(cascadeID, currentTotalSteps) {
+	ev := ""
+	if IsErrorExplicitlyDismissed(cascadeID, currentTotalSteps) {
 		ed = 1
+	} else if IsErrorViewed(cascadeID, currentTotalSteps) {
+		ed = 1
+		ev = "v"
 	}
 	id := 0
 	if IsInteractionDismissed(cascadeID, currentTotalSteps) {
 		id = 1
 	}
-	return fmt.Sprintf("ad:%d%d%d", pd, ed, id)
+	return fmt.Sprintf("ad:%d%d%d%s", pd, ed, id, ev)
+}
+
+// maybeMarkErrorViewedOnRead marks an active, non-running conversation error as viewed when
+// the user opens/reads that conversation, so the list/badge "异常" alert clears automatically
+// without requiring clicking "继续" or manually ignoring.
+func (p *Proxy) maybeMarkErrorViewedOnRead(cascadeID string) bool {
+	if p == nil {
+		return false
+	}
+	cid := strings.TrimSpace(cascadeID)
+	if cid == "" {
+		return false
+	}
+
+	stepCount := 0
+	rawStatus := ""
+	modStr := ""
+	hasActiveError := false
+
+	if raw := p.LookupSummaryRaw(cid); len(raw) > 0 {
+		var s map[string]interface{}
+		if json.Unmarshal(raw, &s) == nil && s != nil {
+			if isSummaryArchived(s) || summaryBool(s, "projectArchived") {
+				return false
+			}
+			rawStatus, _ = s["status"].(string)
+			stUp := strings.ToUpper(strings.TrimSpace(rawStatus))
+			if stUp == "CASCADE_RUN_STATUS_RUNNING" || stUp == "RUNNING" || stUp == "CASCADE_RUN_STATUS_BUSY" || stUp == "CASCADE_RUN_STATUS_TASK_RUNNING" {
+				return false
+			}
+			modStr, _ = s["lastModifiedTime"].(string)
+			if sc := summaryStepCount(s["stepCount"]); sc > stepCount {
+				stepCount = sc
+			}
+			if summaryBool(s, "hasError") ||
+				stUp == "CASCADE_RUN_STATUS_ERROR" ||
+				stUp == "ERROR" ||
+				stUp == "CASCADE_RUN_STATUS_FAILED" ||
+				stUp == "FAILED" ||
+				isSummaryExecutorError(s) {
+				hasActiveError = true
+			}
+		}
+	}
+
+	if entry, ok := defaultSummaryEnrichment.GetFresh(cid, stepCount, modStr, rawStatus); ok {
+		if entry.StepCount > stepCount {
+			stepCount = entry.StepCount
+		}
+		if entry.HasRunningTasks || entry.HasRunningSubagents {
+			return false
+		}
+		if entry.HasError {
+			hasActiveError = true
+		}
+	} else if entry, ok := defaultSummaryEnrichment.Peek(cid); ok {
+		if stepCount == 0 && entry.StepCount > 0 {
+			stepCount = entry.StepCount
+		}
+		if entry.HasError && (stepCount == 0 || entry.StepCount >= stepCount) {
+			hasActiveError = true
+		}
+	}
+
+	defaultTrajCache.trajCacheMu.RLock()
+	if cached, ok := defaultTrajCache.trajCache[cid]; ok && cached != nil && cached.parsed != nil {
+		parsed := cached.parsed
+		if parsed.Status == "CASCADE_RUN_STATUS_RUNNING" || HasActiveNonDaemonTasks(parsed.RunningTasks) || parsed.HasRunningSubagents {
+			defaultTrajCache.trajCacheMu.RUnlock()
+			return false
+		}
+		if parsed.TotalSteps > stepCount {
+			stepCount = parsed.TotalSteps
+		}
+		if parsed.HasError {
+			hasActiveError = true
+		}
+	}
+	defaultTrajCache.trajCacheMu.RUnlock()
+
+	if !hasActiveError || stepCount <= 0 {
+		return false
+	}
+	if IsErrorDismissed(cid, stepCount) {
+		return false
+	}
+	if !MarkErrorViewed(cid, stepCount) {
+		return false
+	}
+	p.notifyStreamTouch(cid)
+	p.notifyCascadeAlertCleared(cid, fmt.Sprintf("error_viewed:%d", stepCount), "COMPLETED")
+	p.events.requestCheck()
+	return true
 }
 
 // isSummaryArchived reports whether a trajectory summary map is archived either via

@@ -77,6 +77,7 @@ type StreamUpdatePayload struct {
 	CanProceed              bool                   `json:"canProceed"`
 	ProceedDismissed        bool                   `json:"proceedDismissed,omitempty"`
 	ErrorDismissed          bool                   `json:"errorDismissed,omitempty"`
+	ErrorViewed             bool                   `json:"errorViewed,omitempty"`
 	InteractionDismissed    bool                   `json:"interactionDismissed,omitempty"`
 	AttentionDismissed      bool                   `json:"attentionDismissed,omitempty"`
 	AttentionRev            int64                  `json:"attentionRev,omitempty"`
@@ -241,6 +242,8 @@ func (p *StreamUpdatePayload) FingerprintWithStepLightHashes(stepLightHashes []u
 	b = strconv.AppendBool(b, p.ProceedDismissed)
 	b = append(b, ':')
 	b = strconv.AppendBool(b, p.ErrorDismissed)
+	b = append(b, ':')
+	b = strconv.AppendBool(b, p.ErrorViewed)
 	b = append(b, ':')
 	b = strconv.AppendBool(b, p.InteractionDismissed)
 	b = append(b, ':')
@@ -1331,6 +1334,7 @@ func (p *Proxy) HandleCascadeStream(w http.ResponseWriter, r *http.Request) {
 			CanProceed:              details.CanProceed,
 			ProceedDismissed:        details.ProceedDismissed,
 			ErrorDismissed:          details.ErrorDismissed,
+			ErrorViewed:             details.ErrorViewed,
 			InteractionDismissed:    details.InteractionDismissed,
 			AttentionDismissed:      details.AttentionDismissed,
 			AttentionRev:            details.AttentionRev,

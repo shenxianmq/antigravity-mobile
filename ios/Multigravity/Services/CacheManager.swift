@@ -890,10 +890,14 @@ public final class CacheManager: @unchecked Sendable {
         
         if var items = memConversations, let idx = items.firstIndex(where: { $0.id == cascadeId }) {
             let old = items[idx]
+            let clearViewedError = old.status == .error && old.scheduledErrorCount == 0 && !old.isWorking
+            let nextStatus: ConversationItem.ConversationStatus = clearViewedError ? .idle : old.status
+            let nextErrorDismissed = clearViewedError ? true : old.errorDismissed
+            let nextActiveTier = (clearViewedError && old.activeTier == 2) ? -1 : old.activeTier
             items[idx] = ConversationItem(
                 id: old.id,
                 title: old.title,
-                status: old.status,
+                status: nextStatus,
                 stepCount: old.stepCount,
                 workspaceName: old.workspaceName,
                 projectID: old.projectID,
@@ -923,12 +927,12 @@ public final class CacheManager: @unchecked Sendable {
                 branchParentTitle: old.branchParentTitle,
                 forkStepIndex: old.forkStepIndex,
                 attentionDismissed: old.attentionDismissed,
-                errorDismissed: old.errorDismissed,
+                errorDismissed: nextErrorDismissed,
                 interactionDismissed: old.interactionDismissed,
                 proceedDismissed: old.proceedDismissed,
                 actionKind: old.actionKind,
                 queuedCount: old.queuedCount,
-                activeTier: old.activeTier,
+                activeTier: nextActiveTier,
                 repoName: old.repoName,
                 environmentKind: old.environmentKind,
                 environmentName: old.environmentName,

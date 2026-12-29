@@ -502,7 +502,7 @@ func (p *Proxy) attachWaitingSubagentPendingInteraction(
 		promoteDetailsForActiveSubagents(details)
 		_, _, interDim, attRev := SnapshotAttentionDismiss(cascadeID, details.TotalSteps)
 		details.InteractionDismissed = interDim
-		details.AttentionDismissed = details.ProceedDismissed || details.ErrorDismissed || details.InteractionDismissed
+		details.AttentionDismissed = details.ProceedDismissed || (details.ErrorDismissed && !details.ErrorViewed) || details.InteractionDismissed
 		if attRev > details.AttentionRev {
 			details.AttentionRev = attRev
 		}

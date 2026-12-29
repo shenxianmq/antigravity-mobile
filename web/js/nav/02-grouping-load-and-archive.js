@@ -1367,8 +1367,16 @@ async function markConversationAsRead(cascadeId, opts) {
     ? new Date(traj.annotations.lastUserViewTime).getTime()
     : 0;
   const wasMarkedUnread = Boolean(traj?.annotations?.markedAsUnread);
+  const hasActiveError = Boolean(
+    traj
+    && !traj.errorDismissed
+    && !(Number(traj.scheduledErrorCount || 0) > 0)
+    && typeof isConversationError === "function"
+    && isConversationError(traj)
+  );
   const serverNeedsSync = !traj
     || wasMarkedUnread
+    || hasActiveError
     || !serverViewMs
     || (lastModMs > 0 && Math.floor(lastModMs / 1000) > (serverViewMs / 1000));
   const nowMs = Date.now();
@@ -1379,7 +1387,7 @@ async function markConversationAsRead(cascadeId, opts) {
     localStorage.setItem(`ag_last_view_${cascadeId}`, viewMs.toString());
   } catch (e) {}
 
-  // 内存中乐观更新，从会话详情返回列表时立即体现已读状态
+  // 内存中乐观更新，从会话详情返回列表时立即体现已读与已查看异常消标状态
   if (traj) {
     if (!traj.annotations) {
       traj.annotations = {};
@@ -1387,6 +1395,26 @@ async function markConversationAsRead(cascadeId, opts) {
     traj.annotations.lastUserViewTime = viewIso;
     traj.annotations.markedAsUnread = false;
     traj.isUnread = false;
+    if (hasActiveError) {
+      traj.hasError = false;
+      traj.errorDismissed = true;
+      traj.errorViewed = true;
+      if (String(traj.resolvedStatus || "").toUpperCase() === "ERROR") {
+        traj.resolvedStatus = "IDLE";
+      }
+      if (String(traj.status || "").toUpperCase() === "CASCADE_RUN_STATUS_ERROR") {
+        traj.status = "CASCADE_RUN_STATUS_IDLE";
+      }
+      if (traj.triageBucket === "error") {
+        traj.triageBucket = "completed";
+      }
+      if (traj.activeTier === 2) {
+        traj.activeTier = -1;
+      }
+      if (typeof conversationsListEtag !== "undefined") {
+        conversationsListEtag = "";
+      }
+    }
   }
 
   // Per-(cascadeId, lastModifiedTime) dedup: avoid firing redundant UpdateConversationAnnotations POSTs

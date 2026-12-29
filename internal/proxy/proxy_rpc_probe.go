@@ -416,6 +416,7 @@ func compactSummariesForWidget(summaries map[string]map[string]interface{}) map[
 		"hasError",
 		"attentionDismissed",
 		"errorDismissed",
+		"errorViewed",
 		"interactionDismissed",
 		"proceedDismissed",
 		"hasRunningTasks",

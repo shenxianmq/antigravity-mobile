@@ -114,9 +114,10 @@ func (p *Proxy) ParseTrajectoryDetailsWithCache(rawResp *upstreamTrajectoryResp,
 	taskProgress := extractLatestTaskProgress(steps, lastUserInputIdx)
 	activePlan, activeFocus, activeFocusStartedAt := extractActiveTurnPlanAndFocus(steps, lastUserInputIdx)
 
-	procDim, errDim, interDim, attRev := SnapshotAttentionDismiss(rawResp.Trajectory.CascadeID, totalSteps)
+	procDim, errDim, errViewed, interDim, attRev := SnapshotAttentionDismissState(rawResp.Trajectory.CascadeID, totalSteps)
 	proceedDismissed := canProceed && procDim
 	errorDismissed := hasError && errDim
+	errorViewed := hasError && errViewed
 	interactionDismissed := pendingInteraction != nil && interDim
 
 	details := TrajectoryDetails{
@@ -149,8 +150,9 @@ func (p *Proxy) ParseTrajectoryDetailsWithCache(rawResp *upstreamTrajectoryResp,
 		CanProceed:           canProceed,
 		ProceedDismissed:     proceedDismissed,
 		ErrorDismissed:       errorDismissed,
+		ErrorViewed:          errorViewed,
 		InteractionDismissed: interactionDismissed,
-		AttentionDismissed:   proceedDismissed || errorDismissed || interactionDismissed,
+		AttentionDismissed:   proceedDismissed || (errorDismissed && !errorViewed) || interactionDismissed,
 		AttentionRev:         attRev,
 		ProceedArtifactURI:   proceedArtifactURI,
 		PendingInteraction:   pendingInteraction,

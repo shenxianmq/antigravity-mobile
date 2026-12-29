@@ -30,6 +30,7 @@ public nonisolated struct StreamUpdatePayload: Decodable, Sendable {
     public let canProceed: Bool?
     public let proceedDismissed: Bool?
     public let errorDismissed: Bool?
+    public let errorViewed: Bool?
     public let interactionDismissed: Bool?
     public let attentionDismissed: Bool?
     public let attentionRev: Int64?

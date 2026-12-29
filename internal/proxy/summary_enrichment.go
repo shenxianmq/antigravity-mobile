@@ -479,6 +479,22 @@ func (s *SummaryEnrichmentStore) HasKnownStandaloneOrigin(cid string) bool {
 	return ok && (entry.StandalonePromoted || (entry.BranchOrigin != nil && !entry.BranchOrigin.IsSideQuestion))
 }
 
+// Peek returns the stored enrichment entry for cid without freshness filtering.
+func (s *SummaryEnrichmentStore) Peek(cid string) (SummaryEnrichment, bool) {
+	if s == nil {
+		return SummaryEnrichment{}, false
+	}
+	cid = strings.TrimSpace(cid)
+	if cid == "" {
+		return SummaryEnrichment{}, false
+	}
+	s.ensureLoaded()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	entry, ok := s.entries[cid]
+	return entry, ok
+}
+
 // GetFresh returns the cached enrichment if it still matches the live upstream summary's
 // (stepCount, lastModifiedTime, rawStatus). Idle entries never expire on a 60s wall clock.
 func (s *SummaryEnrichmentStore) GetFresh(cid string, stepCount int, modTime string, rawStatus string) (SummaryEnrichment, bool) {
@@ -766,6 +782,7 @@ func ApplySummaryEnrichmentToMap(s map[string]interface{}, entry SummaryEnrichme
 	proceedDismissed := entry.CanProceed && IsProceedDismissed(entry.CascadeID, entry.StepCount)
 	interactionDismissed := entry.HasPendingInteract && IsInteractionDismissed(entry.CascadeID, entry.StepCount)
 	errorDismissed := entry.HasError && IsErrorDismissed(entry.CascadeID, entry.StepCount)
+	errorExplicitDismissed := entry.HasError && IsErrorExplicitlyDismissed(entry.CascadeID, entry.StepCount)
 	effectiveNeedsInput := (entry.HasPendingInteract && !interactionDismissed) || (entry.CanProceed && !proceedDismissed)
 	if !isSummaryArchived(s) && effectiveNeedsInput {
 		s["needsInput"] = true
@@ -790,7 +807,11 @@ func ApplySummaryEnrichmentToMap(s map[string]interface{}, entry SummaryEnrichme
 		if errorDismissed {
 			s["hasError"] = false
 			s["errorDismissed"] = true
-			s["attentionDismissed"] = true
+			if errorExplicitDismissed {
+				s["attentionDismissed"] = true
+			} else {
+				s["errorViewed"] = true
+			}
 			s["status"] = "CASCADE_RUN_STATUS_IDLE"
 			s["errorMessage"] = entry.ErrorMessage
 		} else {

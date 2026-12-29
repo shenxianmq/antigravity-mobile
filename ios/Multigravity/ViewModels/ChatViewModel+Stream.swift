@@ -230,9 +230,13 @@ extension ChatViewModel {
             incomingSteps: payload.totalSteps ?? self.stepCount
         )
         let incomingErrorDismissed = payload.errorDismissed ?? false
+        let incomingErrorViewed = payload.errorViewed ?? false
         if incomingErrorDismissed || !staleAttentionFrame {
             if self.errorDismissed != incomingErrorDismissed {
                 self.errorDismissed = incomingErrorDismissed
+            }
+            if self.errorViewed != incomingErrorViewed {
+                self.errorViewed = incomingErrorViewed
             }
         }
         let incomingInteractionDismissed = payload.interactionDismissed ?? false

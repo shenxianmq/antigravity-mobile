@@ -2084,7 +2084,9 @@ func hasActiveBlockingWorkForQueue(details *TrajectoryDetails) bool {
 	if details.PendingInteraction != nil && !details.InteractionDismissed {
 		return true
 	}
-	if details.HasError && !details.ErrorDismissed {
+	// Only explicit manual error dismissal unblocks queued messages; merely viewing
+	// an error clears alert badges without auto-resuming a failed queue.
+	if details.HasError && (!details.ErrorDismissed || details.ErrorViewed) {
 		return true
 	}
 	return false

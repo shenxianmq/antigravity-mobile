@@ -128,6 +128,7 @@ public nonisolated struct TrajectorySummary: Codable, Sendable {
     public let errorMessage: String?
     public let attentionDismissed: Bool?
     public let errorDismissed: Bool?
+    public let errorViewed: Bool?
     public let interactionDismissed: Bool?
     public let proceedDismissed: Bool?
     public let latestExecutorTerminationReason: String?
@@ -1013,9 +1014,10 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
         self.swarmTotalMembers = max(0, summary.swarmTotalMembers ?? 0)
         
         let errDismissed = summary.errorDismissed == true
+        let errViewed = summary.errorViewed == true
         let interDismissed = summary.interactionDismissed == true
         let procDismissed = summary.proceedDismissed == true
-        let anyDismissed = summary.attentionDismissed == true || errDismissed || interDismissed || procDismissed
+        let anyDismissed = summary.attentionDismissed == true || (errDismissed && !errViewed) || interDismissed || procDismissed
         self.errorDismissed = errDismissed
         self.interactionDismissed = interDismissed
         self.proceedDismissed = procDismissed

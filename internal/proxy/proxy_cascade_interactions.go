@@ -875,6 +875,9 @@ func (p *Proxy) handleUpdateConversationAnnotations(w http.ResponseWriter, r *ht
 						invalidateAnnotationCache(cid)
 						if isMarkRead {
 							p.notifyCascadeRead(cid, readAt)
+							if len(activeIDs) == 1 {
+								p.maybeMarkErrorViewedOnRead(cid)
+							}
 						}
 					}
 				}

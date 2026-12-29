@@ -93,3 +93,69 @@ test("web chat turn-completion and chat exit hooks invoke markConversationAsRead
     "nav.js must sync read state upstream when leaving an idle conversation"
   );
 });
+
+test("web markConversationAsRead clears active error optimistically and syncs upstream even when serverView >= lastModifiedTime", async () => {
+  const snippet = extractMarkConversationAsRead();
+  const storage = new Map();
+  const fetchCalls = [];
+  const modMs = Date.now() - 10_000;
+  const freshServerView = new Date(modMs + 2_000).toISOString();
+
+  const sandbox = {
+    Map,
+    Date,
+    Math,
+    JSON,
+    String,
+    Boolean,
+    Number,
+    Promise,
+    conversationsListEtag: "etag-before",
+    isConversationError: (item) => String(item?.resolvedStatus || "").toUpperCase() === "ERROR" || Boolean(item?.hasError),
+    currentTrajectories: {
+      "cid-err": {
+        id: "cid-err",
+        status: "CASCADE_RUN_STATUS_ERROR",
+        resolvedStatus: "ERROR",
+        triageBucket: "error",
+        activeTier: 2,
+        hasError: true,
+        lastModifiedTime: new Date(modMs).toISOString(),
+        annotations: {
+          lastUserViewTime: freshServerView,
+          markedAsUnread: false,
+        },
+      },
+    },
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
+    },
+    fetch: async (url, init) => {
+      fetchCalls.push({ url, body: JSON.parse(init.body) });
+      return { ok: true };
+    },
+  };
+  vm.runInNewContext(snippet, sandbox, { filename: "web/js/nav.js#markConversationAsRead-error" });
+
+  await sandbox.markConversationAsRead("cid-err");
+  assert.equal(fetchCalls.length, 1, "active errored conversation must sync UpdateConversationAnnotations even if serverView >= lastModifiedTime");
+  const item = sandbox.currentTrajectories["cid-err"];
+  assert.equal(item.hasError, false);
+  assert.equal(item.errorDismissed, true);
+  assert.equal(item.errorViewed, true);
+  assert.equal(item.resolvedStatus, "IDLE");
+  assert.equal(item.status, "CASCADE_RUN_STATUS_IDLE");
+  assert.equal(item.triageBucket, "completed");
+  assert.equal(item.activeTier, -1);
+  assert.equal(sandbox.conversationsListEtag, "");
+});
+
+test("web card render omits ignored pill for view-cleared errors while keeping it for manual ignore", () => {
+  assert.match(
+    navSrc,
+    /const isIgnored = Boolean\(item\.attentionDismissed \|\| \(item\.errorDismissed && !item\.errorViewed\) \|\| item\.interactionDismissed \|\| item\.proceedDismissed\);/,
+    "view-cleared error must not render the grey 已忽略 pill"
+  );
+});

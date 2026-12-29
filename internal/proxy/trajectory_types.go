@@ -577,6 +577,7 @@ type CascadeMessagesResponse struct {
 	CanProceed           bool                `json:"canProceed"`
 	ProceedDismissed     bool                `json:"proceedDismissed,omitempty"`
 	ErrorDismissed       bool                `json:"errorDismissed,omitempty"`
+	ErrorViewed          bool                `json:"errorViewed,omitempty"`
 	InteractionDismissed bool                `json:"interactionDismissed,omitempty"`
 	AttentionDismissed   bool                `json:"attentionDismissed,omitempty"`
 	AttentionRev         int64               `json:"attentionRev,omitempty"`
@@ -1406,6 +1407,7 @@ type TrajectoryDetails struct {
 	CanProceed           bool                `json:"canProceed"`
 	ProceedDismissed     bool                `json:"proceedDismissed,omitempty"`
 	ErrorDismissed       bool                `json:"errorDismissed,omitempty"`
+	ErrorViewed          bool                `json:"errorViewed,omitempty"`
 	InteractionDismissed bool                `json:"interactionDismissed,omitempty"`
 	AttentionDismissed   bool                `json:"attentionDismissed,omitempty"`
 	AttentionRev         int64               `json:"attentionRev,omitempty"`

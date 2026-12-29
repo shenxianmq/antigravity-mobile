@@ -878,6 +878,7 @@ func (p *Proxy) handleCascadeMessages(w http.ResponseWriter, r *http.Request) {
 		CanProceed:              details.CanProceed,
 		ProceedDismissed:        details.ProceedDismissed,
 		ErrorDismissed:          details.ErrorDismissed,
+		ErrorViewed:             details.ErrorViewed,
 		InteractionDismissed:    details.InteractionDismissed,
 		AttentionDismissed:      details.AttentionDismissed,
 		AttentionRev:            details.AttentionRev,

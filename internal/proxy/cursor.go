@@ -582,6 +582,11 @@ func (p *Proxy) startDesktopFocusWatcherWithInterval(ctx context.Context, interv
 					patchedRead = p.summariesHub.PatchEntryReadState(port, cid, annFields.lastUserViewTime, markedPtr)
 					if annFields.hasLastUserViewTime && !(annFields.hasMarkedAsUnread && annFields.markedAsUnread) {
 						p.notifyCascadeRead(cid, annFields.lastUserViewTime)
+						if !prevAnn.hasLastUserViewTime || annFields.lastUserViewTime.After(prevAnn.lastUserViewTime) {
+							if p.maybeMarkErrorViewedOnRead(cid) {
+								patchedRead = true
+							}
+						}
 					}
 				}
 				patchedPinned := false

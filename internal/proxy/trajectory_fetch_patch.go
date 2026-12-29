@@ -834,11 +834,12 @@ func (p *Proxy) parseTrajectoryDetailsCachedOpts(rawResp *upstreamTrajectoryResp
 				cached.touch(time.Now())
 				cp := *cached.parsed
 				defaultTrajCache.trajCacheMu.RUnlock()
-				procDim, errDim, interDim, attRev := SnapshotAttentionDismiss(cp.CascadeID, cp.TotalSteps)
+				procDim, errDim, errViewed, interDim, attRev := SnapshotAttentionDismissState(cp.CascadeID, cp.TotalSteps)
 				cp.ProceedDismissed = cp.CanProceed && procDim
 				cp.ErrorDismissed = cp.HasError && errDim
+				cp.ErrorViewed = cp.HasError && errViewed
 				cp.InteractionDismissed = cp.PendingInteraction != nil && interDim
-				cp.AttentionDismissed = cp.ProceedDismissed || cp.ErrorDismissed || cp.InteractionDismissed
+				cp.AttentionDismissed = cp.ProceedDismissed || (cp.ErrorDismissed && !cp.ErrorViewed) || cp.InteractionDismissed
 				cp.AttentionRev = attRev
 				return cp
 			}

@@ -733,6 +733,7 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 		h.i64(int64(p.ScheduledSummarySignature(id)))
 		h.flag(IsProceedDismissed(id, cs.stepCount))
 		h.flag(IsErrorDismissed(id, cs.stepCount))
+		h.flag(IsErrorExplicitlyDismissed(id, cs.stepCount))
 		h.flag(IsInteractionDismissed(id, cs.stepCount))
 		isCloud := isCloudSummaryMap(cs.data) || p.IsCloudCascade(id)
 		isRC := !isCloud && (isRemoteControlMirrorSummary(cs.data) || p.IsRemoteControlCascade(id))
@@ -1750,7 +1751,11 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 			if IsErrorDismissed(cid, stepCount) {
 				s["hasError"] = false
 				s["errorDismissed"] = true
-				s["attentionDismissed"] = true
+				if IsErrorExplicitlyDismissed(cid, stepCount) {
+					s["attentionDismissed"] = true
+				} else {
+					s["errorViewed"] = true
+				}
 				if s["status"] == "CASCADE_RUN_STATUS_ERROR" {
 					s["status"] = "CASCADE_RUN_STATUS_IDLE"
 				}
@@ -2304,7 +2309,11 @@ func applyTrajectoryDetailsToSummary(s map[string]interface{}, cid string, detai
 		if details.ErrorDismissed {
 			s["hasError"] = false
 			s["errorDismissed"] = true
-			s["attentionDismissed"] = true
+			if !details.ErrorViewed {
+				s["attentionDismissed"] = true
+			} else {
+				s["errorViewed"] = true
+			}
 			s["status"] = "CASCADE_RUN_STATUS_IDLE"
 			s["errorMessage"] = details.ErrorMessage
 		} else {

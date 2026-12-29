@@ -679,6 +679,9 @@ extension ChatViewModel {
                 if self.errorDismissed != result.errorDismissed {
                     self.errorDismissed = result.errorDismissed
                 }
+                if self.errorViewed != result.errorViewed {
+                    self.errorViewed = result.errorViewed
+                }
             }
             if result.interactionDismissed || !staleAttentionFrame || result.pendingInteraction == nil {
                 if self.interactionDismissed != result.interactionDismissed {

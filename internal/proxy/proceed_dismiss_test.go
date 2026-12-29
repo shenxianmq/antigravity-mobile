@@ -382,3 +382,192 @@ func TestAttentionDismissSnapshotAtomicAndStreamFingerprint(t *testing.T) {
 		t.Fatalf("expected StreamUpdatePayload.Fingerprint to change when AttentionRev advances")
 	}
 }
+
+func TestMarkErrorViewedOnSingleReadClearsBadgeAndAutoRevives(t *testing.T) {
+	testutil.TempHome(t)
+	cid := "77777777-7777-7777-7777-777777777777"
+	defer ClearTrajectoryCache(cid)
+	defer ClearAttentionDismissed(cid, "all")
+
+	// Zero step count must never be recorded as a viewed watermark (would suppress future errors forever).
+	if MarkErrorViewed(cid, 0) {
+		t.Fatalf("expected MarkErrorViewed(cid, 0) to return false")
+	}
+
+	var raw upstreamTrajectoryResp
+	if err := json.Unmarshal([]byte(`{
+		"status": "CASCADE_RUN_STATUS_ERROR",
+		"trajectory": {
+			"cascadeId": "77777777-7777-7777-7777-777777777777",
+			"steps": [
+				{"type": "CORTEX_STEP_TYPE_USER_INPUT", "status": "CORTEX_STEP_STATUS_DONE", "userInput": {"userResponse": "run"}},
+				{"type": "CORTEX_STEP_TYPE_ERROR_MESSAGE", "status": "CORTEX_STEP_STATUS_ERROR", "errorMessage": {"error": {"userErrorMessage": "network timeout"}}}
+			]
+		}
+	}`), &raw); err != nil {
+		t.Fatalf("unmarshal test trajectory: %v", err)
+	}
+
+	p := &Proxy{}
+	// Record viewed error at step 2
+	if !MarkErrorViewed(cid, 2) {
+		t.Fatalf("expected MarkErrorViewed(cid, 2) to return true")
+	}
+	if !IsErrorDismissed(cid, 2) || !IsErrorViewed(cid, 2) {
+		t.Fatalf("expected error dismissed & viewed at step 2")
+	}
+	if IsErrorExplicitlyDismissed(cid, 2) || IsAnyAttentionDismissed(cid, 2) {
+		t.Fatalf("expected viewed error NOT to count as explicitly ignored")
+	}
+
+	// Summary enrichment clears active error without stamping attentionDismissed ("已忽略").
+	s := map[string]interface{}{
+		"status":                          "CASCADE_RUN_STATUS_ERROR",
+		"stepCount":                       2,
+		"latestExecutorTerminationReason": "EXECUTOR_TERMINATION_REASON_ERROR",
+	}
+	ApplySummaryEnrichmentToMap(s, SummaryEnrichment{
+		CascadeID:    cid,
+		StepCount:    2,
+		HasError:     true,
+		ErrorMessage: "network timeout",
+	}, map[string]bool{})
+	if s["hasError"] != false || s["errorDismissed"] != true || s["errorViewed"] != true || s["status"] != "CASCADE_RUN_STATUS_IDLE" {
+		t.Fatalf("unexpected enriched summary for viewed error: %+v", s)
+	}
+	if s["attentionDismissed"] == true {
+		t.Fatalf("expected viewed error NOT to set attentionDismissed=true, got %+v", s)
+	}
+	cs := ComputeCanonicalSummaryState(s, 0, time.Now())
+	if cs.ResolvedStatus != ResolvedStatusIdle || cs.TriageBucket != TriageBucketCompleted || cs.ActiveTier != -1 {
+		t.Fatalf("expected viewed error canonical state IDLE/completed/-1, got %+v", cs)
+	}
+
+	// Trajectory parse marks ErrorDismissed=true, ErrorViewed=true, AttentionDismissed=false.
+	snap := p.ParseTrajectoryDetailsCached(&raw)
+	if !snap.ErrorDismissed || !snap.ErrorViewed || snap.AttentionDismissed {
+		t.Fatalf("unexpected trajectory flags for viewed error: ErrorDismissed=%v ErrorViewed=%v AttentionDismissed=%v",
+			snap.ErrorDismissed, snap.ErrorViewed, snap.AttentionDismissed)
+	}
+	// Managed queue must remain paused on viewed-only errors until user continues or explicitly ignores.
+	if !hasActiveBlockingWorkForQueue(&snap) {
+		t.Fatalf("expected managed queue to stay paused for view-only error")
+	}
+
+	// StreamUpdatePayload.Fingerprint differentiates ErrorViewed true vs false.
+	fpViewed := (&StreamUpdatePayload{Type: "update", CascadeID: cid, Status: "CASCADE_RUN_STATUS_ERROR", ErrorDismissed: true, ErrorViewed: true}).Fingerprint()
+	fpExplicit := (&StreamUpdatePayload{Type: "update", CascadeID: cid, Status: "CASCADE_RUN_STATUS_ERROR", ErrorDismissed: true, ErrorViewed: false}).Fingerprint()
+	if fpViewed == fpExplicit {
+		t.Fatalf("expected StreamUpdatePayload.Fingerprint to differentiate ErrorViewed")
+	}
+
+	// Advancing to step 3 auto-revives error detection.
+	if IsErrorDismissed(cid, 3) || IsErrorViewed(cid, 3) {
+		t.Fatalf("expected viewed error watermark to auto-revive at step 3")
+	}
+
+	// Explicit manual dismissal upgrades to explicit ignore and unblocks managed queue.
+	MarkAttentionDismissed(cid, "error", 2)
+	if !IsErrorExplicitlyDismissed(cid, 2) || IsErrorViewed(cid, 2) {
+		t.Fatalf("expected explicit dismiss to supersede viewed flag")
+	}
+	snapExplicit := p.ParseTrajectoryDetailsCached(&raw)
+	if !snapExplicit.ErrorDismissed || snapExplicit.ErrorViewed || !snapExplicit.AttentionDismissed {
+		t.Fatalf("unexpected flags after explicit dismiss: %+v", snapExplicit)
+	}
+	if hasActiveBlockingWorkForQueue(&snapExplicit) {
+		t.Fatalf("expected explicit error dismissal to unblock managed queue")
+	}
+
+	// ClearAttentionDismissed("all") clears both explicit and viewed error watermarks.
+	ClearAttentionDismissed(cid, "all")
+	if IsErrorDismissed(cid, 2) || IsErrorViewed(cid, 2) || IsErrorExplicitlyDismissed(cid, 2) {
+		t.Fatalf("expected ClearAttentionDismissed(all) to clear all error watermarks")
+	}
+}
+
+func TestUpdateConversationAnnotations_SingleReadAutoClearsErrorBulkDoesNot(t *testing.T) {
+	testutil.TempHome(t)
+	cidSingle := "88888888-8888-8888-8888-888888888881"
+	cidBulkA := "88888888-8888-8888-8888-888888888882"
+	cidBulkB := "88888888-8888-8888-8888-888888888883"
+	defer ClearAttentionDismissed(cidSingle, "all")
+	defer ClearAttentionDismissed(cidBulkA, "all")
+	defer ClearAttentionDismissed(cidBulkB, "all")
+
+	p, _ := newMockTLSProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	})
+	port, _ := p.ActiveUpstream()
+
+	seedErrSummary := func(cid string, steps int) {
+		raw, _ := json.Marshal(map[string]interface{}{
+			"status":                          "CASCADE_RUN_STATUS_ERROR",
+			"stepCount":                       steps,
+			"hasError":                        true,
+			"latestExecutorTerminationReason": "EXECUTOR_TERMINATION_REASON_ERROR",
+			"lastModifiedTime":                time.Now().UTC().Add(-time.Minute).Format(time.RFC3339),
+		})
+		p.allTrajectories.mu.Lock()
+		if p.allTrajectories.entries == nil {
+			p.allTrajectories.entries = make(map[string]json.RawMessage)
+		}
+		p.allTrajectories.entries[cid] = raw
+		p.allTrajectories.mu.Unlock()
+		p.summariesHub.mu.Lock()
+		if p.summariesHub.entries == nil {
+			p.summariesHub.entries = make(map[string]json.RawMessage)
+		}
+		p.summariesHub.port = port
+		p.summariesHub.entries[cid] = raw
+		p.summariesHub.mu.Unlock()
+	}
+	seedErrSummary(cidBulkA, 8)
+	seedErrSummary(cidBulkB, 9)
+
+	// 1. Bulk mark-read (>1 cascadeId) must NOT silently clear errors on unopened conversations.
+	bulkBody, _ := json.Marshal(map[string]interface{}{
+		"cascadeIds": []string{cidBulkA, cidBulkB},
+		"annotations": map[string]interface{}{
+			"markedAsUnread":   false,
+			"lastUserViewTime": time.Now().UTC().Format(time.RFC3339Nano),
+		},
+		"mergeAnnotations": true,
+	})
+	recBulk := httptest.NewRecorder()
+	p.ServeHTTP(recBulk, httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations", bytes.NewReader(bulkBody)))
+	if recBulk.Code != http.StatusOK {
+		t.Fatalf("bulk UpdateConversationAnnotations failed: %d %s", recBulk.Code, recBulk.Body.String())
+	}
+	if IsErrorDismissed(cidBulkA, 8) || IsErrorDismissed(cidBulkB, 9) {
+		t.Fatalf("bulk mark-read must not auto-dismiss errors on unopened conversations")
+	}
+
+	// 2. Single-conversation read (opening the errored chat) auto-clears the error at step 12.
+	// Seed right before the request because the bulk UpdateConversationAnnotations above calls
+	// invalidateAllTrajectories(), clearing the in-memory summary snapshot.
+	seedErrSummary(cidSingle, 12)
+	singleBody, _ := json.Marshal(map[string]interface{}{
+		"cascadeIds": []string{cidSingle},
+		"annotations": map[string]interface{}{
+			"markedAsUnread":   false,
+			"lastUserViewTime": time.Now().UTC().Format(time.RFC3339Nano),
+		},
+		"mergeAnnotations": true,
+	})
+	recSingle := httptest.NewRecorder()
+	p.ServeHTTP(recSingle, httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations", bytes.NewReader(singleBody)))
+	if recSingle.Code != http.StatusOK {
+		t.Fatalf("single UpdateConversationAnnotations failed: %d %s", recSingle.Code, recSingle.Body.String())
+	}
+	if !IsErrorDismissed(cidSingle, 12) || !IsErrorViewed(cidSingle, 12) {
+		t.Fatalf("expected single-conversation read to mark error viewed at step 12")
+	}
+	if IsErrorExplicitlyDismissed(cidSingle, 12) {
+		t.Fatalf("expected single-conversation read NOT to mark explicit ignore")
+	}
+	if IsErrorDismissed(cidSingle, 13) {
+		t.Fatalf("expected new error at step 13 to auto-revive")
+	}
+}
