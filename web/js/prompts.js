@@ -1,13 +1,15 @@
-// AGY Plus 锦囊（只读同步桌面端 prompts.json）
+// AGY Plus 锦囊（双向同步桌面端 prompts.json，含「最近使用」与使用回写）
 (function () {
   const PROMPTS_CACHE_KEY = "mgy_agy_plus_prompts_v1";
+  const RECENT_CATEGORY = "__recent__";
   const ALL_CATEGORY = "__all__";
 
   const promptsState = {
     available: false,
     categories: [],
     items: [],
-    selectedCategory: ALL_CATEGORY,
+    selectedCategory: RECENT_CATEGORY,
+    userPickedTab: false,
     query: "",
     loading: false,
     error: "",
@@ -45,25 +47,104 @@
       .replace(/"/g, "&quot;");
   }
 
-  function filteredPrompts() {
-    const q = promptsState.query.trim().toLowerCase();
-    return promptsState.items.filter((item) => {
-      if (promptsState.selectedCategory !== ALL_CATEGORY && item.category !== promptsState.selectedCategory) {
-        return false;
-      }
-      if (!q) return true;
-      return (
-        String(item.name || "").toLowerCase().includes(q) ||
-        String(item.note || "").toLowerCase().includes(q) ||
-        String(item.content || "").toLowerCase().includes(q) ||
-        String(item.category || "").toLowerCase().includes(q)
-      );
-    });
+  function getRecentItems() {
+    return promptsState.items
+      .filter((item) => typeof item.lastUsedAt === "number" && item.lastUsedAt > 0)
+      .sort((a, b) => (b.lastUsedAt || 0) - (a.lastUsedAt || 0));
   }
 
-  function applyPromptContent(content) {
-    const text = String(content || "").trim();
+  function filteredPrompts() {
+    const q = promptsState.query.trim().toLowerCase();
+    let list;
+    if (promptsState.selectedCategory === RECENT_CATEGORY) {
+      const recent = getRecentItems();
+      if (!q) return recent;
+      const unvisited = promptsState.items.filter(
+        (item) => !(typeof item.lastUsedAt === "number" && item.lastUsedAt > 0)
+      );
+      list = recent.concat(unvisited);
+    } else if (promptsState.selectedCategory === ALL_CATEGORY) {
+      list = promptsState.items;
+    } else {
+      list = promptsState.items.filter((item) => item.category === promptsState.selectedCategory);
+    }
+    if (!q) return list;
+    const isScopedCategory =
+      promptsState.selectedCategory !== ALL_CATEGORY &&
+      promptsState.selectedCategory !== RECENT_CATEGORY;
+    const nameHits = [];
+    const metaHits = [];
+    const contentHits = [];
+    const categoryFallbackHits = [];
+    for (const item of list) {
+      if (String(item.name || "").toLowerCase().includes(q)) {
+        nameHits.push(item);
+        continue;
+      }
+      const noteHit = String(item.note || "").toLowerCase().includes(q);
+      const catHit = String(item.category || "").toLowerCase().includes(q);
+      if (noteHit || (!isScopedCategory && catHit)) {
+        metaHits.push(item);
+        continue;
+      }
+      if (String(item.content || "").toLowerCase().includes(q)) {
+        contentHits.push(item);
+        continue;
+      }
+      if (isScopedCategory && catHit) {
+        categoryFallbackHits.push(item);
+      }
+    }
+    return nameHits.concat(metaHits, contentHits, categoryFallbackHits);
+  }
+
+  async function recordPromptUseOnGateway(id) {
+    if (!id) return;
+    const now = Date.now();
+    // 乐观更新本地 lastUsedAt，下次立即打开也能看到置顶
+    let updatedLocal = false;
+    promptsState.items = promptsState.items.map((it) => {
+      if (it.id === id) {
+        updatedLocal = true;
+        return { ...it, lastUsedAt: now };
+      }
+      return it;
+    });
+    if (updatedLocal) {
+      savePromptsCache({
+        available: promptsState.available,
+        categories: promptsState.categories,
+        items: promptsState.items,
+        updatedAt: now,
+      });
+    }
+    try {
+      const resp = await fetch("/gateway/prompts/use", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+        cache: "no-store",
+      });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (data && Array.isArray(data.items)) {
+        promptsState.available = Boolean(data.available);
+        promptsState.categories = Array.isArray(data.categories) ? data.categories : promptsState.categories;
+        promptsState.items = data.items;
+        savePromptsCache(data);
+        const sheet = document.getElementById("sheet-prompts");
+        if (sheet && !sheet.classList.contains("hidden")) {
+          renderPromptsSheet();
+        }
+      }
+    } catch (_) {}
+  }
+
+  function applyPromptItem(item) {
+    if (!item) return;
+    const text = String(item.content || "").trim();
     if (!text) return;
+    recordPromptUseOnGateway(item.id);
     closePromptsSheet();
     const mainInput = document.getElementById("chat-input");
     const activeInput =
@@ -92,7 +173,9 @@
     const body = document.getElementById("prompts-body");
     if (!body) return;
 
+    const recentCount = getRecentItems().length;
     const tabsHtml = [
+      `<button type="button" class="prompts-tab${promptsState.selectedCategory === RECENT_CATEGORY ? " active" : ""}" data-cat="${RECENT_CATEGORY}">最近使用 (${recentCount})</button>`,
       `<button type="button" class="prompts-tab${promptsState.selectedCategory === ALL_CATEGORY ? " active" : ""}" data-cat="${ALL_CATEGORY}">全部 (${promptsState.items.length})</button>`,
       ...promptsState.categories.map((cat) => {
         const count = promptsState.items.filter((it) => it.category === cat).length;
@@ -110,7 +193,11 @@
     } else if (!promptsState.available && promptsState.items.length === 0) {
       listHtml = `<div class="prompts-empty">未在宿主 Mac 找到 AGY Plus 锦囊文件（prompts.json）。</div>`;
     } else if (list.length === 0) {
-      listHtml = `<div class="prompts-empty">当前分类或搜索词下没有匹配的锦囊。</div>`;
+      const emptyMsg =
+        !promptsState.query.trim() && promptsState.selectedCategory === RECENT_CATEGORY
+          ? "用过锦囊后会出现在这里"
+          : "当前分类或搜索词下没有匹配的锦囊。";
+      listHtml = `<div class="prompts-empty">${emptyMsg}</div>`;
     } else {
       listHtml = list
         .map((item) => {
@@ -160,6 +247,7 @@
     body.querySelectorAll(".prompts-tab").forEach((btn) => {
       btn.addEventListener("click", () => {
         promptsState.selectedCategory = btn.getAttribute("data-cat") || ALL_CATEGORY;
+        promptsState.userPickedTab = true;
         renderPromptsSheet();
       });
     });
@@ -168,7 +256,7 @@
       card.addEventListener("click", () => {
         const id = card.getAttribute("data-prompt-id");
         const found = promptsState.items.find((it) => it.id === id);
-        if (found) applyPromptContent(found.content);
+        if (found) applyPromptItem(found);
       });
     });
   }
@@ -184,7 +272,10 @@
       promptsState.categories = Array.isArray(data.categories) ? data.categories : [];
       promptsState.items = Array.isArray(data.items) ? data.items : [];
       if (data.error) promptsState.error = String(data.error);
-      if (
+      if (!promptsState.userPickedTab) {
+        promptsState.selectedCategory = getRecentItems().length > 0 ? RECENT_CATEGORY : ALL_CATEGORY;
+      } else if (
+        promptsState.selectedCategory !== RECENT_CATEGORY &&
         promptsState.selectedCategory !== ALL_CATEGORY &&
         !promptsState.categories.includes(promptsState.selectedCategory)
       ) {
@@ -208,6 +299,8 @@
     if (promptsState.items.length === 0) {
       loadPromptsCache();
     }
+    promptsState.userPickedTab = false;
+    promptsState.selectedCategory = getRecentItems().length > 0 ? RECENT_CATEGORY : ALL_CATEGORY;
     sheet.classList.remove("hidden");
     renderPromptsSheet();
     if (typeof triggerHaptic === "function") triggerHaptic("light");

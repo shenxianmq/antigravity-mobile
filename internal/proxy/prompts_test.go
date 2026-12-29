@@ -1,11 +1,13 @@
 package proxy
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -133,5 +135,101 @@ func TestHandlePromptsMissingAndCorruptAndMethodNotAllowed(t *testing.T) {
 	p.HandlePrompts(rec3, httptest.NewRequest(http.MethodPost, "/gateway/prompts", nil))
 	if rec3.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("POST status = %d, want 405", rec3.Code)
+	}
+}
+
+func TestHandlePromptsUseUpdatesLastUsedAtLosslessly(t *testing.T) {
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "prompts.json")
+	payload := `{
+  "version": 1,
+  "extraTopField": "keep-me",
+  "categories": ["夫人锦囊", "审查把关"],
+  "items": [
+    {
+      "id": "p-1",
+      "name": "护魂再动刀",
+      "category": "审查把关",
+      "content": "先拿真实历史证据回答 3 个问题",
+      "action": "fill",
+      "extraItemField": 42
+    },
+    {
+      "id": "p-2",
+      "name": "直发测试",
+      "category": "夫人锦囊",
+      "content": "立即执行",
+      "action": "send",
+      "lastUsedAt": 1700000000000
+    }
+  ]
+}`
+	if err := os.WriteFile(fp, []byte(payload), 0o600); err != nil {
+		t.Fatalf("write prompts.json: %v", err)
+	}
+	old := agyPlusPromptsPathOverride
+	agyPlusPromptsPathOverride = fp
+	resetPromptsCacheForTest()
+	defer func() {
+		agyPlusPromptsPathOverride = old
+		resetPromptsCacheForTest()
+	}()
+
+	p := &Proxy{}
+
+	// GET -> 405
+	recMethod := httptest.NewRecorder()
+	p.HandlePromptsUse(recMethod, httptest.NewRequest(http.MethodGet, "/gateway/prompts/use", nil))
+	if recMethod.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /gateway/prompts/use status = %d, want 405", recMethod.Code)
+	}
+
+	// POST valid id -> 200 and updates lastUsedAt on disk & response while keeping unknown fields
+	rec := httptest.NewRecorder()
+	p.HandlePromptsUse(rec, httptest.NewRequest(http.MethodPost, "/gateway/prompts/use", bytes.NewBufferString(`{"id":"p-1"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /gateway/prompts/use status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	var resp AgyPlusPromptsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(resp.Items) != 2 || resp.Items[0].LastUsedAt <= 0 {
+		t.Fatalf("expected p-1 lastUsedAt > 0, got %#v", resp.Items)
+	}
+	if resp.Items[1].LastUsedAt != 1700000000000 {
+		t.Fatalf("expected p-2 lastUsedAt preserved, got %d", resp.Items[1].LastUsedAt)
+	}
+
+	diskBytes, err := os.ReadFile(fp)
+	if err != nil {
+		t.Fatalf("read back prompts.json: %v", err)
+	}
+	diskText := string(diskBytes)
+	if !strings.Contains(diskText, `"extraTopField": "keep-me"`) || !strings.Contains(diskText, `"extraItemField": 42`) {
+		t.Fatalf("unknown fields were lost on write:\n%s", diskText)
+	}
+
+	// POST unknown id -> 404
+	rec404 := httptest.NewRecorder()
+	p.HandlePromptsUse(rec404, httptest.NewRequest(http.MethodPost, "/gateway/prompts/use", bytes.NewBufferString(`{"id":"nonexistent"}`)))
+	if rec404.Code != http.StatusNotFound {
+		t.Fatalf("unknown id status = %d, want 404", rec404.Code)
+	}
+
+	// Corrupt file -> 409 and must not overwrite
+	corruptPath := filepath.Join(dir, "corrupt.json")
+	_ = os.WriteFile(corruptPath, []byte("{corrupt"), 0o600)
+	agyPlusPromptsPathOverride = corruptPath
+	resetPromptsCacheForTest()
+	recCorrupt := httptest.NewRecorder()
+	p.HandlePromptsUse(recCorrupt, httptest.NewRequest(http.MethodPost, "/gateway/prompts/use", bytes.NewBufferString(`{"id":"p-1"}`)))
+	if recCorrupt.Code != http.StatusConflict {
+		t.Fatalf("corrupt status = %d, want 409", recCorrupt.Code)
+	}
+	afterCorrupt, _ := os.ReadFile(corruptPath)
+	if string(afterCorrupt) != "{corrupt" {
+		t.Fatalf("corrupt file was overwritten: %q", string(afterCorrupt))
 	}
 }

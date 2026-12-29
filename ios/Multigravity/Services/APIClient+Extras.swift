@@ -613,13 +613,28 @@ extension APIClient {
         )
     }
 
-    /// 获取桌面端 AGY Plus 锦囊列表（GET /gateway/prompts，只读同步）。
+    /// 获取桌面端 AGY Plus 锦囊列表（GET /gateway/prompts）。
     public func fetchAgyPlusPrompts(baseURL: URL) async throws -> AgyPlusPromptsResponse {
         try await gatewayJSONRequest(
             method: "GET",
             path: "gateway/prompts",
             baseURL: baseURL,
             failurePrefix: String(localized: "获取锦囊失败")
+        )
+    }
+
+    /// 回写锦囊使用时间（POST /gateway/prompts/use），同步至桌面端 AGY Plus「最近使用」。
+    public func recordAgyPlusPromptUse(id: String, baseURL: URL) async throws -> AgyPlusPromptsResponse {
+        struct UseRequest: Encodable {
+            let id: String
+        }
+        let body = try JSONEncoder().encode(UseRequest(id: id))
+        return try await gatewayJSONRequest(
+            method: "POST",
+            path: "gateway/prompts/use",
+            bodyData: body,
+            baseURL: baseURL,
+            failurePrefix: String(localized: "同步锦囊使用记录失败")
         )
     }
 

@@ -73,6 +73,44 @@ public final class AgyPlusPromptsStore {
             }
         }
     }
+
+    public func recordUse(id: String) async {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        // 乐观更新本地 lastUsedAt，立即在「最近使用」置顶
+        var updatedLocal = false
+        self.items = self.items.map { item in
+            guard item.id == id else { return item }
+            updatedLocal = true
+            return AgyPlusPromptItem(
+                id: item.id,
+                name: item.name,
+                category: item.category,
+                content: item.content,
+                action: item.action,
+                note: item.note,
+                createdAt: item.createdAt,
+                updatedAt: item.updatedAt,
+                lastUsedAt: nowMs
+            )
+        }
+        if updatedLocal {
+            Self.saveCache(AgyPlusPromptsResponse(
+                version: 1,
+                available: available,
+                categories: categories,
+                items: items,
+                updatedAt: nowMs,
+                error: nil
+            ))
+        }
+        guard let baseURL = AppSettings.shared.serverURL else { return }
+        if let resp = try? await APIClient.shared.recordAgyPlusPromptUse(id: id, baseURL: baseURL) {
+            self.available = resp.available
+            self.categories = resp.categories
+            self.items = resp.items
+            Self.saveCache(resp)
+        }
+    }
 }
 
 private struct PromptsScaleButtonStyle: ButtonStyle {
@@ -113,10 +151,17 @@ public struct PromptsChipButton: View {
     }
 }
 
+private enum PromptsTabSelection: Equatable {
+    case recent
+    case all
+    case category(String)
+}
+
 public struct AgyPlusPromptsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var store = AgyPlusPromptsStore.shared
-    @State private var selectedCategory: String? = nil
+    @State private var selectedTab: PromptsTabSelection = .recent
+    @State private var userPickedTab: Bool = false
     @State private var searchText: String = ""
 
     let onSelectPrompt: (AgyPlusPromptItem) -> Void
@@ -125,18 +170,59 @@ public struct AgyPlusPromptsSheet: View {
         self.onSelectPrompt = onSelectPrompt
     }
 
+    private var recentItems: [AgyPlusPromptItem] {
+        store.items
+            .filter { ($0.lastUsedAt ?? 0) > 0 }
+            .sorted { ($0.lastUsedAt ?? 0) > ($1.lastUsedAt ?? 0) }
+    }
+
     private var filteredItems: [AgyPlusPromptItem] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return store.items.filter { item in
-            if let cat = selectedCategory, item.category != cat {
-                return false
-            }
-            guard !q.isEmpty else { return true }
-            return item.name.lowercased().contains(q)
-                || (item.note?.lowercased().contains(q) ?? false)
-                || item.content.lowercased().contains(q)
-                || item.category.lowercased().contains(q)
+        let baseList: [AgyPlusPromptItem]
+        switch selectedTab {
+        case .recent:
+            let recent = recentItems
+            if q.isEmpty { return recent }
+            let unvisited = store.items.filter { ($0.lastUsedAt ?? 0) <= 0 }
+            baseList = recent + unvisited
+        case .all:
+            baseList = store.items
+        case .category(let cat):
+            baseList = store.items.filter { $0.category == cat }
         }
+        guard !q.isEmpty else { return baseList }
+
+        let isScopedCategory: Bool
+        if case .category = selectedTab {
+            isScopedCategory = true
+        } else {
+            isScopedCategory = false
+        }
+
+        var nameHits: [AgyPlusPromptItem] = []
+        var metaHits: [AgyPlusPromptItem] = []
+        var contentHits: [AgyPlusPromptItem] = []
+        var categoryFallbackHits: [AgyPlusPromptItem] = []
+        for item in baseList {
+            if item.name.lowercased().contains(q) {
+                nameHits.append(item)
+                continue
+            }
+            let noteHit = item.note?.lowercased().contains(q) ?? false
+            let catHit = item.category.lowercased().contains(q)
+            if noteHit || (!isScopedCategory && catHit) {
+                metaHits.append(item)
+                continue
+            }
+            if item.content.lowercased().contains(q) {
+                contentHits.append(item)
+                continue
+            }
+            if isScopedCategory && catHit {
+                categoryFallbackHits.append(item)
+            }
+        }
+        return nameHits + metaHits + contentHits + categoryFallbackHits
     }
 
     public var body: some View {
@@ -172,9 +258,12 @@ public struct AgyPlusPromptsSheet: View {
                 }
             }
             .task {
+                selectedTab = recentItems.isEmpty ? .all : .recent
                 await store.refresh()
-                if let cat = selectedCategory, !store.categories.contains(cat) {
-                    selectedCategory = nil
+                if !userPickedTab {
+                    selectedTab = recentItems.isEmpty ? .all : .recent
+                } else if case .category(let cat) = selectedTab, !store.categories.contains(cat) {
+                    selectedTab = .all
                 }
             }
         }
@@ -183,13 +272,19 @@ public struct AgyPlusPromptsSheet: View {
     private var categoryTabsBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                categoryPill(title: "全部 (\(store.items.count))", isSelected: selectedCategory == nil) {
-                    selectedCategory = nil
+                categoryPill(title: "最近使用 (\(recentItems.count))", isSelected: selectedTab == .recent) {
+                    selectedTab = .recent
+                    userPickedTab = true
+                }
+                categoryPill(title: "全部 (\(store.items.count))", isSelected: selectedTab == .all) {
+                    selectedTab = .all
+                    userPickedTab = true
                 }
                 ForEach(store.categories, id: \.self) { cat in
                     let count = store.items.filter { $0.category == cat }.count
-                    categoryPill(title: "\(cat) (\(count))", isSelected: selectedCategory == cat) {
-                        selectedCategory = cat
+                    categoryPill(title: "\(cat) (\(count))", isSelected: selectedTab == .category(cat)) {
+                        selectedTab = .category(cat)
+                        userPickedTab = true
                     }
                 }
             }
@@ -252,7 +347,9 @@ public struct AgyPlusPromptsSheet: View {
         } else if filteredItems.isEmpty {
             VStack(spacing: 10) {
                 Spacer()
-                Text("当前分类或搜索词下没有匹配的锦囊。")
+                Text(searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && selectedTab == .recent
+                     ? "用过锦囊后会出现在这里"
+                     : "当前分类或搜索词下没有匹配的锦囊。")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
                 Spacer()
@@ -264,6 +361,8 @@ public struct AgyPlusPromptsSheet: View {
                     ForEach(filteredItems) { item in
                         Button {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            let usedId = item.id
+                            Task { await AgyPlusPromptsStore.shared.recordUse(id: usedId) }
                             dismiss()
                             onSelectPrompt(item)
                         } label: {

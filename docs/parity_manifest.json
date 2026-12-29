@@ -947,7 +947,15 @@
       "web_pwa": "supported",
       "ios": "supported",
       "android": "exempt",
-      "note": "Read-only mirror of local agy-plus prompts.json for Web PWA and iOS (Android skipped per workspace rule)."
+      "note": "Mirror of local agy-plus prompts.json for Web PWA and iOS (Android skipped per workspace rule)."
+    },
+    "/gateway/prompts/use": {
+      "category": "prompts",
+      "desktop_web": "native_upstream",
+      "web_pwa": "supported",
+      "ios": "supported",
+      "android": "exempt",
+      "note": "Atomically records lastUsedAt into local agy-plus prompts.json for bidirectional recent-prompts sync across desktop, Web PWA, and iOS."
     },
     "/gateway/marketplace": {
       "category": "plugins",
