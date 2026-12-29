@@ -6,6 +6,7 @@ public struct AccountQuotaSheet: View {
     @Environment(\.displayScale) var displayScale
     @Environment(\.scenePhase) var scenePhase
     @AppStorage("cockpit_email_masked") var isMasked: Bool = false
+    @AppStorage("cockpit_quota_summary_family") var summaryFamilyRaw: String = QuotaSummaryFamily.gemini.rawValue
     @State var switchingAccountId: String? = nil
     @State var pendingSwitch: CockpitAccountQuota? = nil
     @State var showSwitchConfirm: Bool = false
@@ -103,6 +104,14 @@ public struct AccountQuotaSheet: View {
             return all.filter { $0.id != cur.id }
         }
         return all
+    }
+
+    var summaryFamily: QuotaSummaryFamily {
+        QuotaSummaryFamily(rawValue: summaryFamilyRaw) ?? .gemini
+    }
+
+    var tierQuotaSummaries: [TierQuotaSummary] {
+        quotaResponse?.tierQuotaSummaries(family: summaryFamily) ?? []
     }
     
     var cockpitInstallHintCard: some View {
@@ -252,6 +261,10 @@ public struct AccountQuotaSheet: View {
                         if selectedTab == 1 {
                             tokenHistorySection
                         } else {
+                            if !tierQuotaSummaries.isEmpty {
+                                tierQuotaSummaryCard(summaries: tierQuotaSummaries)
+                            }
+
                             if let current = currentAccount {
                                 VStack(alignment: .leading, spacing: 10) {
                                     let activeTitle = Text("当前使用账号")
@@ -649,6 +662,129 @@ public struct AccountQuotaSheet: View {
         switchingAccountId = nil
     }
     
+    private struct SummaryCapsuleButtonStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
+                .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+        }
+    }
+
+    @ViewBuilder
+    func tierQuotaSummaryCard(summaries: [TierQuotaSummary]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("档位汇总")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 6)
+
+                HStack(spacing: 2) {
+                    ForEach(QuotaSummaryFamily.allCases, id: \.self) { family in
+                        let isSelected = summaryFamily == family
+                        let tint: Color = family == .gemini
+                            ? Color(red: 37.0 / 255.0, green: 99.0 / 255.0, blue: 235.0 / 255.0)
+                            : Color(red: 217.0 / 255.0, green: 119.0 / 255.0, blue: 6.0 / 255.0)
+                        Button {
+                            guard summaryFamily != family else { return }
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                summaryFamilyRaw = family.rawValue
+                            }
+                        } label: {
+                            Text(family.rawValue)
+                                .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                                .foregroundColor(isSelected ? tint : .secondary)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(isSelected ? tint.opacity(colorScheme == .dark ? 0.24 : 0.14) : Color.clear)
+                                )
+                                .contentShape(Capsule(style: .continuous))
+                        }
+                        .buttonStyle(SummaryCapsuleButtonStyle())
+                    }
+                }
+                .padding(2)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(Color(uiColor: .tertiarySystemFill))
+                )
+                .fixedSize()
+            }
+
+            Divider()
+                .opacity(0.6)
+
+            VStack(spacing: 8) {
+                ForEach(summaries) { item in
+                    HStack(spacing: 8) {
+                        summaryTierBadge(item)
+                        Spacer(minLength: 4)
+                        HStack(spacing: 14) {
+                            summaryMetricPair(label: "5h", text: item.shortText, average: item.shortAverage)
+                            summaryMetricPair(label: "周", text: item.weekText, average: item.weekAverage)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                .shadow(color: Color.black.opacity(0.03), radius: 4, x: 0, y: 1)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
+        )
+    }
+
+    @ViewBuilder
+    private func summaryTierBadge(_ item: TierQuotaSummary) -> some View {
+        let tint: Color = switch item.tier {
+        case .pro:
+            Color(red: 29.0 / 255.0, green: 78.0 / 255.0, blue: 216.0 / 255.0)
+        case .ultra5x, .ultra20x:
+            Color(red: 217.0 / 255.0, green: 119.0 / 255.0, blue: 6.0 / 255.0)
+        }
+        HStack(spacing: 4) {
+            Text(item.tier.displayName)
+                .font(.system(size: 10.5, weight: .bold))
+                .tracking(0.3)
+            Text("×\(item.accountCount)")
+                .font(.system(size: 10.5, weight: .semibold))
+                .monospacedDigit()
+                .opacity(0.85)
+        }
+        .foregroundColor(colorScheme == .dark ? tint.opacity(0.95) : tint)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(
+            Capsule(style: .continuous)
+                .fill(tint.opacity(colorScheme == .dark ? 0.20 : 0.12))
+        )
+        .fixedSize()
+    }
+
+    @ViewBuilder
+    private func summaryMetricPair(label: String, text: String, average: Double?) -> some View {
+        HStack(spacing: 4) {
+            Text(label)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundColor(.secondary)
+            Text(text)
+                .font(.system(size: 14, weight: .semibold))
+                .monospacedDigit()
+                .foregroundColor(average.map { colorForPercent($0) } ?? .secondary)
+        }
+        .fixedSize()
+    }
+
     @ViewBuilder
     func accountCard(for acc: CockpitAccountQuota, isCurrent: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {

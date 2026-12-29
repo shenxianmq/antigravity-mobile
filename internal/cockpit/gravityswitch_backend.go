@@ -500,7 +500,8 @@ func getGravitySwitchQuotas(activeEmails ...string) (*CockpitQuotaResponse, erro
 			continue
 		}
 		isCurrent := entry.ID == resolvedCurrentID
-		tier := normalizeSubscriptionTier(entry.Snapshot.Tier)
+		rawTier := strings.TrimSpace(entry.Snapshot.Tier)
+		tier := normalizeSubscriptionTier(rawTier)
 		isFree := tier == "FREE"
 		isShared := entry.Snapshot.isSharedQuota()
 
@@ -509,6 +510,8 @@ func getGravitySwitchQuotas(activeEmails ...string) (*CockpitQuotaResponse, erro
 			Email:            email,
 			Name:             strings.TrimSpace(entry.Note),
 			SubscriptionTier: tier,
+			TierDetail:       rawTier,
+			IsSharedQuota:    isShared,
 			IsCurrent:        isCurrent,
 		}
 

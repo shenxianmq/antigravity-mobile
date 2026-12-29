@@ -156,9 +156,90 @@ func TestGravitySwitch_ParseAndGetQuotas(t *testing.T) {
 	if teamAcc.SubscriptionTier != "TEAMS" {
 		t.Fatalf("teamAcc.SubscriptionTier = %q, want TEAMS", teamAcc.SubscriptionTier)
 	}
+	if !teamAcc.IsSharedQuota || teamAcc.TierDetail != "TEAM STD" {
+		t.Fatalf("teamAcc shared/tier meta = (shared=%v, detail=%q), want (true, TEAM STD)", teamAcc.IsSharedQuota, teamAcc.TierDetail)
+	}
 	if teamAcc.Gemini5h != nil || teamAcc.GeminiWeekly != nil || teamAcc.Claude5h != nil || teamAcc.ClaudeWeekly != nil {
 		t.Fatalf("teamAcc shared quota should keep nil buckets, got g5=%+v gw=%+v c5=%+v cw=%+v",
 			teamAcc.Gemini5h, teamAcc.GeminiWeekly, teamAcc.Claude5h, teamAcc.ClaudeWeekly)
+	}
+}
+
+func TestGravitySwitch_TierDetailAndPlaceholderJSON(t *testing.T) {
+	f60 := 0.6
+	f80 := 0.8
+	disabled := true
+	now := time.Date(2026, 12, 29, 3, 0, 0, 0, time.UTC)
+	cfDate := float64(now.Unix()) - appleReferenceEpochOffsetSec
+
+	entries := []gravitySwitchEntry{
+		{
+			ID: "u20",
+			Snapshot: &gravitySwitchSnapshot{
+				Email: "u20@example.com",
+				Tier:  "ULTRA 20X",
+				Date:  cfDate,
+				Buckets: []gravitySwitchBucket{
+					{BucketID: "gemini-5h", RemainingFraction: &f60},
+					{BucketID: "gemini-weekly", RemainingFraction: &f80, Disabled: &disabled},
+				},
+			},
+		},
+		{
+			ID: "u5",
+			Snapshot: &gravitySwitchSnapshot{
+				Email: "u5@example.com",
+				Tier:  "ULTRA 5X",
+				Date:  cfDate,
+				Buckets: []gravitySwitchBucket{
+					{BucketID: "gemini-5h", RemainingFraction: &f80},
+				},
+			},
+		},
+	}
+
+	tmpDir := t.TempDir()
+	plistFile := filepath.Join(tmpDir, "com.shenxian.GravitySwitch.plist")
+	if err := os.WriteFile(plistFile, buildTestGravitySwitchXML(t, "u20", entries), 0o600); err != nil {
+		t.Fatalf("write plist: %v", err)
+	}
+	t.Setenv("GRAVITYSWITCH_PLIST_PATH", plistFile)
+	t.Setenv("MGY_ACCOUNT_BACKEND", "gravityswitch")
+	InvalidateQuotaCache()
+	t.Cleanup(InvalidateQuotaCache)
+
+	resp, err := ActiveAccountBackend().GetQuotas("u20@example.com")
+	if err != nil {
+		t.Fatalf("GetQuotas failed: %v", err)
+	}
+	if len(resp.Accounts) != 2 {
+		t.Fatalf("len(Accounts) = %d, want 2", len(resp.Accounts))
+	}
+	u20 := resp.Accounts[0]
+	if u20.SubscriptionTier != "ULTRA" || u20.TierDetail != "ULTRA 20X" || u20.IsSharedQuota {
+		t.Fatalf("u20 tier meta = (%q, %q, shared=%v)", u20.SubscriptionTier, u20.TierDetail, u20.IsSharedQuota)
+	}
+	if u20.Gemini5h == nil || u20.Gemini5h.IsPlaceholder {
+		t.Fatalf("u20.Gemini5h = %+v, want non-placeholder", u20.Gemini5h)
+	}
+	if u20.GeminiWeekly == nil || !u20.GeminiWeekly.IsPlaceholder {
+		t.Fatalf("u20.GeminiWeekly = %+v, want placeholder for disabled bucket", u20.GeminiWeekly)
+	}
+	u5 := resp.Accounts[1]
+	if u5.TierDetail != "ULTRA 5X" {
+		t.Fatalf("u5.TierDetail = %q, want ULTRA 5X", u5.TierDetail)
+	}
+
+	raw, err := json.Marshal(u20)
+	if err != nil {
+		t.Fatalf("marshal u20: %v", err)
+	}
+	s := string(raw)
+	if !strings.Contains(s, `"tier_detail":"ULTRA 20X"`) {
+		t.Fatalf("expected tier_detail in json, got %s", s)
+	}
+	if !strings.Contains(s, `"is_placeholder":true`) {
+		t.Fatalf("expected is_placeholder in json for placeholder bucket, got %s", s)
 	}
 }
 
