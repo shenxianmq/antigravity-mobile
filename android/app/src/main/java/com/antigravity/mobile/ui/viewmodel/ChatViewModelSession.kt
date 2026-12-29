@@ -9,7 +9,9 @@ import com.antigravity.mobile.data.service.ConnectionStatus
 import com.antigravity.mobile.data.service.DemoGateway
 import com.antigravity.mobile.data.service.LiveActivityStatusHelper
 import com.antigravity.mobile.data.service.dismissAttention
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -153,12 +155,14 @@ internal fun ChatViewModel.rehydratePendingOptimisticSendIfNeeded(cascadeId: Str
             isRunning = isActiveRun,
             isAwaitingResponse = isActiveRun,
             isShowingCachedMessages = false,
+            isEntryCacheKnownStale = false,
             isSyncingLive = false,
             isLatestMessageError = false
         )
-    } else if (refreshedState.isSyncingLive || refreshedState.isShowingCachedMessages) {
+    } else if (refreshedState.isSyncingLive || refreshedState.isShowingCachedMessages || refreshedState.isEntryCacheKnownStale) {
         _uiState.value = refreshedState.copy(
             isShowingCachedMessages = false,
+            isEntryCacheKnownStale = false,
             isSyncingLive = false
         )
     }
@@ -194,6 +198,7 @@ internal fun ChatViewModel.saveSessionToCache() {
         proceedArtifactUri = state.proceedArtifactUri,
         pendingInteraction = state.pendingInteraction,
         queuedMessages = state.queuedMessages,
+        scheduledMessages = state.scheduledMessages.takeIf { it.isNotEmpty() },
         runningTasks = state.runningTasks,
         subagents = state.subagents,
         contextMeter = state.contextMeter,
@@ -244,10 +249,15 @@ internal fun ChatViewModel.currentConversationItem(): ConversationItem? {
         hasRunningTasks ||
         hasRunningSubagents ||
         swarmWorkingCount > 0
+    val scheduledList = state.scheduledMessages
+    val scheduledErrors = scheduledList.filter { it.isError }
+    val scheduledErrorCount = scheduledErrors.size
+    val primaryScheduledError = scheduledErrors.firstOrNull { it.isMissed } ?: scheduledErrors.firstOrNull()
+    val scheduledNextAtMs = scheduledList.filter { !it.isError && it.deliverAtMs > 0L }.minOfOrNull { it.deliverAtMs }
     val status = when {
         state.pendingInteraction != null || state.canProceed -> ConversationStatus.ACTION
         isWorking -> ConversationStatus.RUNNING
-        state.isLatestMessageError -> ConversationStatus.ERROR
+        state.isLatestMessageError || scheduledErrorCount > 0 -> ConversationStatus.ERROR
         else -> ConversationStatus.IDLE
     }
     val actionKind = when {
@@ -296,7 +306,12 @@ internal fun ChatViewModel.currentConversationItem(): ConversationItem? {
         branchParentId = state.branchOrigin?.parentCascadeId?.takeIf { it.isNotBlank() },
         branchParentTitle = state.branchOrigin?.parentTitle,
         forkStepIndex = state.branchOrigin?.forkStepIndex,
-        actionKind = actionKind
+        actionKind = actionKind,
+        scheduledCount = scheduledList.size,
+        scheduledNextAtMs = scheduledNextAtMs,
+        scheduledErrorCount = scheduledErrorCount,
+        scheduledErrorKind = primaryScheduledError?.status,
+        scheduledErrorMessage = primaryScheduledError?.lastError?.trim()?.takeIf { it.isNotEmpty() }
     )
 }
 
@@ -310,6 +325,8 @@ internal fun ChatViewModel.clearBackgroundStateWithoutReconnect() {
     isAppInBackground = false
     backgroundDisconnectJob?.cancel()
     backgroundDisconnectJob = null
+    foregroundResumeJob?.cancel()
+    foregroundResumeJob = null
 }
 
 internal fun ChatViewModel.detachActiveStreamForRouteExit(expectedCascadeId: String? = null) {
@@ -321,6 +338,9 @@ internal fun ChatViewModel.detachActiveStreamForRouteExit(expectedCascadeId: Str
     clearBackgroundStateWithoutReconnect()
     fetchJob?.cancel()
     fetchJob = null
+    refreshJob?.cancel()
+    refreshJob = null
+    _isRefreshing.value = false
     stopRunningFallbackPolling()
     wsJob?.cancel()
     wsJob = null
@@ -334,10 +354,14 @@ internal fun ChatViewModel.resetSession() {
     clearBackgroundStateWithoutReconnect()
     fetchJob?.cancel()
     fetchJob = null
+    refreshJob?.cancel()
+    refreshJob = null
+    _isRefreshing.value = false
     runningFallbackPollJob?.cancel()
     runningFallbackPollJob = null
     undoPreviewJob?.cancel()
     undoPreviewJob = null
+    cancelTransientSessionJobs()
     cancelDocumentDownload()
     fileUploadJobs.values.forEach { it.cancel() }
     fileUploadJobs.clear()
@@ -362,6 +386,7 @@ internal fun ChatViewModel.resetSession() {
     currentDraftProject = null
     currentLastModifiedTime = null
     hasUserManuallySelectedModel = false
+    hasResolvedSessionModel = false
     draftSyncManager?.setActiveComposer(null)
     _inputText.value = ""
     _uiState.value = ChatUiState(activeModel = favoriteModel1)
@@ -430,6 +455,7 @@ private fun ChatViewModel.buildStateFromCachedSession(
         gitChipLabel = cached.gitChipLabel?.takeIf { it.isNotBlank() } ?: "Commit",
         hasSessionChanges = cached.hasSessionChanges ?: false,
         queuedMessages = (cached.queuedMessages ?: emptyList()).filter { isUserQueuedItem(it) },
+        scheduledMessages = ScheduledPromptItem.sortItems(cached.scheduledMessages.orEmpty()),
         isLoading = false,
         isNewConversation = false,
         isScheduledTask = isScheduledTask || healed.any { it.isScheduledTask },
@@ -492,12 +518,15 @@ internal fun ChatViewModel.prepareSession(
     conversationStatus: ConversationStatus? = null,
     draftProject: ProjectItem? = null,
     lastModifiedTime: String? = null,
-    isScheduledTask: Boolean = false
+    isScheduledTask: Boolean = false,
+    expectedStepCount: Int = 0
 ) {
     com.antigravity.mobile.data.service.ApiClient.currentCascadeId = cascadeId
     this.currentLastModifiedTime = lastModifiedTime
     this.isUnreadOnEntry = isUnread
     this.initialConversationStatus = conversationStatus
+    this.expectedStepCountOnEntry = expectedStepCount
+    this.hasDeliveredFirstLiveSyncTick = false
     val isDraftEntry = cascadeId.isBlank() || cascadeId.startsWith("local_draft_") || cascadeId.startsWith("draft_")
     val localViewed = if (!isDraftEntry) (prefs?.getLastViewTime(cascadeId) ?: 0L) else 0L
     this.localViewTimeOnEntry = localViewed
@@ -505,14 +534,19 @@ internal fun ChatViewModel.prepareSession(
     this.initialBookmarkOnEntry = if (!isDraftEntry) ChatScrollBookmarkStore.get(cascadeId) else null
 
     sessionGeneration++
+    val startGen = sessionGeneration
     isStreamDetached = false
     clearBackgroundStateWithoutReconnect()
     fetchJob?.cancel()
     fetchJob = null
+    refreshJob?.cancel()
+    refreshJob = null
+    _isRefreshing.value = false
     runningFallbackPollJob?.cancel()
     runningFallbackPollJob = null
     undoPreviewJob?.cancel()
     undoPreviewJob = null
+    cancelTransientSessionJobs()
     cancelDocumentDownload()
     wsJob?.cancel()
     wsJob = null
@@ -531,6 +565,7 @@ internal fun ChatViewModel.prepareSession(
     inFlightDeletingQueueIds.clear()
     stoppedTaskKeys.clear()
     hasUserManuallySelectedModel = false
+    hasResolvedSessionModel = false
 
     val isDraft = cascadeId.isBlank() || cascadeId.startsWith("local_draft_") || cascadeId.startsWith("draft_")
     val localDraftSession = if (isDraft) prefs?.getLocalDraftSession(cascadeId) else null
@@ -558,8 +593,19 @@ internal fun ChatViewModel.prepareSession(
     } else emptyList()
 
     // Restore instant memory cache if warm; hydrate cold disk session/images on Dispatchers.IO
+    val hasPendingSendOnPrepare = !isDraft && (PendingOptimisticSendStore.activeRecord(cascadeId) != null)
     val memCached = if (!isDraft) cacheManager?.getMemoryCachedSession(cascadeId) else null
     if (memCached != null) {
+        if (!memCached.activeModel.isNullOrBlank()) {
+            hasResolvedSessionModel = true
+        }
+        val staleCache = !hasPendingSendOnPrepare && memCached.messages.isNotEmpty() &&
+            com.antigravity.mobile.ui.screen.isCachedSnapshotKnownStale(
+                expectedStepCount = expectedStepCount,
+                cachedStepCount = memCached.stepCount,
+                expectedIsRunning = conversationStatus?.isRunning == true,
+                cachedIsRunning = LiveActivityStatusHelper.isStatusRunning(memCached.status)
+            )
         _uiState.value = buildStateFromCachedSession(
             cascadeId = cascadeId,
             cached = memCached,
@@ -569,6 +615,8 @@ internal fun ChatViewModel.prepareSession(
             isDraft = isDraft,
             attachments = attachments,
             isScheduledTask = isScheduledTask
+        ).copy(
+            isEntryCacheKnownStale = staleCache
         )
     } else {
         _uiState.value = ChatUiState(
@@ -617,20 +665,33 @@ internal fun ChatViewModel.prepareSession(
     draftSyncManager?.setActiveComposer(cascadeId)
     refreshActiveDraftConflict()
     if (needsColdSessionLoad || needsColdDraftImages) {
-        viewModelScope.launch {
+        coldSessionLoadJob?.cancel()
+        coldSessionLoadJob = viewModelScope.launch {
             val (coldSession, coldDraftImgs) = withContext(Dispatchers.IO) {
                 val s = if (needsColdSessionLoad) cacheManager?.loadSession(cascadeId) else null
                 val imgs = if (needsColdDraftImages) prefs?.loadDraftImages(cascadeId).orEmpty() else emptyList()
                 s to imgs
             }
-            if (_uiState.value.cascadeId != cascadeId) return@launch
+            if (sessionGeneration != startGen || _uiState.value.cascadeId != cascadeId) return@launch
             val resolvedAttachments = if (coldDraftImgs.isNotEmpty() && _uiState.value.selectedImages.isEmpty()) {
                 buildRestoredDraftImages(coldDraftImgs, prefs?.loadDraftImageMetas(cascadeId).orEmpty())
             } else {
                 _uiState.value.selectedImages
             }
             if (coldSession != null && _uiState.value.messages.all { it.id.startsWith("opt_") || it.id.startsWith("optimistic-") }) {
+                if (!coldSession.activeModel.isNullOrBlank()) {
+                    hasResolvedSessionModel = true
+                }
                 val cur = _uiState.value
+                val coldStale = !hasDeliveredFirstLiveSyncTick &&
+                    !hasPendingSendOnPrepare &&
+                    coldSession.messages.isNotEmpty() &&
+                    com.antigravity.mobile.ui.screen.isCachedSnapshotKnownStale(
+                        expectedStepCount = expectedStepCountOnEntry,
+                        cachedStepCount = coldSession.stepCount,
+                        expectedIsRunning = initialConversationStatus?.isRunning == true,
+                        cachedIsRunning = LiveActivityStatusHelper.isStatusRunning(coldSession.status)
+                    )
                 _uiState.value = buildStateFromCachedSession(
                     cascadeId = cascadeId,
                     cached = coldSession,
@@ -641,6 +702,7 @@ internal fun ChatViewModel.prepareSession(
                     attachments = resolvedAttachments,
                     isScheduledTask = isScheduledTask
                 ).copy(
+                    isEntryCacheKnownStale = coldStale,
                     selectedFiles = cur.selectedFiles,
                     selectedSlashCommands = cur.selectedSlashCommands,
                     selectedContextItems = cur.selectedContextItems,
@@ -666,12 +728,17 @@ internal fun ChatViewModel.initSession(
     workspaceName: String? = null,
     isUnread: Boolean = false,
     conversationStatus: ConversationStatus? = null,
-    draftProject: ProjectItem? = null
+    draftProject: ProjectItem? = null,
+    expectedStepCount: Int = 0
 ) {
     val isDifferentSession = _uiState.value.cascadeId != cascadeId
     val isDraft = cascadeId.isBlank() || cascadeId.startsWith("local_draft_") || cascadeId.startsWith("draft_")
     if (isDifferentSession) {
         sessionGeneration++
+        this.expectedStepCountOnEntry = expectedStepCount
+        this.hasDeliveredFirstLiveSyncTick = false
+    } else if (expectedStepCount > 0 && this.expectedStepCountOnEntry <= 0) {
+        this.expectedStepCountOnEntry = expectedStepCount
     }
     isStreamDetached = false
     clearBackgroundStateWithoutReconnect()
@@ -699,13 +766,30 @@ internal fun ChatViewModel.initSession(
     if (isDifferentSession) {
         fetchJob?.cancel()
         fetchJob = null
+        refreshJob?.cancel()
+        refreshJob = null
+        _isRefreshing.value = false
+        runningFallbackPollJob?.cancel()
+        runningFallbackPollJob = null
+        undoPreviewJob?.cancel()
+        undoPreviewJob = null
+        cancelTransientSessionJobs()
         wsClient.disconnect()
-    wsClient.lastConnectedRouteKey = null
+        wsClient.lastConnectedRouteKey = null
+        pendingOptimisticMessageId = null
+        knownServerMessageIds = emptySet()
+        preSendMaxStepIndex = -1
+        lastLocalSendAtMs = 0L
+        awaitingStartedAtMs = 0L
+        revertedStepFloor = null
+        revertedStepFloorUntilMs = 0L
+        hasObservedServerRunningForAwaiting = false
         pendingOptimisticQueueItems.clear()
         deletedQueueTombstones.clear()
         inFlightDeletingQueueIds.clear()
         stoppedTaskKeys.clear()
         hasUserManuallySelectedModel = false
+        hasResolvedSessionModel = false
 
         val savedDraftText = prefs?.getDraftText(cascadeId).orEmpty()
         _inputText.value = savedDraftText
@@ -719,6 +803,16 @@ internal fun ChatViewModel.initSession(
         val hasPendingSend = !isDraft && (PendingOptimisticSendStore.activeRecord(cascadeId) != null || _uiState.value.hasActiveSendDelivery)
         val memCached = if (!isDraft) cacheManager?.getMemoryCachedSession(cascadeId) else null
         if (memCached != null) {
+            if (!memCached.activeModel.isNullOrBlank()) {
+                hasResolvedSessionModel = true
+            }
+            val staleCache = !hasPendingSend && memCached.messages.isNotEmpty() &&
+                com.antigravity.mobile.ui.screen.isCachedSnapshotKnownStale(
+                    expectedStepCount = expectedStepCountOnEntry,
+                    cachedStepCount = memCached.stepCount,
+                    expectedIsRunning = conversationStatus?.isRunning == true,
+                    cachedIsRunning = LiveActivityStatusHelper.isStatusRunning(memCached.status)
+                )
             _uiState.value = buildStateFromCachedSession(
                 cascadeId = cascadeId,
                 cached = memCached,
@@ -729,6 +823,7 @@ internal fun ChatViewModel.initSession(
                 attachments = attachments
             ).copy(
                 isShowingCachedMessages = !hasPendingSend,
+                isEntryCacheKnownStale = staleCache,
                 isSyncingLive = !hasPendingSend,
                 syncFailureWhileCached = null
             )
@@ -774,13 +869,14 @@ internal fun ChatViewModel.initSession(
     } else {
         val catalog = currentModelCatalog
         val desktop = if (!isDraft) catalog?.desktopActiveModel?.takeIf { it.isNotBlank() } else null
-        val syncedModel = if (!hasUserManuallySelectedModel && desktop != null) {
+        val shouldAdoptDesktop = !hasUserManuallySelectedModel && !hasResolvedSessionModel && desktop != null
+        val syncedModel = if (shouldAdoptDesktop) {
             ModelDefaults.resolveActive(desktop, _uiState.value.activeModel, favoriteModel1, favoriteModel2, catalog = catalog)
         } else {
             ModelDefaults.validatedActive(_uiState.value.activeModel, favoriteModel1, catalog)
         }
-        val desktopDowngraded = desktop != null && !syncedModel.equals(desktop, ignoreCase = true)
-        val syncedName = if (!hasUserManuallySelectedModel && desktop != null) {
+        val desktopDowngraded = shouldAdoptDesktop && !syncedModel.equals(desktop, ignoreCase = true)
+        val syncedName = if (shouldAdoptDesktop) {
             if (desktopDowngraded) null else (catalog?.desktopActiveModelName ?: _uiState.value.activeModelName)
         } else if (!syncedModel.equals(_uiState.value.activeModel, ignoreCase = true)) {
             null
@@ -815,10 +911,12 @@ internal fun ChatViewModel.initSession(
                 )
             }
         } else if (cascadeId.isNotBlank()) {
-            viewModelScope.launch {
+            val initGen = sessionGeneration
+            coldSessionLoadJob?.cancel()
+            coldSessionLoadJob = viewModelScope.launch {
                 val diskImgs = withContext(Dispatchers.IO) { p.loadDraftImages(cascadeId) }
                 val diskMetas = withContext(Dispatchers.IO) { p.loadDraftImageMetas(cascadeId) }
-                if (_uiState.value.cascadeId == cascadeId && diskImgs.isNotEmpty() && _uiState.value.selectedImages.isEmpty()) {
+                if (sessionGeneration == initGen && _uiState.value.cascadeId == cascadeId && diskImgs.isNotEmpty() && _uiState.value.selectedImages.isEmpty()) {
                     _uiState.value = _uiState.value.copy(
                         selectedImages = buildRestoredDraftImages(diskImgs, diskMetas)
                     )
@@ -844,10 +942,32 @@ internal fun ChatViewModel.initSession(
     }
 
     // Hydrate cold disk cache on Dispatchers.IO first, then fetch latest messages via HTTP
-    fetchJob = viewModelScope.launch {
+    val expectedGeneration = sessionGeneration
+    fetchJob?.cancel()
+    val nextFetchJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
+        val selfJob = coroutineContext[Job]
         if (!isNewConversation && _uiState.value.messages.isEmpty()) {
             val coldCached = withContext(Dispatchers.IO) { cacheManager?.loadSession(cascadeId) }
-            if (coldCached != null && _uiState.value.cascadeId == cascadeId && _uiState.value.messages.isEmpty()) {
+            if (coldCached != null &&
+                fetchJob === selfJob &&
+                sessionGeneration == expectedGeneration &&
+                !isStreamDetached &&
+                _uiState.value.cascadeId == cascadeId &&
+                _uiState.value.messages.isEmpty()
+            ) {
+                if (!coldCached.activeModel.isNullOrBlank()) {
+                    hasResolvedSessionModel = true
+                }
+                val coldPendingSend = PendingOptimisticSendStore.activeRecord(cascadeId) != null || _uiState.value.hasActiveSendDelivery
+                val coldStale = !hasDeliveredFirstLiveSyncTick &&
+                    !coldPendingSend &&
+                    coldCached.messages.isNotEmpty() &&
+                    com.antigravity.mobile.ui.screen.isCachedSnapshotKnownStale(
+                        expectedStepCount = expectedStepCountOnEntry,
+                        cachedStepCount = coldCached.stepCount,
+                        expectedIsRunning = initialConversationStatus?.isRunning == true,
+                        cachedIsRunning = LiveActivityStatusHelper.isStatusRunning(coldCached.status)
+                    )
                 _uiState.value = buildStateFromCachedSession(
                     cascadeId = cascadeId,
                     cached = coldCached,
@@ -857,8 +977,9 @@ internal fun ChatViewModel.initSession(
                     isDraft = isDraft,
                     attachments = _uiState.value.selectedImages
                 ).copy(
-                    isShowingCachedMessages = true,
-                    isSyncingLive = true,
+                    isShowingCachedMessages = !coldPendingSend,
+                    isEntryCacheKnownStale = coldStale,
+                    isSyncingLive = !coldPendingSend,
                     syncFailureWhileCached = null
                 )
             }
@@ -884,20 +1005,30 @@ internal fun ChatViewModel.initSession(
         } else {
             null
         }
+        val deltaLastMessageId: String? = if (deltaAfterOffset != null) {
+            existingMsgs.lastOrNull()?.id?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
         apiClient.fetchMessages(
             cascadeId = cascadeId,
             limit = 15,
             afterOffset = deltaAfterOffset,
-            knownEpoch = knownEpoch
+            knownEpoch = knownEpoch,
+            lastMessageId = deltaLastMessageId
         )
             .onSuccess { payload ->
-                if (_uiState.value.cascadeId == cascadeId) {
+                if (fetchJob === selfJob &&
+                    sessionGeneration == expectedGeneration &&
+                    !isStreamDetached &&
+                    _uiState.value.cascadeId == cascadeId
+                ) {
                     val incoming = payload.messages ?: emptyList()
                     val isIncrementalDelta = payload.incremental && !payload.truncated && deltaAfterOffset != null
                     val currentClientMaxStep = maxStepIndexOf(_uiState.value.messages)
                     val incomingMaxStep = maxStepIndexOf(incoming)
                     if (!isIncrementalDelta && _uiState.value.messages.isNotEmpty() && shouldIgnoreStaleStepRegression(incomingMaxStep, currentClientMaxStep)) {
-                        _uiState.value = _uiState.value.copy(isLoading = false)
+                        _uiState.value = _uiState.value.copy(isLoading = false, isEntryCacheKnownStale = false)
                         return@onSuccess
                     }
                     prefs?.updateDesktopActiveModel(payload.desktopActiveModel, payload.desktopActiveModelName)
@@ -944,6 +1075,7 @@ internal fun ChatViewModel.initSession(
                         isLoading = false,
                         loadingProgressPercent = 100,
                         isShowingCachedMessages = false,
+                        isEntryCacheKnownStale = false,
                         isSyncingLive = false,
                         syncFailureWhileCached = null,
                         isRetryingSync = false,
@@ -963,6 +1095,7 @@ internal fun ChatViewModel.initSession(
                         subagentModel = payload.subagentModel?.takeIf { it.isNotBlank() }
                             ?: if (payload.parentConversationId.isNullOrBlank()) null else _uiState.value.subagentModel,
                         queuedMessages = syncQueuedMessages(payload.queuedMessages, mergedMsgs),
+                        scheduledMessages = ScheduledPromptItem.sortItems(payload.scheduledMessages.orEmpty()),
                         queueDeliveryMode = payload.queueMode?.takeIf { it.isNotBlank() } ?: _uiState.value.queueDeliveryMode,
                         managedQueueEnabled = payload.managedQueueEnabled?.also { prefs?.managedQueueMergeEnabled = it } ?: (prefs?.managedQueueMergeEnabled ?: _uiState.value.managedQueueEnabled),
                         deliveryStrategy = payload.deliveryStrategy?.takeIf { it.isNotBlank() }?.let { raw ->
@@ -977,11 +1110,15 @@ internal fun ChatViewModel.initSession(
                         pendingInteraction = effectiveInteraction,
                         activeModel = run {
                             val catalog = currentModelCatalog
+                            val sessionModel = payload.activeModel?.takeIf { it.isNotBlank() }
+                            if (sessionModel != null) {
+                                hasResolvedSessionModel = true
+                            }
                             if (hasUserManuallySelectedModel) {
                                 ModelDefaults.validatedActive(_uiState.value.activeModel, favoriteModel1, catalog)
                             } else {
-                                val serverModel = payload.activeModel?.takeIf { it.isNotBlank() }
-                                    ?: (if (!isDraft) payload.desktopActiveModel?.takeIf { it.isNotBlank() } else null)
+                                val serverModel = sessionModel
+                                    ?: (if (!isDraft && !hasResolvedSessionModel) payload.desktopActiveModel?.takeIf { it.isNotBlank() } else null)
                                 ModelDefaults.resolveActive(serverModel, _uiState.value.activeModel, favoriteModel1, favoriteModel2, catalog = catalog)
                             }
                         },
@@ -991,18 +1128,20 @@ internal fun ChatViewModel.initSession(
                                 val validated = ModelDefaults.validatedActive(_uiState.value.activeModel, favoriteModel1, catalog)
                                 if (validated.equals(_uiState.value.activeModel, ignoreCase = true)) _uiState.value.activeModelName else null
                             } else {
-                                val serverModel = payload.activeModel?.takeIf { it.isNotBlank() }
-                                    ?: (if (!isDraft) payload.desktopActiveModel?.takeIf { it.isNotBlank() } else null)
+                                val sessionModel = payload.activeModel?.takeIf { it.isNotBlank() }
+                                val useDesktopFallback = sessionModel == null && !isDraft && !hasResolvedSessionModel
+                                val serverModel = sessionModel
+                                    ?: (if (useDesktopFallback) payload.desktopActiveModel?.takeIf { it.isNotBlank() } else null)
                                 val resolved = ModelDefaults.resolveActive(serverModel, _uiState.value.activeModel, favoriteModel1, favoriteModel2, catalog = catalog)
                                 if (serverModel != null && !resolved.equals(serverModel, ignoreCase = true)) {
                                     null
                                 } else {
-                                    val serverName = if (!payload.activeModel.isNullOrBlank()) {
+                                    val serverName = if (sessionModel != null) {
                                         payload.activeModelName
-                                    } else if (!isDraft) {
+                                    } else if (useDesktopFallback) {
                                         payload.desktopActiveModelName
                                     } else {
-                                        payload.activeModelName
+                                        null
                                     }
                                     serverName ?: _uiState.value.activeModelName
                                 }
@@ -1010,6 +1149,8 @@ internal fun ChatViewModel.initSession(
                         },
                         startedAt = payload.startedAt ?: _uiState.value.startedAt,
                         errorMessage = if (payload.hasError && _uiState.value.messages.isEmpty()) payload.errorMessage else null,
+                        trajectoryErrorSourceMessage = if (payload.hasError && _uiState.value.messages.isEmpty()) payload.errorMessage?.takeIf { it.isNotBlank() } else null,
+                        trajectoryErrorKind = if (payload.hasError && _uiState.value.messages.isEmpty()) mergedMsgs.lastOrNull { it.isError }?.errorKind else null,
                         isLatestMessageError = isError,
                         hasMore = hasMore,
                         nextOffset = nextOffset,
@@ -1095,14 +1236,20 @@ internal fun ChatViewModel.initSession(
                     notifyConversationUpdated()
                     saveSessionToCache()
                     triggerJustSyncedPillIfNeeded(wasSyncVisible)
+                    hasDeliveredFirstLiveSyncTick = true
                     _entryLoadCompletedTick.value++
                 }
             }
             .onFailure { error ->
-                if (_uiState.value.cascadeId == cascadeId) {
+                if (fetchJob === selfJob &&
+                    sessionGeneration == expectedGeneration &&
+                    !isStreamDetached &&
+                    _uiState.value.cascadeId == cascadeId
+                ) {
                     if (isCancellationThrowable(error)) {
                         _uiState.value = _uiState.value.copy(
                             isLoading = false,
+                            isEntryCacheKnownStale = false,
                             isSyncingLive = false,
                             isRetryingSync = false
                         )
@@ -1113,6 +1260,7 @@ internal fun ChatViewModel.initSession(
                     if (!hasCached) {
                         _uiState.value = _uiState.value.copy(
                             isLoading = false,
+                            isEntryCacheKnownStale = false,
                             isSyncingLive = false,
                             isRetryingSync = false,
                             errorMessage = msg,
@@ -1121,13 +1269,19 @@ internal fun ChatViewModel.initSession(
                     } else {
                         _uiState.value = _uiState.value.copy(
                             isLoading = false,
+                            isEntryCacheKnownStale = false,
                             isSyncingLive = false,
                             isRetryingSync = false
                         )
                         deferredCachedPillJob?.cancel()
                         deferredCachedPillJob = viewModelScope.launch {
                             kotlinx.coroutines.delay(750L)
-                            if (_uiState.value.cascadeId == cascadeId && !_uiState.value.isSyncingLive && _uiState.value.messages.isNotEmpty()) {
+                            if (sessionGeneration == expectedGeneration &&
+                                !isStreamDetached &&
+                                _uiState.value.cascadeId == cascadeId &&
+                                !_uiState.value.isSyncingLive &&
+                                _uiState.value.messages.isNotEmpty()
+                            ) {
                                 _uiState.value = _uiState.value.copy(syncFailureWhileCached = "已显示缓存".loc)
                             }
                         }
@@ -1135,6 +1289,13 @@ internal fun ChatViewModel.initSession(
                 }
             }
     }
+    fetchJob = nextFetchJob
+    nextFetchJob.invokeOnCompletion {
+        if (fetchJob === nextFetchJob) {
+            fetchJob = null
+        }
+    }
+    nextFetchJob.start()
 
     wsClient.lastConnectedRouteKey = wsClient.currentEffectiveRouteKey()
     wsClient.connect(cascadeId)
@@ -1259,22 +1420,33 @@ internal fun ChatViewModel.resolveAwaitingForPayload(
 
 internal fun ChatViewModel.handleAppBackgrounded(graceMsOverride: Long? = null) {
     isAppInBackground = true
+    foregroundResumeJob?.cancel()
+    foregroundResumeJob = null
     backgroundDisconnectJob?.cancel()
     val state = _uiState.value
     val targetCascadeId = state.cascadeId
     val expectedGeneration = sessionGeneration
     val graceMs = graceMsOverride ?: if (state.isRunning || state.isAwaitingResponse) 25_000L else 8_000L
-    backgroundDisconnectJob = viewModelScope.launch {
-        delay(graceMs)
-        if (isAppInBackground &&
-            !isStreamDetached &&
-            sessionGeneration == expectedGeneration &&
-            _uiState.value.cascadeId == targetCascadeId
-        ) {
-            wsClient.disconnect(intentional = true)
-            stopRunningFallbackPolling()
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+        val selfJob = coroutineContext[Job]
+        try {
+            backgroundGraceDelay(graceMs)
+            if (isAppInBackground &&
+                !isStreamDetached &&
+                sessionGeneration == expectedGeneration &&
+                _uiState.value.cascadeId == targetCascadeId
+            ) {
+                wsClient.disconnect(intentional = true)
+                stopRunningFallbackPolling()
+            }
+        } finally {
+            if (backgroundDisconnectJob === selfJob) {
+                backgroundDisconnectJob = null
+            }
         }
     }
+    backgroundDisconnectJob = job
+    job.start()
 }
 
 internal fun ChatViewModel.handleAppForegrounded() {
@@ -1283,6 +1455,8 @@ internal fun ChatViewModel.handleAppForegrounded() {
     isAppInBackground = false
     backgroundDisconnectJob?.cancel()
     backgroundDisconnectJob = null
+    foregroundResumeJob?.cancel()
+    foregroundResumeJob = null
 
     val nowMs = System.currentTimeMillis()
     if (nowMs - wsClient.lastResumeAtMs <= 1_000L) return
@@ -1295,87 +1469,118 @@ internal fun ChatViewModel.handleAppForegrounded() {
         liveActivityManager?.dismissAlert(activeCid)
     }
 
-    viewModelScope.launch {
-        val cm = wsClient.connectionManager
-        val p = prefs
-        cm?.noteForegroundResume()
-        var switchedToLan = false
-        if (cm != null && p != null && p.isPaired() && !p.isDemoMode && !DemoGateway.isEnabled) {
-            switchedToLan = cm.probeLanFastIfNeeded(p, force = false)
-            if (!switchedToLan) {
-                val lastProbe = cm.lastProbeTime.value
-                val probeStale = lastProbe == null || (System.currentTimeMillis() - lastProbe) > 15_000L
-                val hasDirectCandidate = ConnectionManager.normalizedEndpointKey(p.lanServerUrl) != null ||
-                    (!p.customServerUrl.isNullOrBlank() && ConnectionManager.isPrivateOrTailscaleHost(ConnectionManager.extractHost(p.customServerUrl!!)))
-                val activeIsPrivateDirect = !p.gatewayBaseUrl.isNullOrBlank() &&
-                    ConnectionManager.isPrivateOrTailscaleHost(ConnectionManager.extractHost(p.gatewayBaseUrl!!))
-                val needsVpnLanCheck = cm.isVpnActive && !cm.isDirectWifi && hasDirectCandidate && !activeIsPrivateDirect
-                val streamNotConnected = !isDraftCid && wsClient.connectionStatus.value != ConnectionStatus.CONNECTED
-                if (probeStale || needsVpnLanCheck || streamNotConnected) {
-                    launch(Dispatchers.IO) {
-                        cm.probeEndpoints(p)
+    val expectedGeneration = sessionGeneration
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+        val selfJob = coroutineContext[Job]
+        try {
+            val cm = wsClient.connectionManager
+            val p = prefs
+            cm?.noteForegroundResume()
+            var switchedToLan = false
+            if (cm != null && p != null && p.isPaired() && !p.isDemoMode && !DemoGateway.isEnabled) {
+                switchedToLan = cm.probeLanFastIfNeeded(p, force = false)
+                if (!switchedToLan) {
+                    val lastProbe = cm.lastProbeTime.value
+                    val probeStale = lastProbe == null || (System.currentTimeMillis() - lastProbe) > 15_000L
+                    val hasDirectCandidate = ConnectionManager.normalizedEndpointKey(p.lanServerUrl) != null ||
+                        (!p.customServerUrl.isNullOrBlank() && ConnectionManager.isPrivateOrTailscaleHost(ConnectionManager.extractHost(p.customServerUrl!!)))
+                    val activeIsPrivateDirect = !p.gatewayBaseUrl.isNullOrBlank() &&
+                        ConnectionManager.isPrivateOrTailscaleHost(ConnectionManager.extractHost(p.gatewayBaseUrl!!))
+                    val needsVpnLanCheck = cm.isVpnActive && !cm.isDirectWifi && hasDirectCandidate && !activeIsPrivateDirect
+                    val streamNotConnected = !isDraftCid && wsClient.connectionStatus.value != ConnectionStatus.CONNECTED
+                    if (probeStale || needsVpnLanCheck || streamNotConnected) {
+                        launch(Dispatchers.IO) {
+                            cm.probeEndpoints(p)
+                        }
                     }
                 }
             }
+
+            if (isDraftCid ||
+                sessionGeneration != expectedGeneration ||
+                _uiState.value.cascadeId != activeCid ||
+                isAppInBackground ||
+                isStreamDetached
+            ) {
+                return@launch
+            }
+
+            val currentRouteKey = wsClient.currentEffectiveRouteKey()
+            val routeChanged = currentRouteKey != null && currentRouteKey != wsClient.lastConnectedRouteKey
+            wsClient.lastConnectedRouteKey = currentRouteKey
+
+            val healthy = hadActiveGraceWindow && wsClient.connectionStatus.value == ConnectionStatus.CONNECTED
+            val shouldForceReconnect = switchedToLan || routeChanged || !healthy
+            if (shouldForceReconnect) {
+                wsClient.connect(activeCid, force = true)
+            } else {
+                reconnectWebSocketIfDisconnected()
+            }
+            ensureWebSocketObserving()
+            ensureRunningFallbackPolling()
+            refresh()
+        } finally {
+            if (foregroundResumeJob === selfJob) {
+                foregroundResumeJob = null
+            }
         }
-
-        if (isDraftCid || _uiState.value.cascadeId != activeCid || isAppInBackground || isStreamDetached) return@launch
-
-        val currentRouteKey = wsClient.currentEffectiveRouteKey()
-        val routeChanged = currentRouteKey != null && currentRouteKey != wsClient.lastConnectedRouteKey
-        wsClient.lastConnectedRouteKey = currentRouteKey
-
-        val healthy = hadActiveGraceWindow && wsClient.connectionStatus.value == ConnectionStatus.CONNECTED
-        val shouldForceReconnect = switchedToLan || routeChanged || !healthy
-        if (shouldForceReconnect) {
-            wsClient.connect(activeCid, force = true)
-        } else {
-            reconnectWebSocketIfDisconnected()
-        }
-        ensureWebSocketObserving()
-        ensureRunningFallbackPolling()
-        refresh()
     }
+    foregroundResumeJob = job
+    job.start()
 }
 
 internal fun ChatViewModel.ensureRunningFallbackPolling() {
     if (isAppInBackground || isStreamDetached) return
-    val cid = _uiState.value.cascadeId
+    val initialState = _uiState.value
+    val cid = initialState.cascadeId
     if (cid.isBlank() || cid.startsWith("local_draft_") || cid.startsWith("draft_")) return
+    val shouldStart = initialState.isRunning ||
+        initialState.isAwaitingResponse ||
+        (liveActivityManager?.hasNotification(cid) == true)
+    if (!shouldStart) return
     if (runningFallbackPollJob?.isActive == true) return
 
-    runningFallbackPollJob = viewModelScope.launch {
-        while (isActive && !isAppInBackground && !isStreamDetached) {
-            val state = _uiState.value
-            val currentCid = state.cascadeId
-            if (currentCid.isBlank() || currentCid.startsWith("local_draft_") || currentCid.startsWith("draft_")) {
-                break
+    val expectedGeneration = sessionGeneration
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+        val selfJob = coroutineContext[Job]
+        try {
+            while (isActive && !isAppInBackground && !isStreamDetached && sessionGeneration == expectedGeneration) {
+                val state = _uiState.value
+                val currentCid = state.cascadeId
+                if (currentCid.isBlank() || currentCid.startsWith("local_draft_") || currentCid.startsWith("draft_")) {
+                    break
+                }
+                val shouldPoll = state.isRunning ||
+                    state.isAwaitingResponse ||
+                    (liveActivityManager?.hasNotification(currentCid) == true)
+                if (!shouldPoll) {
+                    break
+                }
+                val wsConnected = wsClient.connectionStatus.value == ConnectionStatus.CONNECTED
+                delay(if (wsConnected) 10_000L else 3_500L)
+                if (isAppInBackground || isStreamDetached || sessionGeneration != expectedGeneration) break
+                val afterDelayState = _uiState.value
+                if (afterDelayState.cascadeId != currentCid) break
+                val stillShouldPoll = afterDelayState.isRunning ||
+                    afterDelayState.isAwaitingResponse ||
+                    (liveActivityManager?.hasNotification(currentCid) == true)
+                if (!stillShouldPoll) break
+                // Suspend redundant HTTP fetchMessages polling while the WebSocket stream is actively delivering frames.
+                if (wsClient.hasRecentFrame(withinMs = 20_000L)) {
+                    continue
+                }
+                if (!_isRefreshing.value) {
+                    refresh()
+                }
             }
-            val shouldPoll = state.isRunning ||
-                state.isAwaitingResponse ||
-                (liveActivityManager?.hasNotification(currentCid) == true)
-            if (!shouldPoll) {
-                break
-            }
-            val wsConnected = wsClient.connectionStatus.value == ConnectionStatus.CONNECTED
-            delay(if (wsConnected) 10_000L else 3_500L)
-            if (isAppInBackground || isStreamDetached) break
-            val afterDelayState = _uiState.value
-            if (afterDelayState.cascadeId != currentCid) break
-            val stillShouldPoll = afterDelayState.isRunning ||
-                afterDelayState.isAwaitingResponse ||
-                (liveActivityManager?.hasNotification(currentCid) == true)
-            if (!stillShouldPoll) break
-            // Suspend redundant HTTP fetchMessages polling while the WebSocket stream is actively delivering frames.
-            if (wsClient.hasRecentFrame(withinMs = 20_000L)) {
-                continue
-            }
-            if (!_isRefreshing.value) {
-                refresh()
+        } finally {
+            if (runningFallbackPollJob === selfJob) {
+                runningFallbackPollJob = null
             }
         }
-        runningFallbackPollJob = null
     }
+    runningFallbackPollJob = job
+    job.start()
 }
 
 internal fun ChatViewModel.stopRunningFallbackPolling() {
@@ -1389,7 +1594,7 @@ internal fun ChatViewModel.ensureWebSocketObserving() {
     wsJob = viewModelScope.launch {
         launch {
             wsClient.connectionStatus.collect { status ->
-                _uiState.value = _uiState.value.copy(connectionStatus = status)
+                _uiState.update { it.copy(connectionStatus = status) }
             }
         }
 
@@ -1482,12 +1687,14 @@ internal fun ChatViewModel.ensureWebSocketObserving() {
                 val nextOffset = if (hasEarliest) 0 else if (hasExpandedHistory) _uiState.value.nextOffset else (if (payload.nextOffset > 0) payload.nextOffset else _uiState.value.nextOffset)
                 val resolvedOutline = if (msgs.isEmpty()) emptyList() else (payload.turnOutline ?: _uiState.value.turnOutline)
 
+                val wasKnownStale = _uiState.value.isEntryCacheKnownStale
                 val wasSyncVisible = _uiState.value.isSyncingLive || _uiState.value.isShowingCachedMessages || _uiState.value.syncFailureWhileCached != null || _uiState.value.isRetryingSync
                 val activeRunningTasks = filterRunningTasks(payload.runningTasks)
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
                     loadingProgressPercent = 100,
                     isShowingCachedMessages = false,
+                    isEntryCacheKnownStale = false,
                     isSyncingLive = false,
                     syncFailureWhileCached = null,
                     isRetryingSync = false,
@@ -1507,6 +1714,7 @@ internal fun ChatViewModel.ensureWebSocketObserving() {
                     subagentModel = payload.subagentModel?.takeIf { it.isNotBlank() }
                         ?: if (payload.parentConversationId.isNullOrBlank()) null else _uiState.value.subagentModel,
                     queuedMessages = syncQueuedMessages(payload.queuedMessages, msgs),
+                    scheduledMessages = ScheduledPromptItem.sortItems(payload.scheduledMessages.orEmpty()),
                     queueDeliveryMode = payload.queueMode?.takeIf { it.isNotBlank() } ?: _uiState.value.queueDeliveryMode,
                     managedQueueEnabled = payload.managedQueueEnabled?.also { prefs?.managedQueueMergeEnabled = it } ?: (prefs?.managedQueueMergeEnabled ?: _uiState.value.managedQueueEnabled),
                     deliveryStrategy = payload.deliveryStrategy?.takeIf { it.isNotBlank() }?.let { raw ->
@@ -1521,11 +1729,15 @@ internal fun ChatViewModel.ensureWebSocketObserving() {
                     pendingInteraction = effectiveInteraction,
                     activeModel = run {
                         val catalog = currentModelCatalog
+                        val sessionModel = payload.activeModel?.takeIf { it.isNotBlank() }
+                        if (sessionModel != null) {
+                            hasResolvedSessionModel = true
+                        }
                         if (hasUserManuallySelectedModel) {
                             ModelDefaults.validatedActive(_uiState.value.activeModel, favoriteModel1, catalog)
                         } else {
-                            val serverModel = payload.activeModel?.takeIf { it.isNotBlank() }
-                                ?: (if (!isCurrentDraft) payload.desktopActiveModel?.takeIf { it.isNotBlank() } else null)
+                            val serverModel = sessionModel
+                                ?: (if (!isCurrentDraft && !hasResolvedSessionModel) payload.desktopActiveModel?.takeIf { it.isNotBlank() } else null)
                             ModelDefaults.resolveActive(serverModel, _uiState.value.activeModel, favoriteModel1, favoriteModel2, catalog = catalog)
                         }
                     },
@@ -1535,18 +1747,20 @@ internal fun ChatViewModel.ensureWebSocketObserving() {
                             val validated = ModelDefaults.validatedActive(_uiState.value.activeModel, favoriteModel1, catalog)
                             if (validated.equals(_uiState.value.activeModel, ignoreCase = true)) _uiState.value.activeModelName else null
                         } else {
-                            val serverModel = payload.activeModel?.takeIf { it.isNotBlank() }
-                                ?: (if (!isCurrentDraft) payload.desktopActiveModel?.takeIf { it.isNotBlank() } else null)
+                            val sessionModel = payload.activeModel?.takeIf { it.isNotBlank() }
+                            val useDesktopFallback = sessionModel == null && !isCurrentDraft && !hasResolvedSessionModel
+                            val serverModel = sessionModel
+                                ?: (if (useDesktopFallback) payload.desktopActiveModel?.takeIf { it.isNotBlank() } else null)
                             val resolved = ModelDefaults.resolveActive(serverModel, _uiState.value.activeModel, favoriteModel1, favoriteModel2, catalog = catalog)
                             if (serverModel != null && !resolved.equals(serverModel, ignoreCase = true)) {
                                 null
                             } else {
-                                val serverName = if (!payload.activeModel.isNullOrBlank()) {
+                                val serverName = if (sessionModel != null) {
                                     payload.activeModelName
-                                } else if (!isCurrentDraft) {
+                                } else if (useDesktopFallback) {
                                     payload.desktopActiveModelName
                                 } else {
-                                    payload.activeModelName
+                                    null
                                 }
                                 serverName ?: _uiState.value.activeModelName
                             }
@@ -1554,6 +1768,8 @@ internal fun ChatViewModel.ensureWebSocketObserving() {
                     },
                     startedAt = payload.startedAt ?: _uiState.value.startedAt,
                     errorMessage = if (payload.hasError) payload.errorMessage else null,
+                    trajectoryErrorSourceMessage = if (payload.hasError) payload.errorMessage?.takeIf { it.isNotBlank() } else null,
+                    trajectoryErrorKind = if (payload.hasError) msgs.lastOrNull { it.isError }?.errorKind else null,
                     isLatestMessageError = isError,
                     hasMore = hasMore,
                     nextOffset = nextOffset,
@@ -1576,6 +1792,10 @@ internal fun ChatViewModel.ensureWebSocketObserving() {
                 )
                 if (wasSyncVisible) {
                     triggerJustSyncedPillIfNeeded(true)
+                }
+                if (!hasDeliveredFirstLiveSyncTick || wasKnownStale) {
+                    hasDeliveredFirstLiveSyncTick = true
+                    _entryLoadCompletedTick.value++
                 }
                 if (payload.parentConversationId.isNullOrBlank()) {
                     val interactionChanged = effectiveInteraction != null && (
@@ -1673,12 +1893,19 @@ internal fun ChatViewModel.refresh(onComplete: (() -> Unit)? = null) {
         onComplete?.invoke()
         return
     }
+    val expectedGeneration = sessionGeneration
+    refreshJob?.cancel()
     _isRefreshing.value = true
-    viewModelScope.launch {
+    val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+        val selfJob = coroutineContext[Job]
         try {
             apiClient.fetchMessages(cid, limit = 25)
                 .onSuccess { payload ->
-                    if (_uiState.value.cascadeId == cid) {
+                    if (refreshJob === selfJob &&
+                        sessionGeneration == expectedGeneration &&
+                        !isStreamDetached &&
+                        _uiState.value.cascadeId == cid
+                    ) {
                         val incoming = payload.messages ?: emptyList()
                         val currentClientMaxStep = maxStepIndexOf(_uiState.value.messages)
                         val incomingMaxStep = maxStepIndexOf(incoming)
@@ -1744,6 +1971,7 @@ internal fun ChatViewModel.refresh(onComplete: (() -> Unit)? = null) {
                             subagentModel = payload.subagentModel?.takeIf { it.isNotBlank() }
                             ?: if (payload.parentConversationId.isNullOrBlank()) null else _uiState.value.subagentModel,
                             queuedMessages = syncQueuedMessages(payload.queuedMessages, msgs),
+                            scheduledMessages = ScheduledPromptItem.sortItems(payload.scheduledMessages.orEmpty()),
                     queueDeliveryMode = payload.queueMode?.takeIf { it.isNotBlank() } ?: _uiState.value.queueDeliveryMode,
                     managedQueueEnabled = payload.managedQueueEnabled?.also { prefs?.managedQueueMergeEnabled = it } ?: (prefs?.managedQueueMergeEnabled ?: _uiState.value.managedQueueEnabled),
                     deliveryStrategy = payload.deliveryStrategy?.takeIf { it.isNotBlank() }?.let { raw ->
@@ -1858,10 +2086,15 @@ internal fun ChatViewModel.refresh(onComplete: (() -> Unit)? = null) {
                     }
                 }
         } finally {
-            _isRefreshing.value = false
+            if (refreshJob === selfJob) {
+                refreshJob = null
+                _isRefreshing.value = false
+            }
             onComplete?.invoke()
         }
     }
+    refreshJob = job
+    job.start()
 }
 
 internal fun ChatViewModel.loadOlderMessages() {
@@ -1876,11 +2109,13 @@ internal fun ChatViewModel.loadOlderMessages() {
     }
 
     _uiState.value = state.copy(isLoadingOlder = true)
+    val startGen = sessionGeneration
 
-    viewModelScope.launch {
+    loadOlderJob?.cancel()
+    loadOlderJob = viewModelScope.launch {
         apiClient.fetchMessages(cascadeId, limit = 15, offset = state.nextOffset)
             .onSuccess { payload ->
-                if (_uiState.value.cascadeId == cascadeId) {
+                if (sessionGeneration == startGen && _uiState.value.cascadeId == cascadeId) {
                     prefs?.updateDesktopActiveModel(payload.desktopActiveModel, payload.desktopActiveModelName)
                     val incoming = payload.messages ?: emptyList()
                     val existingIds = _uiState.value.messages.map { it.id }.toSet()
@@ -1908,7 +2143,7 @@ internal fun ChatViewModel.loadOlderMessages() {
                 }
             }
             .onFailure {
-                if (_uiState.value.cascadeId == cascadeId) {
+                if (sessionGeneration == startGen && _uiState.value.cascadeId == cascadeId) {
                     _uiState.value = _uiState.value.copy(isLoadingOlder = false)
                 }
             }
@@ -1924,6 +2159,7 @@ internal suspend fun ChatViewModel.loadMessagesThrough(
 ): Boolean {
     val initialState = _uiState.value
     val cascadeId = initialState.cascadeId
+    val startGen = sessionGeneration
     if (cascadeId.isBlank()) return false
     if (initialState.messages.any { it.id == targetMessageId }) return true
     if (!initialState.hasMore) return false
@@ -1934,7 +2170,7 @@ internal suspend fun ChatViewModel.loadMessagesThrough(
         delay(40L)
         waitTries++
     }
-    if (_uiState.value.cascadeId != cascadeId) return false
+    if (sessionGeneration != startGen || _uiState.value.cascadeId != cascadeId) return false
     if (_uiState.value.messages.any { it.id == targetMessageId }) return true
     if (!_uiState.value.hasMore || _uiState.value.isLoadingOlder) {
         return _uiState.value.messages.any { it.id == targetMessageId }
@@ -1955,7 +2191,7 @@ internal suspend fun ChatViewModel.loadMessagesThrough(
     try {
         for (attempt in 0 until 12) {
             val cur = _uiState.value
-            if (cur.cascadeId != cascadeId || !cur.hasMore) break
+            if (sessionGeneration != startGen || cur.cascadeId != cascadeId || !cur.hasMore) break
             if (cur.messages.any { it.id == targetMessageId }) break
 
             val effectiveFrom = if (cur.nextOffset <= desiredStart) 0 else desiredStart
@@ -1966,7 +2202,7 @@ internal suspend fun ChatViewModel.loadMessagesThrough(
                 fromOffset = effectiveFrom
             )
             val payload = result.getOrNull() ?: break
-            if (_uiState.value.cascadeId != cascadeId) return false
+            if (sessionGeneration != startGen || _uiState.value.cascadeId != cascadeId) return false
 
             prefs?.updateDesktopActiveModel(payload.desktopActiveModel, payload.desktopActiveModelName)
             val incoming = payload.messages ?: emptyList()

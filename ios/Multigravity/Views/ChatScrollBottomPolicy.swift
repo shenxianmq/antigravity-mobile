@@ -46,6 +46,112 @@ nonisolated enum ChatScrollBottomPolicy {
     static let expansionBusyRetryDelay: Double = 0.12
     static let maxExpansionBusyRetries: Int = 12
 
+    /// Covers a normal push transition. Offline entries fall back to cache at this point.
+    static let staleEntryRevealGraceDuration: Double = 0.45
+
+    /// A slow initial request may still be fetching the unread reply over a relay.
+    /// Bound the wait to the existing initial-sync settle window, even if the request stalls.
+    static let initialSyncSettleDuration: Double = 1.8
+
+    /// Short safety cap (s) while waiting for Frame-0 unread/bookmark anchor measurement on a fresh cache.
+    static let anchorEntryRevealGraceDuration: Double = 0.12
+
+    enum EntryWait: Equatable {
+        case snapshot
+        case anchor
+
+        var timeout: Double {
+            self == .snapshot ? staleEntryRevealGraceDuration : anchorEntryRevealGraceDuration
+        }
+
+        func shouldWaitForUnreadSync(isUnread: Bool, isSyncing: Bool, isConnected: Bool) -> Bool {
+            self == .snapshot && isUnread && isSyncing && isConnected
+        }
+    }
+
+    /// Derive this during render. A disk restore or WS snapshot can arrive before
+    /// the ScrollView exists, so an onChange handler cannot protect its first frame.
+    static func entryWait(
+        hasRevealed: Bool,
+        hasMessages: Bool,
+        cacheIsStale: Bool,
+        needsAnchor: Bool
+    ) -> EntryWait? {
+        guard !hasRevealed, hasMessages else { return nil }
+        if cacheIsStale { return .snapshot }
+        return needsAnchor ? .anchor : nil
+    }
+
+    /// HTTP and WS race on entry. An older snapshot can populate the offline
+    /// fallback but cannot identify the start of a reply it doesn't contain.
+    static func isBehindUnreadEntry(
+        isUnread: Bool, expectedSteps: Int, incomingSteps: Int?, isReset: Bool
+    ) -> Bool {
+        guard isUnread, !isReset, let incomingSteps, incomingSteps > 0 else { return false }
+        return incomingSteps < expectedSteps
+    }
+
+    /// Grace delay (s) before visually dimming cached messages to 0.62 opacity while live sync is
+    /// in flight, preventing abrupt 1.0 -> 0.62 -> 1.0 flashes on fast LAN/Wi-Fi re-entries.
+    static let cachedSyncDimDelay: Double = 0.28
+
+    /// Anti-storm floor (s) for background active-task prefetch when the list summary proves local
+    /// cache is already stale (stepCount grew or conversation just transitioned from running to idle).
+    static let urgentPrefetchCooldown: Double = 0.6
+
+    /// Returns `true` when the conversation list metadata proves a locally cached session snapshot
+    /// is already behind the server (newer stepCount or just finished running).
+    static func isCachedSnapshotKnownStale(
+        expectedStepCount: Int,
+        cachedStepCount: Int,
+        expectedIsRunning: Bool,
+        cachedIsRunning: Bool
+    ) -> Bool {
+        if expectedStepCount > 0 && cachedStepCount > 0 && expectedStepCount > cachedStepCount {
+            return true
+        }
+        if !expectedIsRunning && cachedIsRunning {
+            return true
+        }
+        return false
+    }
+
+    /// Computes the effective cooldown for background active-task prefetch: bypasses the multi-second
+    /// idle/running cooldown down to `urgentPrefetchCooldown` whenever local cache is known stale.
+    static func effectivePrefetchCooldown(
+        isWorking: Bool,
+        baseRunningCooldown: Double,
+        baseIdleCooldown: Double,
+        isCacheKnownStale: Bool
+    ) -> Double {
+        if isCacheKnownStale {
+            return urgentPrefetchCooldown
+        }
+        return isWorking ? baseRunningCooldown : baseIdleCooldown
+    }
+
+    /// Guards post-sync bottom-snap re-arming so an unread entry whose fresh snapshot delivers a
+    /// NEW unread Agent reply never snaps to the bottom before jumping back up to the reply start.
+    static func shouldRearmBottomSnapOnSyncEnd(
+        hasBookmark: Bool,
+        isUnreadEntry: Bool,
+        targetIsBottom: Bool,
+        targetUnreadAgentId: String?,
+        lastAppliedEntryAnchorId: String?,
+        isAutoFollowing: Bool
+    ) -> Bool {
+        guard !hasBookmark else { return false }
+        if targetIsBottom { return true }
+        if isUnreadEntry,
+           let targetUnreadAgentId,
+           !targetUnreadAgentId.isEmpty,
+           targetUnreadAgentId == lastAppliedEntryAnchorId,
+           isAutoFollowing {
+            return true
+        }
+        return false
+    }
+
     /// Returns `true` when the viewport is considered visually and logically at the bottom.
     static func isAtBottom(
         distanceFromBottom: CGFloat,

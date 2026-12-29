@@ -90,12 +90,16 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -138,6 +142,7 @@ fun ConversationListScreen(
     onConsumeOpenNewWorkspace: () -> Unit = {},
     onSelectSideQuestionFromSearch: ((parentId: String, sideId: String, sideTitle: String, lastModifiedTime: String?) -> Unit)? = null,
     onAddGateway: () -> Unit = {},
+    onDirectScan: () -> Unit = onAddGateway,
     onManualPair: () -> Unit = {},
     isInSplitLayout: Boolean = false,
     selectedConversationId: String? = null,
@@ -198,7 +203,9 @@ fun ConversationListScreen(
     val syncWarningMessage by viewModel.syncWarningMessage.collectAsStateWithLifecycle()
     val syncWarningLaunchState by viewModel.syncWarningLaunchState.collectAsStateWithLifecycle()
     val textToolbar = LocalTextToolbar.current
+    val homeFocusManager = LocalFocusManager.current
     val screenContext = LocalContext.current
+    var isSearchFieldFocused by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         com.antigravity.mobile.data.service.DiagnosticLogStore.setCurrentScreen("ConversationList")
         textToolbar.hide()
@@ -284,7 +291,7 @@ fun ConversationListScreen(
     var longPressedItem by longPressedItemState
     val showArchivedModalState = remember { mutableStateOf(false) }
     var showArchivedModal by showArchivedModalState
-    var swipedConversationId by remember { mutableStateOf<String?>(null) }
+    val swipeCoordinator = remember { SwipedConversationCoordinator() }
     val editingAliasProjectState = remember { mutableStateOf<ProjectItem?>(null) }
     var editingAliasProject by editingAliasProjectState
     val aliasInputTextState = remember { mutableStateOf("") }
@@ -371,7 +378,7 @@ fun ConversationListScreen(
 
     val handleHorizontalCycleGateway: (Int) -> Unit = { step ->
         resetEasterEggTapStreak()
-        swipedConversationId = null
+        swipeCoordinator.closeAll()
         val convs = (uiState as? ConversationListUiState.Success)?.conversations
         GatewaySwitcher.cycle(
             step = step,
@@ -381,7 +388,7 @@ fun ConversationListScreen(
     }
 
     val refreshGatewaySummariesForPicker: () -> Unit = {
-        swipedConversationId = null
+        swipeCoordinator.closeAll()
         val convs = (uiState as? ConversationListUiState.Success)?.conversations
         if (convs != null) {
             gwStore?.updateActiveSummary(convs)
@@ -509,6 +516,56 @@ fun ConversationListScreen(
         archivingItem != null ||
         longPressedItem != null ||
         longPressedFolderSection != null
+    val keyboardCoordinator = com.antigravity.mobile.ui.util.LocalHardwareKeyboardCoordinator.current
+    val latestHomeBlocking by rememberUpdatedState(
+        hasBlockingHomeOverlay || quickNewChatPickerState.isPresented || showArchivedModal
+    )
+    val latestShowWorkspaceDrawerForEsc by rememberUpdatedState(showWorkspaceDrawer)
+    val latestIsSearchFocusedForEsc by rememberUpdatedState(isSearchFieldFocused)
+    val latestSearchQueryForEsc by rememberUpdatedState(searchQuery)
+    DisposableEffect(keyboardCoordinator) {
+        if (keyboardCoordinator == null) {
+            onDispose {}
+        } else {
+            val blockingProvider: () -> Boolean = { latestHomeBlocking }
+            val escapeHandler: () -> Boolean = {
+                when {
+                    gatewayPickerState.isPresented -> {
+                        gatewayPickerState.dismiss()
+                        true
+                    }
+                    quickNewChatPickerState.isPresented -> {
+                        quickNewChatPickerState.dismiss()
+                        true
+                    }
+                    latestShowWorkspaceDrawerForEsc -> {
+                        showWorkspaceDrawer = false
+                        true
+                    }
+                    latestIsSearchFocusedForEsc -> {
+                        if (latestSearchQueryForEsc.isNotEmpty()) {
+                            swipeCoordinator.closeAll()
+                            viewModel.onSearchQueryChanged("")
+                        } else {
+                            homeFocusManager.clearFocus()
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+            keyboardCoordinator.homeOverlayBlockingProvider = blockingProvider
+            keyboardCoordinator.homeEscapeHandler = escapeHandler
+            onDispose {
+                if (keyboardCoordinator.homeOverlayBlockingProvider === blockingProvider) {
+                    keyboardCoordinator.homeOverlayBlockingProvider = null
+                }
+                if (keyboardCoordinator.homeEscapeHandler === escapeHandler) {
+                    keyboardCoordinator.homeEscapeHandler = null
+                }
+            }
+        }
+    }
     val successConversationCount = (uiState as? ConversationListUiState.Success)?.conversations?.size ?: 0
     DisposableEffect(hasBlockingHomeOverlay) {
         com.antigravity.mobile.data.service.GatewayVersionGuard.canPresentAlertProvider = { !hasBlockingHomeOverlay }
@@ -630,7 +687,7 @@ fun ConversationListScreen(
 
     // 仅在搜索词真正发生变化时回到顶部，避免从详情页返回重建组合后把已恢复的列表滚动位置重置回 0
     LaunchedEffect(searchQuery) {
-        swipedConversationId = null
+        swipeCoordinator.closeAll()
         if (searchQuery != previousSearchQuery) {
             previousSearchQuery = searchQuery
             if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
@@ -640,7 +697,7 @@ fun ConversationListScreen(
     }
 
     LaunchedEffect(selectedWorkspaceFilter) {
-        swipedConversationId = null
+        swipeCoordinator.closeAll()
         val currentKey = selectedWorkspaceFilter?.let { when { it.isPureChat -> "__chat__"; it.isStarred -> "__starred__"; it.isArchived -> "__archived__"; else -> "ws:${it.displayName}" } }
         if (currentKey != previousFilterKey) {
             previousFilterKey = currentKey
@@ -651,7 +708,7 @@ fun ConversationListScreen(
     }
 
     LaunchedEffect(uiState) {
-        swipedConversationId = null
+        swipeCoordinator.closeAll()
     }
 
     LaunchedEffect(highlightedFolderId) {
@@ -666,7 +723,7 @@ fun ConversationListScreen(
 
     val startNewConversationInSection: (WorkspaceSection) -> Unit = { section ->
         dismissHomeDiscoveryTooltips()
-        swipedConversationId = null
+        swipeCoordinator.closeAll()
         showWorkspaceDrawer = false
         haptic.light()
         val project = viewModel.resolveProjectForSection(section)
@@ -684,7 +741,7 @@ fun ConversationListScreen(
 
     val jumpToWorkspaceFolder: (WorkspaceSection) -> Unit = { section ->
         dismissHomeDiscoveryTooltips()
-        swipedConversationId = null
+        swipeCoordinator.closeAll()
         haptic.medium()
         if (selectedWorkspaceFilter != null) {
             viewModel.clearWorkspaceFilter()
@@ -856,12 +913,12 @@ fun ConversationListScreen(
                                 onLongClickLabel = "导出诊断报告 (.md)".loc,
                                 onClick = {
                                     dismissHomeDiscoveryTooltips()
-                                    swipedConversationId = null
+                                    swipeCoordinator.closeAll()
                                     openSettings(false, null)
                                 },
                                 onLongClick = {
                                     dismissHomeDiscoveryTooltips()
-                                    swipedConversationId = null
+                                    swipeCoordinator.closeAll()
                                     haptic.light()
                                     android.widget.Toast.makeText(
                                         screenContext,
@@ -1008,7 +1065,7 @@ fun ConversationListScreen(
                                 role = Role.Button,
                                 onLongClickLabel = "新对话 · 不关联任何工作区".loc,
                                 onClick = {
-                                    swipedConversationId = null
+                                    swipeCoordinator.closeAll()
                                     val activeFilter = selectedWorkspaceFilter
                                     val directProject = activeFilter?.let { viewModel.resolveProjectForFilter(it) }
                                     if (directProject != null) {
@@ -1023,7 +1080,7 @@ fun ConversationListScreen(
                                     }
                                 },
                                 onLongClick = {
-                                    swipedConversationId = null
+                                    swipeCoordinator.closeAll()
                                     haptic.medium()
                                     val draftSession = viewModel.createLocalDraftSession(ProjectItem.PURE_CHAT)
                                     onSelectConversation(draftSession.id, "新对话".loc, true, false, com.antigravity.mobile.data.model.ConversationStatus.IDLE, null)
@@ -1132,7 +1189,7 @@ fun ConversationListScreen(
                             searchCollapsedBranchParentIds = searchCollapsedBranchParentIds,
                             manuallyCollapsedActionBranchParentIds = manuallyCollapsedActionBranchParentIds,
                             onToggleBranchGroup = { parentId, hasAction ->
-                                swipedConversationId = null
+                                swipeCoordinator.closeAll()
                                 haptic.light()
                                 viewModel.toggleBranchGroup(parentId, hasAction)
                             },
@@ -1154,14 +1211,14 @@ fun ConversationListScreen(
                             onWorkspaceTagTap = { item ->
                                 dismissHomeDiscoveryTooltips()
                                 com.antigravity.mobile.data.service.DiscoveryTooltipManager.markWorkspaceFilterTipSeen(screenContext)
-                                swipedConversationId = null
+                                swipeCoordinator.closeAll()
                                 haptic.light()
                                 viewModel.toggleWorkspaceFilter(item)
                             },
                             onSelectWorkspaceFilter = { filter ->
                                 dismissHomeDiscoveryTooltips()
                                 com.antigravity.mobile.data.service.DiscoveryTooltipManager.markWorkspaceFilterTipSeen(screenContext)
-                                swipedConversationId = null
+                                swipeCoordinator.closeAll()
                                 haptic.light()
                                 if (filter == WorkspaceFilter.Archived) {
                                     showArchivedModal = true
@@ -1171,7 +1228,7 @@ fun ConversationListScreen(
                             },
                             onClearWorkspaceFilter = {
                                 dismissHomeDiscoveryTooltips()
-                                swipedConversationId = null
+                                swipeCoordinator.closeAll()
                                 haptic.light()
                                 viewModel.clearWorkspaceFilter()
                             },
@@ -1180,7 +1237,7 @@ fun ConversationListScreen(
                             groupConversationsByWorkspace = groupConversationsByWorkspace,
                             onToggleGrouping = {
                                 dismissHomeDiscoveryTooltips()
-                                swipedConversationId = null
+                                swipeCoordinator.closeAll()
                                 haptic.light()
                                 val nextGrouped = !groupConversationsByWorkspace
                                 if (nextGrouped && selectedWorkspaceFilter != null && selectedWorkspaceFilter != WorkspaceFilter.Archived) {
@@ -1192,7 +1249,7 @@ fun ConversationListScreen(
                             sortProjectFoldersByRecentActivity = sortProjectFoldersByRecentActivity,
                             onSelectGroupBy = { mode ->
                                 dismissHomeDiscoveryTooltips()
-                                swipedConversationId = null
+                                swipeCoordinator.closeAll()
                                 haptic.light()
                                 if (mode != com.antigravity.mobile.data.service.ConversationGroupBy.NONE &&
                                     selectedWorkspaceFilter != null &&
@@ -1204,7 +1261,7 @@ fun ConversationListScreen(
                             },
                             onToggleSortProjectsByRecentActivity = {
                                 dismissHomeDiscoveryTooltips()
-                                swipedConversationId = null
+                                swipeCoordinator.closeAll()
                                 haptic.light()
                                 viewModel.prefs.sortProjectFoldersByRecentActivity = !sortProjectFoldersByRecentActivity
                             },
@@ -1214,13 +1271,13 @@ fun ConversationListScreen(
                             showActiveHostAsHomeTitle = showActiveHostAsHomeTitle,
                             onToggleShowActiveHostAsHomeTitle = {
                                 dismissHomeDiscoveryTooltips()
-                                swipedConversationId = null
+                                swipeCoordinator.closeAll()
                                 haptic.light()
                                 viewModel.prefs.showActiveHostAsHomeTitle = !showActiveHostAsHomeTitle
                             },
                             onToggleWeeklyPaceCursor = {
                                 dismissHomeDiscoveryTooltips()
-                                swipedConversationId = null
+                                swipeCoordinator.closeAll()
                                 haptic.light()
                                 viewModel.prefs.weeklyPaceCursorEnabled = !viewModel.prefs.weeklyPaceCursorEnabled
                             },
@@ -1228,12 +1285,12 @@ fun ConversationListScreen(
                             statusFilterCounts = statusFilterCounts,
                             onSelectStatusFilter = { filter ->
                                 dismissHomeDiscoveryTooltips()
-                                swipedConversationId = null
+                                swipeCoordinator.closeAll()
                                 haptic.light()
                                 viewModel.selectStatusFilter(filter)
                             },
                             onClearStatusFilter = {
-                                swipedConversationId = null
+                                swipeCoordinator.closeAll()
                                 haptic.light()
                                 viewModel.clearStatusFilter()
                             },
@@ -1247,28 +1304,28 @@ fun ConversationListScreen(
                             onConsumePendingScrollToFolder = { pendingScrollToFolderId = null },
                             onOpenWorkspaceDrawer = {
                                 dismissHomeDiscoveryTooltips()
-                                swipedConversationId = null
+                                swipeCoordinator.closeAll()
                                 haptic.light()
                                 showWorkspaceDrawer = true
                             },
                             onToggleAllFoldersCollapse = { sections ->
-                                swipedConversationId = null
+                                swipeCoordinator.closeAll()
                                 haptic.light()
                                 viewModel.toggleAllFoldersCollapse(sections)
                             },
                             onToggleFolderCollapse = { folderId ->
-                                swipedConversationId = null
+                                swipeCoordinator.closeAll()
                                 haptic.light()
                                 viewModel.toggleFolderCollapse(folderId)
                             },
                             onLongPressFolder = { section ->
-                                swipedConversationId = null
+                                swipeCoordinator.closeAll()
                                 haptic.longPress()
                                 longPressedFolderSection = section
                             },
                             onNewConversationInFolder = startNewConversationInSection,
                             onToggleFolderOverflow = { folderId ->
-                                swipedConversationId = null
+                                swipeCoordinator.closeAll()
                                 haptic.light()
                                 viewModel.toggleFolderOverflow(folderId)
                             },
@@ -1338,17 +1395,17 @@ fun ConversationListScreen(
                             onSelectGatewayProfile = handleSelectGatewayProfile,
                             onAddGateway = onAddGateway,
                             isDemoMode = isDemoMode,
-                            onDemoConnectScan = onAddGateway,
+                            onDemoConnectScan = onDirectScan,
                             onDemoOpenSetupGuide = { showDemoSetupSheet = true },
                             onDemoManualPair = onManualPair,
                             onDemoExit = { showExitDemoAlert = true },
                             onQuotaTap = {
-                                swipedConversationId = null
+                                swipeCoordinator.closeAll()
                                 showQuotaSheet = true
                                 viewModel.loadQuotas()
                             },
                             onBackgroundTasksTap = {
-                                swipedConversationId = null
+                                swipeCoordinator.closeAll()
                                 showBackgroundTasksSheet = true
                             },
                             onRefresh = { viewModel.loadConversations() },
@@ -1358,29 +1415,28 @@ fun ConversationListScreen(
                             },
                             onSelect = onSelectConversation,
                             onRename = { item ->
-                                swipedConversationId = null
+                                swipeCoordinator.closeAll()
                                 if (!item.isDraft) {
                                     longPressedItem = item
                                 }
                             },
                             onDelete = { item ->
-                                swipedConversationId = null
+                                swipeCoordinator.closeAll()
                                 deletingItem = item
                             },
                             onPin = { item ->
-                                swipedConversationId = null
+                                swipeCoordinator.closeAll()
                                 if (!item.isSideQuestion) {
                                     pinningItem = item
                                 }
                             },
                             onArchive = { item ->
-                                swipedConversationId = null
+                                swipeCoordinator.closeAll()
                                 if (!item.isDraft && !item.isSideQuestion) {
                                     archivingItem = item
                                 }
                             },
-                            swipedConversationId = swipedConversationId,
-                            onSwipedConversationIdChange = { swipedConversationId = it }
+                            swipeCoordinator = swipeCoordinator
                         )
                     }
                 }
@@ -1395,8 +1451,16 @@ fun ConversationListScreen(
             // iOS-Style Floating Bottom Search Bar (as specified in session_list.jpg)
             // In tablet split mode, only lift with the software keyboard when the sidebar search
             // field itself holds focus so typing in the right-pane chat keeps this bar anchored.
-            var isSearchFieldFocused by remember { mutableStateOf(false) }
             val searchFocusRequester = remember { FocusRequester() }
+            var searchFieldValue by remember { mutableStateOf(TextFieldValue(searchQuery, selection = TextRange(searchQuery.length))) }
+            var wasHomeSearchComposing by remember { mutableStateOf(false) }
+            var lastHomeSearchCompEndMs by remember { mutableLongStateOf(0L) }
+            LaunchedEffect(searchQuery) {
+                if (searchFieldValue.text != searchQuery) {
+                    searchFieldValue = TextFieldValue(searchQuery, selection = TextRange(searchQuery.length))
+                    wasHomeSearchComposing = false
+                }
+            }
             LaunchedEffect(focusSearchSignal) {
                 if (focusSearchSignal > 0) {
                     runCatching { searchFocusRequester.requestFocus() }
@@ -1426,7 +1490,7 @@ fun ConversationListScreen(
                     archivedCount = archivedCount,
                     onToggleGrouping = {
                         dismissHomeDiscoveryTooltips()
-                        swipedConversationId = null
+                        swipeCoordinator.closeAll()
                         haptic.light()
                         val nextGrouped = !groupConversationsByWorkspace
                         if (nextGrouped && selectedWorkspaceFilter != null && selectedWorkspaceFilter != WorkspaceFilter.Archived) {
@@ -1436,25 +1500,25 @@ fun ConversationListScreen(
                     },
                     onToggleStatusFilterBar = {
                         dismissHomeDiscoveryTooltips()
-                        swipedConversationId = null
+                        swipeCoordinator.closeAll()
                         haptic.light()
                         viewModel.prefs.showHomeStatusFilterBar = !showHomeStatusFilterBar
                     },
                     onToggleBranchBadge = {
                         dismissHomeDiscoveryTooltips()
-                        swipedConversationId = null
+                        swipeCoordinator.closeAll()
                         haptic.light()
                         viewModel.prefs.showConversationBranchBadge = !showConversationBranchBadge
                     },
                     onToggleCardIconWorkspaceFilter = {
                         dismissHomeDiscoveryTooltips()
-                        swipedConversationId = null
+                        swipeCoordinator.closeAll()
                         haptic.light()
                         viewModel.prefs.cardIconWorkspaceFilterEnabled = !cardIconWorkspaceFilterEnabled
                     },
                     onToggleFloatingQuickNewChat = {
                         dismissHomeDiscoveryTooltips()
-                        swipedConversationId = null
+                        swipeCoordinator.closeAll()
                         haptic.light()
                         val next = !showFloatingQuickNewChatButton
                         viewModel.prefs.showFloatingQuickNewChatButton = next
@@ -1467,7 +1531,7 @@ fun ConversationListScreen(
                     },
                     onOpenArchived = {
                         dismissHomeDiscoveryTooltips()
-                        swipedConversationId = null
+                        swipeCoordinator.closeAll()
                         haptic.light()
                         showArchivedModal = true
                     }
@@ -1494,10 +1558,18 @@ fun ConversationListScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         BasicTextField(
-                            value = searchQuery,
-                            onValueChange = {
-                                swipedConversationId = null
-                                viewModel.onSearchQueryChanged(it)
+                            value = searchFieldValue,
+                            onValueChange = { next ->
+                                val nowComposing = next.composition != null
+                                if (wasHomeSearchComposing && !nowComposing) {
+                                    lastHomeSearchCompEndMs = android.os.SystemClock.uptimeMillis()
+                                }
+                                wasHomeSearchComposing = nowComposing
+                                searchFieldValue = next
+                                if (next.text != searchQuery) {
+                                    swipeCoordinator.closeAll()
+                                    viewModel.onSearchQueryChanged(next.text)
+                                }
                             },
                             singleLine = true,
                             textStyle = TextStyle(
@@ -1526,6 +1598,32 @@ fun ConversationListScreen(
                                 .onFocusChanged { state ->
                                     isSearchFieldFocused = state.isFocused
                                 }
+                                .onPreviewKeyEvent { keyEvent ->
+                                    val native = keyEvent.nativeKeyEvent
+                                    if (native.action == android.view.KeyEvent.ACTION_DOWN &&
+                                        native.keyCode == android.view.KeyEvent.KEYCODE_ESCAPE &&
+                                        native.repeatCount == 0 &&
+                                        !native.isCtrlPressed &&
+                                        !native.isMetaPressed &&
+                                        !native.isAltPressed &&
+                                        !native.isShiftPressed &&
+                                        !com.antigravity.mobile.data.service.ChatKeyboardShortcutPolicy.isComposingOrRecentlyEnded(
+                                            isComposing = searchFieldValue.composition != null,
+                                            nowUptimeMs = native.eventTime,
+                                            lastCompositionEndUptimeMs = lastHomeSearchCompEndMs
+                                        )
+                                    ) {
+                                        if (searchQuery.isNotEmpty()) {
+                                            swipeCoordinator.closeAll()
+                                            viewModel.onSearchQueryChanged("")
+                                        } else {
+                                            homeFocusManager.clearFocus()
+                                        }
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
                         )
                         if (searchQuery.isNotEmpty()) {
                             Icon(
@@ -1536,7 +1634,7 @@ fun ConversationListScreen(
                                     .size(18.dp)
                                     .clip(CircleShape)
                                     .combinedClickable(onClick = {
-                                        swipedConversationId = null
+                                        swipeCoordinator.closeAll()
                                         viewModel.onSearchQueryChanged("")
                                     })
                             )
@@ -1725,7 +1823,7 @@ fun ConversationListScreen(
                 },
                 onTap = {
                     dismissHomeDiscoveryTooltips()
-                    swipedConversationId = null
+                    swipeCoordinator.closeAll()
                     val target = viewModel.prefs.resolveQuickNewChatProject(resolvedProjects)
                     if (target != null) {
                         openQuickTarget(target)
@@ -1786,7 +1884,7 @@ fun ConversationListScreen(
                                 if (!triggered && signedDx >= edgeTriggerPx && !latestShowWorkspaceDrawer) {
                                     triggered = true
                                     dismissHomeDiscoveryTooltips()
-                                    swipedConversationId = null
+                                    swipeCoordinator.closeAll()
                                     haptic.light()
                                     showWorkspaceDrawer = true
                                 }
@@ -1958,7 +2056,7 @@ fun ConversationListScreen(
                 onDismiss = { showDemoSetupSheet = false },
                 onReadyToScan = {
                     showDemoSetupSheet = false
-                    onAddGateway()
+                    onDirectScan()
                 }
             )
         }

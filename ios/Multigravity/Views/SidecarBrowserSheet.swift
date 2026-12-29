@@ -62,7 +62,7 @@ public enum SidecarURLBuilder {
     ) -> SidecarPanelLaunch? {
         let cleanRaw = rawURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard cleanRaw.lowercased().hasPrefix("sidecar://") else { return nil }
-        guard !cleanRaw.contains("\r"), !cleanRaw.contains("\n"), !cleanRaw.contains("\0"), !cleanRaw.contains("\\") else {
+        guard !HTTP11Codec.containsASCIIControlCharacter(cleanRaw), !cleanRaw.contains("\\") else {
             return nil
         }
 
@@ -115,7 +115,11 @@ public enum SidecarURLBuilder {
         var comps = URLComponents()
         comps.path = baseRelPath
         if let rawQuery, !rawQuery.isEmpty {
-            comps.percentEncodedQuery = rawQuery
+            if HTTP11Codec.isValidPercentEncoded(rawQuery, allowed: .urlQueryAllowed) {
+                comps.percentEncodedQuery = rawQuery
+            } else {
+                comps.query = rawQuery
+            }
         }
         var items = (comps.queryItems ?? []).filter { item in
             let lk = item.name.lowercased()
@@ -128,7 +132,11 @@ public enum SidecarURLBuilder {
         items.append(URLQueryItem(name: "mgy_theme", value: isLightTheme ? "light" : "dark"))
         comps.queryItems = items
         if let rawFragment, !rawFragment.isEmpty {
-            comps.percentEncodedFragment = rawFragment
+            if HTTP11Codec.isValidPercentEncoded(rawFragment, allowed: .urlFragmentAllowed) {
+                comps.percentEncodedFragment = rawFragment
+            } else {
+                comps.fragment = rawFragment
+            }
         }
         guard let relativeTarget = comps.string,
               DesktopWorkbenchLoopbackProxy.isPathAllowedByScope(relativeTarget, allowedPrefix: "/gateway/sidecar-ui/\(scopeSeg)") else {
@@ -301,6 +309,10 @@ private final class SidecarBrowserController: NSObject {
 
     func startAndLoad(forceReload: Bool = false) async {
         guard !isStopped else { return }
+        if ConnectionManager.shared.isDirectWifi {
+            _ = await ConnectionManager.shared.probeLanFastIfNeeded(force: false, timeout: 0.45)
+            guard !isStopped else { return }
+        }
         let p = ensureProxy()
         do {
             let res = try await p.ensureStarted()
@@ -365,6 +377,9 @@ private final class SidecarBrowserController: NSObject {
     func stop() {
         isStopped = true
         observations.removeAll()
+        if let wv = webView {
+            MGYWebViewClipboardBridge.removeUserInteractionTracker(from: wv)
+        }
         webView?.stopLoading()
         webView?.navigationDelegate = nil
         webView?.uiDelegate = nil
@@ -439,7 +454,9 @@ extension SidecarBrowserController: WKNavigationDelegate, WKUIDelegate {
         if (scheme == "http" || scheme == "https"),
            isMainFrame,
            navigationAction.navigationType == .linkActivated {
-            UIApplication.shared.open(url)
+            if MGYWebViewClipboardBridge.hasRecentUserTouch(on: webView) {
+                _ = MGYWebViewClipboardBridge.presentSafariLink(from: webView, url: url)
+            }
             decisionHandler(.cancel)
             return
         }
@@ -455,8 +472,10 @@ extension SidecarBrowserController: WKNavigationDelegate, WKUIDelegate {
         guard let url = navigationAction.request.url else { return nil }
         if isOwnOrigin(url) {
             webView.load(navigationAction.request)
-        } else if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
-            UIApplication.shared.open(url)
+        } else if let scheme = url.scheme?.lowercased(),
+                  (scheme == "http" || scheme == "https"),
+                  MGYWebViewClipboardBridge.hasRecentUserTouch(on: webView) {
+            _ = MGYWebViewClipboardBridge.presentSafariLink(from: webView, url: url)
         }
         return nil
     }
@@ -508,11 +527,16 @@ private struct SidecarWebViewRepresentable: UIViewRepresentable {
         wv.isOpaque = false
         wv.backgroundColor = .clear
         wv.scrollView.backgroundColor = .clear
+        MGYWebViewClipboardBridge.installUserInteractionTracker(on: wv)
         controller.attach(webView: wv)
         return wv
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
+
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: ()) {
+        MGYWebViewClipboardBridge.removeUserInteractionTracker(from: uiView)
+    }
 }
 
 public struct SidecarBrowserSheet: View {
@@ -1370,21 +1394,45 @@ private enum DevPreviewDiagnosticScript {
       if (window.__MGY_DEV_PREVIEW_DIAG__) return;
       window.__MGY_DEV_PREVIEW_DIAG__ = true;
       var sent = 0;
+      var emptyChecked = false;
       function emit(kind, msg) {
-        if (sent >= 8) return;
+        if (sent >= 12) return;
         sent++;
         try {
           if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.mgyDevPreviewDiag) {
             window.webkit.messageHandlers.mgyDevPreviewDiag.postMessage({
               kind: String(kind || 'error'),
-              message: String(msg || '').slice(0, 220),
+              message: String(msg || '').replace(/[\r\n]+/g, ' ').slice(0, 220),
               path: String(location.pathname || '/').slice(0, 120)
             });
           }
         } catch (_) {}
       }
+      function safeSrcPath(el) {
+        try {
+          var raw = el && el.getAttribute && (el.getAttribute('src') || el.getAttribute('href'));
+          if (!raw) return '';
+          var u = new URL(raw, location.href);
+          return u.pathname ? (' (' + u.pathname.slice(0, 100) + ')') : '';
+        } catch (_) { return ''; }
+      }
+      function formatArg(a) {
+        if (a === null || a === undefined) return '';
+        if (typeof a === 'string') return a;
+        if (typeof a === 'object') {
+          if (typeof a.message === 'string' && a.message) {
+            return (a.name ? (a.name + ': ') : '') + a.message;
+          }
+          try { return JSON.stringify(a).slice(0, 140); } catch (_) {}
+        }
+        try { return String(a); } catch (_) { return ''; }
+      }
       window.addEventListener('error', function(e) {
-        var detail = (e && e.message) ? e.message : (e && e.target && e.target.tagName ? ('resource failed: ' + e.target.tagName) : 'script error');
+        var detail = (e && e.message)
+          ? e.message
+          : (e && e.target && e.target.tagName
+              ? ('resource failed: ' + e.target.tagName + safeSrcPath(e.target))
+              : 'script error');
         emit('error', detail);
       }, true);
       window.addEventListener('unhandledrejection', function(e) {
@@ -1392,6 +1440,43 @@ private enum DevPreviewDiagnosticScript {
         var detail = (r && r.message) ? r.message : String(r || 'unhandled rejection');
         emit('rejection', detail);
       });
+      try {
+        if (typeof console !== 'undefined' && typeof console.error === 'function') {
+          var origErr = console.error;
+          console.error = function() {
+            try {
+              var parts = [];
+              for (var i = 0; i < arguments.length && i < 4; i++) {
+                var s = formatArg(arguments[i]).trim();
+                if (s) parts.push(s);
+              }
+              if (parts.length > 0) emit('console_error', parts.join(' '));
+            } catch (_) {}
+            return origErr.apply(this, arguments);
+          };
+        }
+      } catch (_) {}
+      function checkEmptyDom() {
+        if (emptyChecked) return;
+        emptyChecked = true;
+        try {
+          var body = document.body;
+          if (!body) {
+            emit('empty_dom', 'no body readyState=' + document.readyState);
+            return;
+          }
+          var txt = (body.innerText || '').trim();
+          if (txt.length > 0) return;
+          if (body.querySelector && body.querySelector('canvas,svg,img,video,iframe,input,button,textarea')) return;
+          var mount = document.getElementById('app') || document.getElementById('root') || document.getElementById('__nuxt') || document.getElementById('__next');
+          var mountState = mount ? ('#' + mount.id + '(children=' + mount.childNodes.length + ')') : 'none';
+          var modScripts = document.querySelectorAll ? document.querySelectorAll('script[type="module"]').length : 0;
+          emit('empty_dom', 'body_empty mount=' + mountState + ' module_scripts=' + modScripts + ' readyState=' + document.readyState);
+        } catch (_) {}
+      }
+      window.addEventListener('load', function() {
+        setTimeout(checkEmptyDom, 1800);
+      }, { once: true });
     })();
     """#
 }
@@ -1507,6 +1592,10 @@ private final class DevPreviewBrowserController: NSObject {
             """
             webView?.loadHTMLString(html, baseURL: nil)
             return
+        }
+        if ConnectionManager.shared.isDirectWifi {
+            _ = await ConnectionManager.shared.probeLanFastIfNeeded(force: false, timeout: 0.45)
+            guard !isStopped else { return }
         }
         let p = ensureProxy()
         do {
@@ -1659,9 +1748,20 @@ private final class DevPreviewBrowserController: NSObject {
     }
 
     func handleDiagnosticMessage(_ dict: [String: Any]) {
-        let kind = ((dict["kind"] as? String) ?? "error").trimmingCharacters(in: .whitespacesAndNewlines)
-        let rawMsg = ((dict["message"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let path = ((dict["path"] as? String) ?? "/").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawKind = ((dict["kind"] as? String) ?? "error").trimmingCharacters(in: .whitespacesAndNewlines)
+        let filteredKind = String(rawKind.unicodeScalars.filter { s in
+            let v = s.value
+            return (v >= 0x30 && v <= 0x39) || (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A) || v == 0x5F
+        }.prefix(24))
+        let kind = filteredKind.isEmpty ? "error" : filteredKind
+        let rawMsg = ((dict["message"] as? String) ?? "")
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let path = ((dict["path"] as? String) ?? "/")
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawMsg.isEmpty else { return }
         let msg = rawMsg.count > 200 ? String(rawMsg.prefix(200)) + "…" : rawMsg
         DiagnosticLogStore.shared.record(
@@ -1674,11 +1774,14 @@ private final class DevPreviewBrowserController: NSObject {
     func stop() {
         isStopped = true
         observations.removeAll()
-        webView?.configuration.userContentController.removeScriptMessageHandler(forName: DevPreviewElementPickerScript.handlerName)
-        webView?.configuration.userContentController.removeScriptMessageHandler(forName: DevPreviewDiagnosticScript.handlerName)
-        webView?.stopLoading()
-        webView?.navigationDelegate = nil
-        webView?.uiDelegate = nil
+        if let wv = webView {
+            MGYWebViewClipboardBridge.removeUserInteractionTracker(from: wv)
+            wv.configuration.userContentController.removeScriptMessageHandler(forName: DevPreviewElementPickerScript.handlerName)
+            wv.configuration.userContentController.removeScriptMessageHandler(forName: DevPreviewDiagnosticScript.handlerName)
+            wv.stopLoading()
+            wv.navigationDelegate = nil
+            wv.uiDelegate = nil
+        }
         webView = nil
         proxy?.stop()
         proxy = nil
@@ -1759,7 +1862,9 @@ extension DevPreviewBrowserController: WKNavigationDelegate, WKUIDelegate {
         if (scheme == "http" || scheme == "https"),
            isMainFrame,
            navigationAction.navigationType == .linkActivated {
-            UIApplication.shared.open(url)
+            if MGYWebViewClipboardBridge.hasRecentUserTouch(on: webView) {
+                _ = MGYWebViewClipboardBridge.presentSafariLink(from: webView, url: url)
+            }
             decisionHandler(.cancel)
             return
         }
@@ -1775,8 +1880,10 @@ extension DevPreviewBrowserController: WKNavigationDelegate, WKUIDelegate {
         guard let url = navigationAction.request.url else { return nil }
         if isOwnOrigin(url) {
             webView.load(navigationAction.request)
-        } else if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
-            UIApplication.shared.open(url)
+        } else if let scheme = url.scheme?.lowercased(),
+                  (scheme == "http" || scheme == "https"),
+                  MGYWebViewClipboardBridge.hasRecentUserTouch(on: webView) {
+            _ = MGYWebViewClipboardBridge.presentSafariLink(from: webView, url: url)
         }
         return nil
     }
@@ -1840,11 +1947,18 @@ private struct DevPreviewWebViewRepresentable: UIViewRepresentable {
         wv.isOpaque = true
         wv.backgroundColor = .systemBackground
         wv.scrollView.backgroundColor = .systemBackground
+        MGYWebViewClipboardBridge.installUserInteractionTracker(on: wv)
         controller.attach(webView: wv)
         return wv
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
+
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: ()) {
+        MGYWebViewClipboardBridge.removeUserInteractionTracker(from: uiView)
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: DevPreviewElementPickerScript.handlerName)
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: DevPreviewDiagnosticScript.handlerName)
+    }
 }
 
 public struct DevPreviewSheet: View {

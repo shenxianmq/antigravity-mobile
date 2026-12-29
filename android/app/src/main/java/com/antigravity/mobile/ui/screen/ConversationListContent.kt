@@ -246,8 +246,7 @@ internal fun ConversationListContent(
     onDelete: (ConversationItem) -> Unit,
     onPin: (ConversationItem) -> Unit,
     onArchive: (ConversationItem) -> Unit = {},
-    swipedConversationId: String?,
-    onSwipedConversationIdChange: (String?) -> Unit
+    swipeCoordinator: SwipedConversationCoordinator
 ) {
     val colors = AntigravityTheme.colors
     val hasGlobalTasks = globalBackgroundTasks.isNotEmpty()
@@ -309,8 +308,8 @@ internal fun ConversationListContent(
     }
 
     LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress && swipedConversationId != null) {
-            onSwipedConversationIdChange(null)
+        if (listState.isScrollInProgress && swipeCoordinator.hasOpenCard) {
+            swipeCoordinator.closeAll()
         }
     }
 
@@ -631,8 +630,14 @@ internal fun ConversationListContent(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (showWorkbenchToolbar) {
+                        val toolbarSectionCount = if (conversationGroupBy == com.antigravity.mobile.data.service.ConversationGroupBy.PROJECT) {
+                            headerSections.count { !it.isPinnedSection }
+                        } else {
+                            headerSections.size
+                        }
                         WorkspaceSectionsToolbar(
-                            sectionCount = headerSections.size,
+                            sectionCount = toolbarSectionCount,
+                            hasMultipleSections = headerSections.size > 1,
                             isGroupedByWorkspace = isGroupedByWorkspace,
                             allCollapsed = headerSections.isNotEmpty() && headerSections.all { it.isCollapsed },
                             conversationSortOrder = conversationSortOrder,
@@ -832,29 +837,18 @@ internal fun ConversationListContent(
                                 conversation = conversation,
                                 hasDraft = hasDraft,
                                 isEmbeddedBranchChild = false,
-                                isInWorkspaceFolder = true,
+                                isInWorkspaceFolder = !section.isPinnedSection,
                                 isRecentlyReturned = (lastReturnedConversationId == conversation.id),
                                 isSelectedInSplit = (selectedConversationId != null && selectedConversationId == conversation.id),
                                 showConversationBranchBadge = showConversationBranchBadge,
                                 conversationSortOrder = conversationSortOrder,
-                                isSwiped = (swipedConversationId == conversation.id),
-                                onSwipeOpened = {
+                                swipeCoordinator = swipeCoordinator,
+                                onSwipeOpenedHint = {
                                     tipsPrefs?.edit()?.putBoolean("has_seen_swipe_gesture_hint", true)?.apply()
-                                    onSwipedConversationIdChange(conversation.id)
-                                },
-                                onSwipeClosed = {
-                                    if (swipedConversationId == conversation.id) {
-                                        onSwipedConversationIdChange(null)
-                                    }
-                                },
-                                onStartDrag = {
-                                    if (swipedConversationId != null && swipedConversationId != conversation.id) {
-                                        onSwipedConversationIdChange(null)
-                                    }
                                 },
                                 onClick = {
-                                    if (swipedConversationId != null) {
-                                        onSwipedConversationIdChange(null)
+                                    if (swipeCoordinator.hasOpenCard) {
+                                        swipeCoordinator.closeAll()
                                     } else {
                                         onSelect(
                                             conversation.id,
@@ -868,8 +862,8 @@ internal fun ConversationListContent(
                                 },
                                 onWorkspaceTap = if (cardIconWorkspaceFilterEnabled) {
                                     {
-                                        if (swipedConversationId != null) {
-                                            onSwipedConversationIdChange(null)
+                                        if (swipeCoordinator.hasOpenCard) {
+                                            swipeCoordinator.closeAll()
                                         } else {
                                             onWorkspaceTagTap(conversation)
                                         }
@@ -880,15 +874,15 @@ internal fun ConversationListContent(
                                 onWorkspaceIconBoundsChanged = null,
                                 onLongClick = { onRename(conversation) },
                                 onDelete = {
-                                    onSwipedConversationIdChange(null)
+                                    swipeCoordinator.closeAll()
                                     onDelete(conversation)
                                 },
                                 onPin = {
-                                    onSwipedConversationIdChange(null)
+                                    swipeCoordinator.closeAll()
                                     onPin(conversation)
                                 },
                                 onArchive = {
-                                    onSwipedConversationIdChange(null)
+                                    swipeCoordinator.closeAll()
                                     onArchive(conversation)
                                 }
                             )
@@ -916,20 +910,17 @@ internal fun ConversationListContent(
                                     hasDraftFor = hasDraftFor,
                                     lastReturnedConversationId = lastReturnedConversationId,
                                     selectedConversationId = selectedConversationId,
-                                    swipedConversationId = swipedConversationId,
-                                    onSwipedConversationIdChange = { id ->
-                                        if (id != null) {
-                                            tipsPrefs?.edit()?.putBoolean("has_seen_swipe_gesture_hint", true)?.apply()
-                                        }
-                                        onSwipedConversationIdChange(id)
+                                    swipeCoordinator = swipeCoordinator,
+                                    onSwipeOpenedHint = {
+                                        tipsPrefs?.edit()?.putBoolean("has_seen_swipe_gesture_hint", true)?.apply()
                                     },
                                     onToggle = {
-                                        onSwipedConversationIdChange(null)
+                                        swipeCoordinator.closeAll()
                                         onToggleBranchGroup(conversation.id, hasAction)
                                     },
                                     onSelectChild = { child ->
-                                        if (swipedConversationId != null) {
-                                            onSwipedConversationIdChange(null)
+                                        if (swipeCoordinator.hasOpenCard) {
+                                            swipeCoordinator.closeAll()
                                         } else {
                                             onSelect(
                                                 child.id,
@@ -943,7 +934,7 @@ internal fun ConversationListContent(
                                     },
                                     onLongClickChild = { child -> onRename(child) },
                                     onDeleteChild = { child ->
-                                        onSwipedConversationIdChange(null)
+                                        swipeCoordinator.closeAll()
                                         onDelete(child)
                                     }
                                 )
@@ -1010,24 +1001,13 @@ internal fun ConversationListContent(
                         isSelectedInSplit = (selectedConversationId != null && selectedConversationId == conversation.id),
                         showConversationBranchBadge = showConversationBranchBadge,
                         conversationSortOrder = conversationSortOrder,
-                        isSwiped = (swipedConversationId == conversation.id),
-                        onSwipeOpened = {
+                        swipeCoordinator = swipeCoordinator,
+                        onSwipeOpenedHint = {
                             tipsPrefs?.edit()?.putBoolean("has_seen_swipe_gesture_hint", true)?.apply()
-                            onSwipedConversationIdChange(conversation.id)
-                        },
-                        onSwipeClosed = {
-                            if (swipedConversationId == conversation.id) {
-                                onSwipedConversationIdChange(null)
-                            }
-                        },
-                        onStartDrag = {
-                            if (swipedConversationId != null && swipedConversationId != conversation.id) {
-                                onSwipedConversationIdChange(null)
-                            }
                         },
                         onClick = {
-                            if (swipedConversationId != null) {
-                                onSwipedConversationIdChange(null)
+                            if (swipeCoordinator.hasOpenCard) {
+                                swipeCoordinator.closeAll()
                             } else {
                                 onSelect(
                                     conversation.id,
@@ -1041,8 +1021,8 @@ internal fun ConversationListContent(
                         },
                         onWorkspaceTap = if (cardIconWorkspaceFilterEnabled) {
                             {
-                                if (swipedConversationId != null) {
-                                    onSwipedConversationIdChange(null)
+                                if (swipeCoordinator.hasOpenCard) {
+                                    swipeCoordinator.closeAll()
                                 } else {
                                     onWorkspaceTagTap(conversation)
                                 }
@@ -1053,15 +1033,15 @@ internal fun ConversationListContent(
                         onWorkspaceIconBoundsChanged = if (isFirst && cardIconWorkspaceFilterEnabled) onFirstCardWorkspaceIconBoundsChanged else null,
                         onLongClick = { onRename(conversation) },
                         onDelete = {
-                            onSwipedConversationIdChange(null)
+                            swipeCoordinator.closeAll()
                             onDelete(conversation)
                         },
                         onPin = {
-                            onSwipedConversationIdChange(null)
+                            swipeCoordinator.closeAll()
                             onPin(conversation)
                         },
                         onArchive = {
-                            onSwipedConversationIdChange(null)
+                            swipeCoordinator.closeAll()
                             onArchive(conversation)
                         }
                     )
@@ -1089,20 +1069,17 @@ internal fun ConversationListContent(
                             hasDraftFor = hasDraftFor,
                             lastReturnedConversationId = lastReturnedConversationId,
                             selectedConversationId = selectedConversationId,
-                            swipedConversationId = swipedConversationId,
-                            onSwipedConversationIdChange = { id ->
-                                if (id != null) {
-                                    tipsPrefs?.edit()?.putBoolean("has_seen_swipe_gesture_hint", true)?.apply()
-                                }
-                                onSwipedConversationIdChange(id)
+                            swipeCoordinator = swipeCoordinator,
+                            onSwipeOpenedHint = {
+                                tipsPrefs?.edit()?.putBoolean("has_seen_swipe_gesture_hint", true)?.apply()
                             },
                             onToggle = {
-                                onSwipedConversationIdChange(null)
+                                swipeCoordinator.closeAll()
                                 onToggleBranchGroup(conversation.id, hasAction)
                             },
                             onSelectChild = { child ->
-                                if (swipedConversationId != null) {
-                                    onSwipedConversationIdChange(null)
+                                if (swipeCoordinator.hasOpenCard) {
+                                    swipeCoordinator.closeAll()
                                 } else {
                                     onSelect(
                                         child.id,
@@ -1116,7 +1093,7 @@ internal fun ConversationListContent(
                             },
                             onLongClickChild = { child -> onRename(child) },
                             onDeleteChild = { child ->
-                                onSwipedConversationIdChange(null)
+                                swipeCoordinator.closeAll()
                                 onDelete(child)
                             }
                         )
@@ -1192,8 +1169,8 @@ internal fun ConversationListContent(
                 ContentHitCard(
                     hit = hit,
                     onClick = {
-                        if (swipedConversationId != null) {
-                            onSwipedConversationIdChange(null)
+                        if (swipeCoordinator.hasOpenCard) {
+                            swipeCoordinator.closeAll()
                         } else {
                             onSelectContentHit(hit)
                         }

@@ -28,6 +28,7 @@ const (
 	webhookMaxConcurrency  = 8
 	webhookRetryBackoff    = 350 * time.Millisecond
 	webhookMaxRespBodySize = 64 * 1024
+	maxWebhookCandidateIPs = 6
 )
 
 // WebhookDispatcherOptions configures port guards and optional test hooks for WebhookDispatcher.
@@ -634,9 +635,24 @@ func (d *WebhookDispatcher) doWebhookHTTP(req *http.Request) (*http.Response, er
 		}
 	}
 
+	if len(candidateIPs) > maxWebhookCandidateIPs {
+		candidateIPs = candidateIPs[:maxWebhookCandidateIPs]
+	}
+
 	dialer := d.dialer
 	if dialer == nil {
 		dialer = &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
+	}
+	tlsHandshakeTimeout := 5 * time.Second
+	if len(candidateIPs) > 1 {
+		// Mirror direct mode's 3s connect cap when failing over across multiple IPs, without
+		// truncating the HTTP POST round-trip or response body read below d.client.Timeout.
+		dialCopy := *dialer
+		if dialCopy.Timeout == 0 || dialCopy.Timeout > 3*time.Second {
+			dialCopy.Timeout = 3 * time.Second
+		}
+		dialer = &dialCopy
+		tlsHandshakeTimeout = 3 * time.Second
 	}
 
 	var baseTLSCfg *tls.Config
@@ -661,7 +677,7 @@ func (d *WebhookDispatcher) doWebhookHTTP(req *http.Request) (*http.Response, er
 		DialContext:         dialer.DialContext,
 		DisableKeepAlives:   true,
 		ForceAttemptHTTP2:   true,
-		TLSHandshakeTimeout: 5 * time.Second,
+		TLSHandshakeTimeout: tlsHandshakeTimeout,
 		TLSClientConfig:     targetTLSCfg,
 	}
 	if strings.EqualFold(proxyURL.Scheme, "https") {
@@ -690,10 +706,28 @@ func (d *WebhookDispatcher) doWebhookHTTP(req *http.Request) (*http.Response, er
 		CheckRedirect: d.client.CheckRedirect,
 	}
 
+	totalTimeout := d.client.Timeout
+	if totalTimeout <= 0 {
+		totalTimeout = webhookHTTPTimeout
+	}
+	sharedCtx, sharedCancel := context.WithTimeout(req.Context(), totalTimeout)
+	transferredCancel := false
+	defer func() {
+		if !transferredCancel {
+			sharedCancel()
+		}
+	}()
+
 	isHTTPForwardProxy := strings.EqualFold(proxyURL.Scheme, "http") || strings.EqualFold(proxyURL.Scheme, "https")
 	var lastErr error
 	for idx, pinnedIP := range candidateIPs {
-		cloned := req.Clone(req.Context())
+		if sharedCtx.Err() != nil {
+			if lastErr == nil {
+				lastErr = sharedCtx.Err()
+			}
+			break
+		}
+		cloned := req.Clone(sharedCtx)
 		if idx > 0 {
 			if req.Body != nil && req.Body != http.NoBody {
 				if req.GetBody == nil {
@@ -723,14 +757,32 @@ func (d *WebhookDispatcher) doWebhookHTTP(req *http.Request) (*http.Response, er
 		}
 		resp, doErr := proxiedClient.Do(cloned)
 		if doErr == nil {
+			transferredCancel = true
+			resp.Body = &cancelOnCloseReadCloser{
+				ReadCloser: resp.Body,
+				cancel:     sharedCancel,
+			}
 			return resp, nil
 		}
 		lastErr = doErr
-		if req.Context().Err() != nil || strings.Contains(strings.ToLower(doErr.Error()), "redirect") {
+		if sharedCtx.Err() != nil || strings.Contains(strings.ToLower(doErr.Error()), "redirect") {
 			break
 		}
 	}
 	return nil, lastErr
+}
+
+type cancelOnCloseReadCloser struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (c *cancelOnCloseReadCloser) Close() error {
+	err := c.ReadCloser.Close()
+	if c.cancel != nil {
+		c.cancel()
+	}
+	return err
 }
 
 func (d *WebhookDispatcher) safeDialContext(dialer *net.Dialer) func(ctx context.Context, network, addr string) (net.Conn, error) {

@@ -486,7 +486,7 @@ func TestHandleDesktopBundleAndIndexContracts(t *testing.T) {
 		t.Fatalf("read gzip body: %v", err)
 	}
 	bundleStr := string(unzipped)
-	for _, marker := range []string{"__MGY_DESKTOP_AI_ASSIST_INIT__", "__MGY_DESKTOP_POWER_TOOLS_LOADED__", "__MGY_DESKTOP_DRAFTS_SYNC_LOADED__"} {
+	for _, marker := range []string{"__MGY_DESKTOP_AI_ASSIST_INIT__", "__MGY_DESKTOP_POWER_TOOLS_LOADED__", "__MGY_DESKTOP_DRAFTS_SYNC_LOADED__", "__MGY_DESKTOP_SCHEDULED_PROMPTS_LOADED__"} {
 		if !strings.Contains(bundleStr, marker) {
 			t.Fatalf("HandleDesktopBundle missing combined script marker %q", marker)
 		}
@@ -577,6 +577,7 @@ func TestDesktopAIAssistScriptContracts(t *testing.T) {
 		`[data-testid="system-message-row"]`,
 		`[data-testid="artifact-row"]`,
 		`[data-testid="side-question-row"]`,
+		`[data-testid="side-panel-tab-strip-scroller"] button[data-tab-id^="side_question__"]`,
 		`[data-testid="side-question-tab-header-name"]`,
 		`[data-testid="side-question-tab-conversation"]`,
 		`[data-testid="side-question-panel"]`,
@@ -585,6 +586,14 @@ func TestDesktopAIAssistScriptContracts(t *testing.T) {
 		`[data-testid="side-question-followup-thinking"]`,
 		`[data-testid="thinking-collapsible-content"]`,
 		`"side_question_title"`,
+		// #223 retest contracts: local ctd() group summaries, expanded step headers, overflow requeue, and PowerShell protection
+		"LOCAL_TOOL_GROUP_CLAUSES",
+		"tryLocalToolGroupSummary",
+		"scanStepHeaderRows",
+		"scanSystemMessageRows",
+		"isProtectedStepToken",
+		"RE_PS_CMDLET",
+		"RATE_LIMIT_BACKOFF_MS",
 		// T2-008: inline placeholder serialization & rehydration
 		"function queueProseBlock(",
 		"function applyTranslatedProseBlock(",

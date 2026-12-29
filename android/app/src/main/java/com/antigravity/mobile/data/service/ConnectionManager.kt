@@ -336,6 +336,8 @@ class ConnectionManager(private val context: Context) {
                 evictAllConnectionPools()
                 try {
                     probeEndpoints(prefs, forceLanProbe = isDirectWifi, ignoreRememberedPreference = true)
+                } catch (ce: CancellationException) {
+                    throw ce
                 } catch (_: Exception) {}
             }
         }
@@ -1215,7 +1217,8 @@ class ConnectionManager(private val context: Context) {
      */
     fun probeLanFastBlocking(
         prefs: PreferencesManager,
-        reqEpoch: Long = com.antigravity.mobile.data.model.GatewayRuntimeState.epoch
+        reqEpoch: Long = com.antigravity.mobile.data.model.GatewayRuntimeState.epoch,
+        force: Boolean = true
     ): String? {
         if (com.antigravity.mobile.data.model.GatewayRuntimeState.epoch != reqEpoch) return null
         if (!prefs.isPaired() || !isDirectWifi) return null
@@ -1223,7 +1226,7 @@ class ConnectionManager(private val context: Context) {
         if (!isLanHost(extractHost(lan))) return null
         return try {
             val switched = runBlocking(Dispatchers.IO) {
-                probeLanFastIfNeeded(prefs, force = true)
+                probeLanFastIfNeeded(prefs, force = force)
             }
             if (com.antigravity.mobile.data.model.GatewayRuntimeState.epoch != reqEpoch) {
                 null

@@ -701,7 +701,6 @@ public final class VoiceCallManager {
     @ObservationIgnored private var audioConfigObserver: NSObjectProtocol?
     @ObservationIgnored private var audioHWFormatSignature: String = ""
     @ObservationIgnored private var isSettingUpAudioEngine: Bool = false
-    @ObservationIgnored private var pendingPlaybackBuffers: Int = 0
     @ObservationIgnored private var playbackGeneration: UInt64 = 0
     @ObservationIgnored private var lastSoundLevelPushUptime: TimeInterval = 0
     nonisolated private static let minSoundLevelInterval: TimeInterval = 0.055 // ~18 Hz
@@ -710,11 +709,7 @@ public final class VoiceCallManager {
     @ObservationIgnored nonisolated private let audioQueueState = VoiceAudioQueueState()
 
     // Jitter Buffer for smooth audio playback against network jitter
-    private static let minJitterBytes: Int = 7200   // ~150ms @ 24kHz 16-bit mono
-    private static let jitterTimeoutNs: UInt64 = 120_000_000 // 120ms timeout
-    @ObservationIgnored private var jitterBuffer: [Data] = []
-    @ObservationIgnored private var jitterBufferedBytes: Int = 0
-    @ObservationIgnored private var isJitterBuffering: Bool = true
+    @ObservationIgnored private var playbackBufferState = VoicePlaybackBufferState()
     @ObservationIgnored private var jitterFlushTask: Task<Void, Never>?
 
     @ObservationIgnored private var durationTimer: Timer?
@@ -730,6 +725,8 @@ public final class VoiceCallManager {
     @ObservationIgnored private var isAppInBackground: Bool = false
     @ObservationIgnored private var autoMutedForBackground: Bool = false
     @ObservationIgnored private var preBackgroundMicMuted: Bool = false
+    @ObservationIgnored private var needsForegroundAudioRecovery: Bool = false
+    @ObservationIgnored private var needsForegroundAudioForceRebuild: Bool = false
     @ObservationIgnored private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private var pendingResumeContext: (cascadeId: String, modelIdOrEnum: String?, baseURL: URL, suspendedAt: Date)?
     @ObservationIgnored private var fallbackNarrationPlayer: NarrationAudioPlayer?
@@ -804,7 +801,11 @@ public final class VoiceCallManager {
     private func handleWillEnterForeground() {
         endBackgroundTaskIfNeeded()
         let wasBg = isAppInBackground
+        let pendingRecovery = needsForegroundAudioRecovery
+        let pendingForceRebuild = needsForegroundAudioForceRebuild
         isAppInBackground = false
+        needsForegroundAudioRecovery = false
+        needsForegroundAudioForceRebuild = false
 
         if isInCall {
             if wasBg && autoMutedForBackground {
@@ -812,8 +813,20 @@ public final class VoiceCallManager {
                 audioEngine?.inputNode.isVoiceProcessingInputMuted = isMicMuted
                 autoMutedForBackground = false
             }
-            if audioEngine?.isRunning != true {
-                recoverAudioEngineAfterInterruption()
+            let action = VoiceBackgroundRecoveryPolicy.foregroundAudioAction(
+                engineRunning: audioEngine?.isRunning == true,
+                playerPlaying: playerNode?.isPlaying == true,
+                isSettingUpEngine: isSettingUpAudioEngine,
+                needsRecovery: pendingRecovery,
+                needsForceRebuild: pendingForceRebuild
+            )
+            switch action {
+            case .forceRebuild:
+                recoverAudioEngineAfterInterruption(forceRebuild: true)
+            case .recover:
+                recoverAudioEngineAfterInterruption(forceRebuild: false)
+            case .none:
+                break
             }
             return
         }
@@ -821,7 +834,8 @@ public final class VoiceCallManager {
         if let resume = pendingResumeContext {
             pendingResumeContext = nil
             // Only auto-resume if the user returned within a brief switch (<= 45s after OS background expiration).
-            if Date().timeIntervalSince(resume.suspendedAt) <= 45 {
+            let elapsed = Date().timeIntervalSince(resume.suspendedAt)
+            if VoiceBackgroundRecoveryPolicy.shouldAutoResumeAfterBackgroundSuspend(elapsedSeconds: elapsed) {
                 startCall(
                     cascadeId: resume.cascadeId,
                     modelIdOrEnum: resume.modelIdOrEnum,
@@ -831,20 +845,31 @@ public final class VoiceCallManager {
         }
     }
 
+    @discardableResult
+    private func suspendCallForBackgroundResumeIfPossible() -> Bool {
+        guard VoiceBackgroundRecoveryPolicy.shouldSuspendForBackgroundResume(
+            isInCall: isInCall,
+            isAppInBackground: isAppInBackground,
+            hasActiveBaseURL: activeBaseURL != nil
+        ), let url = activeBaseURL else {
+            return false
+        }
+        pendingResumeContext = (
+            cascadeId: activeCascadeId,
+            modelIdOrEnum: activeModelIdOrEnum,
+            baseURL: url,
+            suspendedAt: Date()
+        )
+        endCall(preserveFailure: false, keepPendingResume: true)
+        return true
+    }
+
     private func beginBackgroundGraceTaskIfNeeded() {
         guard backgroundTaskID == .invalid else { return }
         backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "MultigravityVoiceCallGrace") { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if self.isInCall, let url = self.activeBaseURL {
-                    self.pendingResumeContext = (
-                        cascadeId: self.activeCascadeId,
-                        modelIdOrEnum: self.activeModelIdOrEnum,
-                        baseURL: url,
-                        suspendedAt: Date()
-                    )
-                    self.endCall(preserveFailure: false, keepPendingResume: true)
-                }
+                _ = self.suspendCallForBackgroundResumeIfPossible()
                 self.endBackgroundTaskIfNeeded()
             }
         }
@@ -863,9 +888,14 @@ public final class VoiceCallManager {
         case .began:
             playerNode?.pause()
             audioEngine?.inputNode.isVoiceProcessingInputMuted = true
+            if isAppInBackground {
+                needsForegroundAudioRecovery = true
+            }
         case .ended:
             if !isAppInBackground {
                 recoverAudioEngineAfterInterruption()
+            } else {
+                needsForegroundAudioRecovery = true
             }
         @unknown default:
             break
@@ -878,10 +908,18 @@ public final class VoiceCallManager {
         case .newDeviceAvailable, .oldDeviceUnavailable:
             if !isAppInBackground {
                 recoverAudioEngineAfterInterruption(forceRebuild: true)
+            } else {
+                needsForegroundAudioRecovery = true
+                needsForegroundAudioForceRebuild = true
             }
         case .categoryChange, .override:
-            if !isAppInBackground && !isSettingUpAudioEngine && audioEngine?.isRunning != true {
-                recoverAudioEngineAfterInterruption(forceRebuild: true)
+            if !isAppInBackground {
+                if !isSettingUpAudioEngine && audioEngine?.isRunning != true {
+                    recoverAudioEngineAfterInterruption(forceRebuild: true)
+                }
+            } else {
+                needsForegroundAudioRecovery = true
+                needsForegroundAudioForceRebuild = true
             }
         default:
             break
@@ -935,6 +973,8 @@ public final class VoiceCallManager {
         isAppInBackground = (UIApplication.shared.applicationState == .background)
         autoMutedForBackground = false
         preBackgroundMicMuted = false
+        needsForegroundAudioRecovery = false
+        needsForegroundAudioForceRebuild = false
         fallbackNarrationPlayer?.stop()
         endBackgroundTaskIfNeeded()
         isInCall = true
@@ -958,9 +998,9 @@ public final class VoiceCallManager {
 
         jitterFlushTask?.cancel()
         jitterFlushTask = nil
-        jitterBuffer.removeAll()
-        jitterBufferedBytes = 0
-        isJitterBuffering = true
+        agentSpeakingDecayTask?.cancel()
+        agentSpeakingDecayTask = nil
+        playbackBufferState.reset()
 
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
 
@@ -986,6 +1026,8 @@ public final class VoiceCallManager {
         isAppInBackground = false
         autoMutedForBackground = false
         preBackgroundMicMuted = false
+        needsForegroundAudioRecovery = false
+        needsForegroundAudioForceRebuild = false
         if !keepPendingResume {
             pendingResumeContext = nil
         }
@@ -994,9 +1036,7 @@ public final class VoiceCallManager {
 
         jitterFlushTask?.cancel()
         jitterFlushTask = nil
-        jitterBuffer.removeAll()
-        jitterBufferedBytes = 0
-        isJitterBuffering = true
+        playbackBufferState.reset()
 
         connectionWatchdogTask?.cancel()
         connectionWatchdogTask = nil
@@ -1208,6 +1248,9 @@ public final class VoiceCallManager {
     func handleSocketDidClose(generation gen: UInt64) {
         guard self.socketGeneration == gen else { return }
         if !isIntentionallyClosed {
+            if suspendCallForBackgroundResumeIfPossible() {
+                return
+            }
             endCall()
         }
     }
@@ -1215,6 +1258,10 @@ public final class VoiceCallManager {
     func handleSocketDidFail(error: Error, generation gen: UInt64) {
         guard self.socketGeneration == gen else { return }
         if !isIntentionallyClosed {
+            if suspendCallForBackgroundResumeIfPossible() {
+                print("[VoiceCall] WS dropped while backgrounded; armed auto-resume: \(error)")
+                return
+            }
             print("[VoiceCall] WS failed: \(error)")
             callState = .failed(String(localized: "语音连接中断"))
             endCall(preserveFailure: true)
@@ -1247,6 +1294,10 @@ public final class VoiceCallManager {
 
                 case .failure(let error):
                     if !self.isIntentionallyClosed {
+                        if self.suspendCallForBackgroundResumeIfPossible() {
+                            print("[VoiceCall] WS receive interrupted while backgrounded; armed auto-resume: \(error)")
+                            return
+                        }
                         print("[VoiceCall] WS receive error: \(error)")
                         self.callState = .failed(String(localized: "语音通话已断开"))
                         self.endCall(preserveFailure: true)
@@ -1281,9 +1332,10 @@ public final class VoiceCallManager {
         playerNode = nil
         playbackFormat = nil
         audioHWFormatSignature = ""
-        pendingPlaybackBuffers = 0
         playbackGeneration &+= 1
-        isJitterBuffering = true
+        agentSpeakingDecayTask?.cancel()
+        agentSpeakingDecayTask = nil
+        playbackBufferState.markEngineDetached()
     }
 
     private func scheduleAudioEngineBuild(isInitialStart: Bool) {
@@ -1358,14 +1410,18 @@ public final class VoiceCallManager {
                             guard let self,
                                   let installedEngine,
                                   self.audioEngine === installedEngine,
-                                  self.isInCall,
-                                  !self.isAppInBackground else {
+                                  self.isInCall else {
+                                return
+                            }
+                            if self.isAppInBackground {
+                                self.needsForegroundAudioRecovery = true
+                                self.needsForegroundAudioForceRebuild = true
                                 return
                             }
                             self.recoverAudioEngineAfterInterruption(forceRebuild: true)
                         }
                     }
-                    if !self.jitterBuffer.isEmpty && (self.jitterBufferedBytes >= Self.minJitterBytes || self.jitterFlushTask == nil) {
+                    if self.playbackBufferState.hasBufferedAudio && (self.playbackBufferState.bufferedBytes >= VoicePlaybackBufferState.minJitterBytes || self.jitterFlushTask == nil) {
                         self.flushJitterBuffer()
                     }
                 }
@@ -1515,9 +1571,7 @@ public final class VoiceCallManager {
                     let result = converter.convert(buffer: buffer)
                     guard result.status != .error, result.error == nil,
                           let convertedBuffer = result.buffer else {
-                        if !converter.rebuild(for: buffer.format) {
-                            converter.reset()
-                        }
+                        converter.reset()
                         return
                     }
 
@@ -1615,33 +1669,46 @@ public final class VoiceCallManager {
         }
     }
 
+    private var isPlaybackEngineReady: Bool {
+        playbackFormat != nil && playerNode != nil && audioEngine?.isRunning == true
+    }
+
     private func enqueuePCM24k(_ pcmData: Data) {
         guard !pcmData.isEmpty else { return }
 
-        // If in pre-buffering state, accumulate into jitter buffer to absorb network jitter
-        if isJitterBuffering {
-            jitterBuffer.append(pcmData)
-            jitterBufferedBytes += pcmData.count
+        // New audio arrived; cancel any pending idle-decay timer so brief mid-sentence pauses
+        // never prematurely clear `isAgentSpeaking` or re-arm jitter pre-buffering.
+        agentSpeakingDecayTask?.cancel()
+        agentSpeakingDecayTask = nil
 
+        let engineReady = isPlaybackEngineReady
+        switch playbackBufferState.enqueue(pcmData, engineReady: engineReady) {
+        case .buffered:
+            if !engineReady && !isSettingUpAudioEngine && isInCall && !isAppInBackground {
+                recoverAudioEngineAfterInterruption()
+            }
+        case .bufferedNeedsTimer:
             if jitterFlushTask == nil {
                 jitterFlushTask = Task { [weak self] in
-                    try? await Task.sleep(nanoseconds: Self.jitterTimeoutNs)
+                    try? await Task.sleep(nanoseconds: VoicePlaybackBufferState.jitterTimeoutNs)
                     guard let self, !Task.isCancelled else { return }
                     self.flushJitterBuffer()
                 }
             }
-
-            if jitterBufferedBytes >= Self.minJitterBytes {
-                flushJitterBuffer()
+        case .flushNow(let merged):
+            jitterFlushTask?.cancel()
+            jitterFlushTask = nil
+            guard let format = playbackFormat, let player = playerNode, audioEngine?.isRunning == true else { return }
+            scheduleSinglePCMBuffer(merged, format: format, player: player)
+            if !player.isPlaying {
+                player.play()
             }
-            return
-        }
-
-        // Actively playing: schedule buffer directly
-        guard let format = playbackFormat, let player = playerNode else { return }
-        scheduleSinglePCMBuffer(pcmData, format: format, player: player)
-        if !player.isPlaying {
-            player.play()
+        case .scheduleDirectly(let chunk):
+            guard let format = playbackFormat, let player = playerNode, audioEngine?.isRunning == true else { return }
+            scheduleSinglePCMBuffer(chunk, format: format, player: player)
+            if !player.isPlaying {
+                player.play()
+            }
         }
     }
 
@@ -1649,32 +1716,18 @@ public final class VoiceCallManager {
         jitterFlushTask?.cancel()
         jitterFlushTask = nil
 
-        guard let format = playbackFormat, let player = playerNode else {
-            if !isSettingUpAudioEngine {
-                isJitterBuffering = false
-                jitterBuffer.removeAll()
-                jitterBufferedBytes = 0
-            } else {
-                isJitterBuffering = true
-                if jitterBufferedBytes > 128_000 {
-                    // Bound pre-start jitter buffer while audioEngine is initializing off-main.
-                    while jitterBufferedBytes > 64_000, !jitterBuffer.isEmpty {
-                        jitterBufferedBytes -= jitterBuffer.removeFirst().count
-                    }
-                }
-            }
+        let engineReady = isPlaybackEngineReady
+        guard let merged = playbackBufferState.flushOnTimeout(
+            engineReady: engineReady,
+            isSettingUpEngine: isSettingUpAudioEngine
+        ) else {
             return
         }
-        isJitterBuffering = false
-
-        let chunks = jitterBuffer
-        jitterBuffer.removeAll()
-        jitterBufferedBytes = 0
-
-        for chunk in chunks {
-            scheduleSinglePCMBuffer(chunk, format: format, player: player)
+        guard let format = playbackFormat, let player = playerNode, audioEngine?.isRunning == true else {
+            return
         }
 
+        scheduleSinglePCMBuffer(merged, format: format, player: player)
         if !player.isPlaying {
             player.play()
         }
@@ -1706,19 +1759,18 @@ public final class VoiceCallManager {
         }
         pushSoundLevel(visualLevel)
 
-        pendingPlaybackBuffers += 1
+        playbackBufferState.markBufferScheduled()
         let playbackGen = playbackGeneration
-        player.scheduleBuffer(buffer) { [weak self] in
+        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.playbackGeneration == playbackGen else { return }
-                self.pendingPlaybackBuffers = max(0, self.pendingPlaybackBuffers - 1)
-                if self.pendingPlaybackBuffers == 0 {
-                    self.isJitterBuffering = true
+                let shouldStartDecay = self.playbackBufferState.markBufferPlayedBack()
+                if shouldStartDecay {
                     self.agentSpeakingDecayTask?.cancel()
                     self.agentSpeakingDecayTask = Task { [weak self] in
-                        try? await Task.sleep(nanoseconds: 250_000_000)
+                        try? await Task.sleep(nanoseconds: VoicePlaybackBufferState.idleRebufferDelayNs)
                         guard let self, !Task.isCancelled, self.playbackGeneration == playbackGen else { return }
-                        if self.pendingPlaybackBuffers == 0 && self.isAgentSpeaking {
+                        if self.playbackBufferState.completeIdleDecay() && self.isAgentSpeaking {
                             self.isAgentSpeaking = false
                         }
                     }
@@ -1733,13 +1785,10 @@ public final class VoiceCallManager {
         agentSpeakingDecayTask = nil
         jitterFlushTask?.cancel()
         jitterFlushTask = nil
-        jitterBuffer.removeAll()
-        jitterBufferedBytes = 0
-        isJitterBuffering = true
+        playbackBufferState.reset()
 
         guard let player = playerNode else { return }
         player.stop()
-        pendingPlaybackBuffers = 0
         if isAgentSpeaking {
             isAgentSpeaking = false
         }
@@ -2114,7 +2163,7 @@ public final class VoiceCallManager {
         ) { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.socketGeneration == gen else { return }
-                if self.pendingPlaybackBuffers == 0 {
+                if self.playbackBufferState.pendingBuffers == 0 && !self.playbackBufferState.hasBufferedAudio {
                     self.isAgentSpeaking = false
                 }
             }

@@ -226,17 +226,33 @@ func (p *PoolProvider) Start(ctx context.Context) error {
 		return nil
 	}
 	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
 	p.cancel = cancel
-	p.done = make(chan struct{})
+	p.done = done
 	p.running = true
 	nodesSnap := append([]NodeConfig(nil), p.nodes...)
 	p.mu.Unlock()
 
 	// Pick lowest-RTT healthy node before establishing initial tunnel
 	bestNode, bestRTT := p.selectFastestNode(runCtx, nodesSnap)
+
+	p.mu.Lock()
+	if !p.running || p.done != done || runCtx.Err() != nil {
+		if p.done == done {
+			p.running = false
+		}
+		p.mu.Unlock()
+		close(done)
+		if err := runCtx.Err(); err != nil {
+			return err
+		}
+		return context.Canceled
+	}
+	p.mu.Unlock()
+
 	p.setActiveNode(bestNode, bestRTT)
 
-	go p.supervise(runCtx)
+	go p.supervise(runCtx, done)
 	if p.cfg.RefreshFunc != nil {
 		go p.refreshLoop(runCtx)
 	}
@@ -266,9 +282,11 @@ func (p *PoolProvider) Stop() {
 	}
 	p.closeAllSessions()
 	if done != nil {
+		timer := time.NewTimer(3 * time.Second)
+		defer timer.Stop()
 		select {
 		case <-done:
-		case <-time.After(3 * time.Second):
+		case <-timer.C:
 		}
 	}
 }
@@ -728,8 +746,8 @@ func hasEnvProxyForURL(rawURL string) bool {
 	return err == nil && proxyURL != nil
 }
 
-func (p *PoolProvider) supervise(ctx context.Context) {
-	defer close(p.done)
+func (p *PoolProvider) supervise(ctx context.Context, done chan struct{}) {
+	defer close(done)
 
 	consecutiveOnNode := 0
 	totalConsecutiveFailures := 0
@@ -1500,6 +1518,8 @@ func redactDialErr(err error) error {
 	return err
 }
 
+var relayStreamCopyPool = newRelayBufferPool(32 << 10)
+
 func pipeStreamToTCP(ctx context.Context, stream *yamux.Stream, localAddr string) {
 	defer stream.Close()
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
@@ -1520,14 +1540,18 @@ func pipeStreamToTCP(ctx context.Context, stream *yamux.Stream, localAddr string
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(localConn, stream)
+		buf := relayStreamCopyPool.Get()
+		defer relayStreamCopyPool.Put(buf)
+		_, _ = io.CopyBuffer(localConn, stream, buf)
 		if tc, ok := localConn.(*net.TCPConn); ok {
 			_ = tc.CloseWrite()
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(stream, localConn)
+		buf := relayStreamCopyPool.Get()
+		defer relayStreamCopyPool.Put(buf)
+		_, _ = io.CopyBuffer(stream, localConn, buf)
 		_ = stream.Close()
 	}()
 	wg.Wait()

@@ -10,13 +10,18 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
@@ -35,14 +40,17 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
@@ -223,6 +231,334 @@ internal object RichTextRenderCache {
     internal fun sizeForTest(): Int = synchronized(map) { map.size }
 }
 
+internal const val MAX_DIRECT_LINK_CUSTOM_ACTIONS = 16
+
+internal data class RichTextAccessibleLink(
+    val url: String,
+    val label: String?,
+    val decodedTitle: String,
+    val displayLabel: String,
+    val isExternalWeb: Boolean,
+    val start: Int,
+    val end: Int
+)
+
+internal data class AccessibleLinkCustomActionEntry(
+    val label: String,
+    val link: RichTextAccessibleLink
+)
+
+internal fun decodeLinkTitlePreservingPlus(rawTitle: String): String {
+    if (!rawTitle.contains('%')) return rawTitle
+    return runCatching {
+        URLDecoder.decode(rawTitle.replace("+", "%2B"), "UTF-8")
+    }.getOrDefault(rawTitle)
+}
+
+internal fun formatRichTextLinkActionLabel(
+    openPrefix: String,
+    fallbackOpenLinkLabel: String,
+    displayLabel: String
+): String {
+    val normalized = displayLabel.replace('\r', ' ').replace('\n', ' ').trim()
+    if (normalized.isEmpty()) return fallbackOpenLinkLabel
+    val compact = if (normalized.length > 64) normalized.take(63) + "…" else normalized
+    val trimmedPrefix = openPrefix.trim()
+    return if (trimmedPrefix.isEmpty() || compact.startsWith(trimmedPrefix, ignoreCase = true)) {
+        compact
+    } else {
+        "$trimmedPrefix $compact"
+    }
+}
+
+private fun resolveLinkDisambiguationHint(link: RichTextAccessibleLink): String {
+    val rawHint = if (link.isExternalWeb) {
+        extractDisplayHost(canonicalWebUrlString(link.url))
+    } else {
+        FileIconResolver.extractFileNameFromUri(link.url).ifBlank { link.url }
+    }.replace('\r', ' ').replace('\n', ' ').trim()
+    return if (rawHint.length > 36) rawHint.take(35) + "…" else rawHint
+}
+
+/**
+ * Builds unique, bounded [CustomAccessibilityAction] labels for multi-link text blocks.
+ * - Caps direct custom actions to [maxCount] (strictly below Compose 1.7's 32-action limit per node,
+ *   leaving room for the sibling "More actions" item). Remaining links stay reachable via double-tap
+ *   -> [AccessibleLinkPickerDialog].
+ * - Disambiguates duplicate labels and collisions with [reservedLabels] so Compose's label-keyed
+ *   custom-action registry never invokes the wrong link.
+ */
+internal fun buildAccessibleLinkCustomActionEntries(
+    links: List<RichTextAccessibleLink>,
+    openPrefix: String,
+    fallbackOpenLinkLabel: String,
+    reservedLabels: Set<String> = emptySet(),
+    maxCount: Int = MAX_DIRECT_LINK_CUSTOM_ACTIONS
+): List<AccessibleLinkCustomActionEntry> {
+    if (links.isEmpty() || maxCount <= 0) return emptyList()
+    val capped = links.take(maxCount)
+    val baseLabels = capped.map { link ->
+        formatRichTextLinkActionLabel(
+            openPrefix = openPrefix,
+            fallbackOpenLinkLabel = fallbackOpenLinkLabel,
+            displayLabel = link.displayLabel
+        )
+    }
+    val baseCounts = HashMap<String, Int>(capped.size)
+    for (label in baseLabels) {
+        baseCounts[label] = (baseCounts[label] ?: 0) + 1
+    }
+    val usedLabels = HashSet<String>(reservedLabels.size + capped.size).apply {
+        addAll(reservedLabels)
+    }
+    val result = ArrayList<AccessibleLinkCustomActionEntry>(capped.size)
+    for (i in capped.indices) {
+        val link = capped[i]
+        val base = baseLabels[i]
+        val needsDisambiguation = (baseCounts[base] ?: 0) > 1 || base in usedLabels
+        var candidate = base
+        if (needsDisambiguation) {
+            val hint = resolveLinkDisambiguationHint(link)
+            if (hint.isNotEmpty() && !hint.equals(link.displayLabel, ignoreCase = true)) {
+                candidate = "$base ($hint)"
+            }
+            if (candidate in usedLabels) {
+                var suffix = 2
+                val stem = candidate
+                while ("$stem (#$suffix)" in usedLabels) {
+                    suffix++
+                }
+                candidate = "$stem (#$suffix)"
+            }
+        }
+        usedLabels.add(candidate)
+        result.add(AccessibleLinkCustomActionEntry(label = candidate, link = link))
+    }
+    return result
+}
+
+private fun resolveRichTextAccessibleLink(
+    annotatedString: AnnotatedString,
+    urlAnnotation: AnnotatedString.Range<String>,
+    hasPlanClick: Boolean,
+    canResolveSidecarFallback: (String) -> Boolean
+): RichTextAccessibleLink? {
+    val url = urlAnnotation.item
+    if (UNSAFE_LINK_SCHEME_REGEX.containsMatchIn(url)) return null
+
+    val titleAnnotations = annotatedString.getStringAnnotations(
+        tag = "URL_TITLE",
+        start = urlAnnotation.start,
+        end = urlAnnotation.end
+    )
+    val titleAnnotation = titleAnnotations.firstOrNull {
+        it.start == urlAnnotation.start && it.end == urlAnnotation.end
+    } ?: titleAnnotations.firstOrNull()
+    val linkLabel = titleAnnotation?.item?.trim()?.takeIf { it.isNotEmpty() }
+    val rawTitle = linkLabel ?: url.substringAfterLast('/')
+    val decodedTitle = decodeLinkTitlePreservingPlus(rawTitle)
+
+    val isExternalWeb = isExternalWebUrl(url)
+    val isActionable = if (isExternalWeb) {
+        isSafeExternalHttpUrl(canonicalWebUrlString(url))
+    } else if (url.startsWith("conversation://", ignoreCase = true)) {
+        hasPlanClick
+    } else {
+        // Script and code files do not need to be accessible (safety filter).
+        // Only inspect decodedTitle when the URL itself has no filename segment, so descriptive
+        // link labels mentioning a source filename don't block opening .html / .md / .pdf targets.
+        val urlHasFileName = FileIconResolver.extractFileNameFromUri(url).isNotEmpty()
+        val isBlocked = FileIconResolver.isBlockedExecutableFile(url) ||
+            (!urlHasFileName && FileIconResolver.isBlockedExecutableFile(decodedTitle))
+        if (isBlocked) {
+            false
+        } else if (url.startsWith("sidecar://", ignoreCase = true)) {
+            hasPlanClick || canResolveSidecarFallback(url)
+        } else if (hasPlanClick && FileIconResolver.isAccessibleDocument(url)) {
+            true
+        } else if (isSafeExternalHttpUrl(url)) {
+            true
+        } else {
+            hasPlanClick && !FileIconResolver.isScriptFile(url)
+        }
+    }
+    if (!isActionable) return null
+
+    val displayLabel = decodedTitle.trim().ifEmpty {
+        if (isExternalWeb) extractDisplayHost(canonicalWebUrlString(url)) else url.trim()
+    }
+    return RichTextAccessibleLink(
+        url = url,
+        label = linkLabel,
+        decodedTitle = decodedTitle,
+        displayLabel = displayLabel,
+        isExternalWeb = isExternalWeb,
+        start = urlAnnotation.start,
+        end = urlAnnotation.end
+    )
+}
+
+internal fun extractActionableRichTextLinks(
+    annotatedString: AnnotatedString,
+    hasPlanClick: Boolean,
+    canResolveSidecarFallback: (String) -> Boolean = { false }
+): List<RichTextAccessibleLink> {
+    if (annotatedString.isEmpty()) return emptyList()
+    val urlAnnotations = annotatedString.getStringAnnotations(
+        tag = "URL",
+        start = 0,
+        end = annotatedString.length
+    )
+    if (urlAnnotations.isEmpty()) return emptyList()
+
+    val seenUrls = HashSet<String>(urlAnnotations.size)
+    val result = ArrayList<RichTextAccessibleLink>(urlAnnotations.size)
+    for (ann in urlAnnotations.sortedBy { it.start }) {
+        val resolved = resolveRichTextAccessibleLink(
+            annotatedString = annotatedString,
+            urlAnnotation = ann,
+            hasPlanClick = hasPlanClick,
+            canResolveSidecarFallback = canResolveSidecarFallback
+        ) ?: continue
+        val dedupeKey = if (resolved.isExternalWeb) {
+            canonicalWebUrlString(resolved.url).trim()
+        } else {
+            resolved.url.trim()
+        }
+        if (seenUrls.add(dedupeKey)) {
+            result.add(resolved)
+        }
+    }
+    return result
+}
+
+internal fun resolveAccessibleLinkPickerSubtitle(
+    link: RichTextAccessibleLink,
+    hasDuplicateDisplayLabel: Boolean
+): String? {
+    val primary = if (link.isExternalWeb) {
+        extractDisplayHost(canonicalWebUrlString(link.url))
+    } else {
+        FileIconResolver.extractFileNameFromUri(link.url).ifBlank { link.url }
+    }.replace('\r', ' ').replace('\n', ' ').trim()
+
+    if (!hasDuplicateDisplayLabel) {
+        return primary.takeIf { it.isNotEmpty() && !it.equals(link.displayLabel, ignoreCase = true) }
+    }
+
+    val detailed = if (link.isExternalWeb) {
+        val canonical = canonicalWebUrlString(link.url).trim()
+        val host = extractDisplayHost(canonical)
+        val afterScheme = canonical.substringAfter("://", "")
+        val pathIdx = afterScheme.indexOfAny(charArrayOf('/', '?', '#'))
+        val suffix = if (pathIdx >= 0) afterScheme.substring(pathIdx) else ""
+        if (suffix.isNotEmpty() && suffix != "/") "$host$suffix" else host
+    } else {
+        val cleanRaw = FileIconResolver.extractCleanFilePath(link.url)
+        val clean = (if (cleanRaw.startsWith("file://", ignoreCase = true)) cleanRaw.substring(7) else cleanRaw)
+            .replace('\\', '/')
+            .trimEnd('/')
+        val segments = clean.split('/').filter { it.isNotEmpty() }
+        if (segments.size >= 2) {
+            val parent = decodeLinkTitlePreservingPlus(segments[segments.size - 2])
+            val leaf = decodeLinkTitlePreservingPlus(segments.last())
+            "$parent/$leaf"
+        } else {
+            decodeLinkTitlePreservingPlus(clean).ifBlank { link.url }
+        }
+    }.replace('\r', ' ').replace('\n', ' ').trim()
+
+    if (detailed.isNotEmpty() && !detailed.equals(link.displayLabel, ignoreCase = true)) {
+        return detailed
+    }
+    return primary.takeIf { it.isNotEmpty() && !it.equals(link.displayLabel, ignoreCase = true) }
+}
+
+@Composable
+internal fun AccessibleLinkPickerDialog(
+    links: List<RichTextAccessibleLink>,
+    colors: AppColors,
+    onSelect: (RichTextAccessibleLink) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val duplicateDisplayLabels = remember(links) {
+        val counts = HashMap<String, Int>(links.size)
+        for (link in links) {
+            val key = link.displayLabel.trim().lowercase(java.util.Locale.ROOT)
+            counts[key] = (counts[key] ?: 0) + 1
+        }
+        counts.filterValues { it > 1 }.keys
+    }
+    DisableSelection {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            containerColor = colors.surface,
+            titleContentColor = colors.textPrimary,
+            textContentColor = colors.textPrimary,
+            title = {
+                Text(
+                    text = "打开链接".loc,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    links.forEach { link ->
+                        val hasDuplicate = link.displayLabel.trim().lowercase(java.util.Locale.ROOT) in duplicateDisplayLabels
+                        val subtitle = remember(link, hasDuplicate) {
+                            resolveAccessibleLinkPickerSubtitle(link, hasDuplicate)
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.surfaceVariant.copy(alpha = 0.65f))
+                                .clickable(role = Role.Button) {
+                                    onDismiss()
+                                    onSelect(link)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
+                        ) {
+                            Text(
+                                text = link.displayLabel,
+                                color = colors.accentBlue,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (subtitle != null) {
+                                Text(
+                                    text = subtitle,
+                                    color = colors.textSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onDismiss) {
+                    Text("取消".loc, color = colors.textSecondary)
+                }
+            }
+        )
+    }
+}
+
 /**
  * Parses and renders inline markdown formatting:
  * - Bold: `**text**` or `__text__`
@@ -381,6 +717,83 @@ internal fun RichTextRenderer(
             end = renderData.annotatedString.length
         )
     }
+    val hasPlanClick = onPlanClick != null
+    val actionableLinks = remember(
+        renderData.annotatedString,
+        hasPlanClick,
+        interactive,
+        isExport
+    ) {
+        if (!interactive || isExport) {
+            emptyList()
+        } else {
+            extractActionableRichTextLinks(
+                annotatedString = renderData.annotatedString,
+                hasPlanClick = hasPlanClick,
+                canResolveSidecarFallback = { url -> resolveSidecarGatewayUrl(url) != null }
+            )
+        }
+    }
+    var showLinkPickerDialog by remember(actionableLinks) { mutableStateOf(false) }
+
+    fun openRichTextLink(link: RichTextAccessibleLink) {
+        val url = link.url
+        val decodedTitle = link.decodedTitle
+        if (link.isExternalWeb) {
+            val canonicalUrl = canonicalWebUrlString(url)
+            if (!isSafeExternalHttpUrl(canonicalUrl)) return
+            val onExternalTap = latestTextCallbacks.onExternalLinkTapped
+            if (onExternalTap != null) {
+                hapticManager.light()
+                onExternalTap(PendingExternalLinkAction(url = canonicalUrl, label = link.label))
+            } else {
+                try {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(canonicalUrl)).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                    }
+                    context.startActivity(intent)
+                } catch (_: Exception) {
+                    latestOnPlanClick?.invoke(canonicalUrl, decodedTitle)
+                }
+            }
+            return
+        }
+
+        val planClick = latestOnPlanClick
+        if (url.startsWith("conversation://", ignoreCase = true)) {
+            planClick?.invoke(url, decodedTitle)
+            return
+        }
+
+        if (url.startsWith("sidecar://", ignoreCase = true)) {
+            if (planClick != null) {
+                planClick(url, decodedTitle)
+            } else {
+                val resolved = resolveSidecarGatewayUrl(url)
+                if (resolved != null) {
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(resolved)).apply {
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                        }
+                        context.startActivity(intent)
+                    } catch (_: Exception) {}
+                }
+            }
+        } else if (planClick != null && FileIconResolver.isAccessibleDocument(url)) {
+            planClick(url, decodedTitle)
+        } else if (isSafeExternalHttpUrl(url)) {
+            try {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                }
+                context.startActivity(intent)
+            } catch (_: Exception) {
+                planClick?.invoke(url, decodedTitle)
+            }
+        } else if (planClick != null && !FileIconResolver.isScriptFile(url)) {
+            planClick(url, decodedTitle)
+        }
+    }
 
     Text(
         text = renderData.annotatedString,
@@ -518,88 +931,12 @@ internal fun RichTextRenderer(
                         renderData.annotatedString.getStringAnnotations(tag = "URL", start = offset, end = offset)
                             .firstOrNull()?.let { annotation ->
                                 handledTap = true
-                                val url = annotation.item
-                                if (UNSAFE_LINK_SCHEME_REGEX.containsMatchIn(url)) {
-                                    return@let
-                                }
-                                val titleAnnotation = renderData.annotatedString
-                                    .getStringAnnotations(tag = "URL_TITLE", start = offset, end = offset)
-                                    .firstOrNull()
-                                val linkLabel = titleAnnotation?.item?.trim()?.takeIf { it.isNotEmpty() }
-                                val rawTitle = linkLabel ?: url.substringAfterLast('/')
-                                val decodedTitle = try {
-                                    URLDecoder.decode(rawTitle, "UTF-8")
-                                } catch (_: Exception) {
-                                    rawTitle
-                                }
-
-                                val isExternalWeb = isExternalWebUrl(url)
-                                if (isExternalWeb) {
-                                    val canonicalUrl = canonicalWebUrlString(url)
-                                    if (!isSafeExternalHttpUrl(canonicalUrl)) {
-                                        return@let
-                                    }
-                                    val onExternalTap = latestTextCallbacks.onExternalLinkTapped
-                                    if (onExternalTap != null) {
-                                        hapticManager.light()
-                                        onExternalTap(PendingExternalLinkAction(url = canonicalUrl, label = linkLabel))
-                                    } else {
-                                        try {
-                                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(canonicalUrl)).apply {
-                                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                                            }
-                                            context.startActivity(intent)
-                                        } catch (_: Exception) {
-                                            latestOnPlanClick?.invoke(canonicalUrl, decodedTitle)
-                                        }
-                                    }
-                                    return@let
-                                }
-
-                                val planClick = latestOnPlanClick
-                                if (url.startsWith("conversation://", ignoreCase = true)) {
-                                    planClick?.invoke(url, decodedTitle)
-                                    return@let
-                                }
-
-                                // Script and code files do not need to be accessible (safety filter).
-                                // Only inspect decodedTitle when the URL itself has no filename segment, so descriptive
-                                // link labels mentioning a source filename don't block opening .html / .md / .pdf targets.
-                                val urlHasFileName = FileIconResolver.extractFileNameFromUri(url).isNotEmpty()
-                                if (FileIconResolver.isBlockedExecutableFile(url) ||
-                                    (!urlHasFileName && FileIconResolver.isBlockedExecutableFile(decodedTitle))
-                                ) {
-                                    return@let
-                                }
-
-                                if (url.startsWith("sidecar://")) {
-                                    if (planClick != null) {
-                                        planClick(url, decodedTitle)
-                                    } else {
-                                        val resolved = resolveSidecarGatewayUrl(url)
-                                        if (resolved != null) {
-                                            try {
-                                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(resolved)).apply {
-                                                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                                                }
-                                                context.startActivity(intent)
-                                            } catch (_: Exception) {}
-                                        }
-                                    }
-                                } else if (planClick != null && FileIconResolver.isAccessibleDocument(url)) {
-                                    planClick(url, decodedTitle)
-                                } else if (isSafeExternalHttpUrl(url)) {
-                                    try {
-                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                                        }
-                                        context.startActivity(intent)
-                                    } catch (_: Exception) {
-                                        planClick?.invoke(url, decodedTitle)
-                                    }
-                                } else if (planClick != null && !FileIconResolver.isScriptFile(url)) {
-                                    planClick(url, decodedTitle)
-                                }
+                                resolveRichTextAccessibleLink(
+                                    annotatedString = renderData.annotatedString,
+                                    urlAnnotation = annotation,
+                                    hasPlanClick = latestOnPlanClick != null,
+                                    canResolveSidecarFallback = { url -> resolveSidecarGatewayUrl(url) != null }
+                                )?.let { openRichTextLink(it) }
                             }
 
                         // 优先级 2：行内代码胶囊 / ==高亮==（未命中 URL 且点击落在当前行有效范围内时触发即点即复制）
@@ -671,17 +1008,60 @@ internal fun RichTextRenderer(
                 }
             )
             .then(
-                if (isHeading || (messageMenuAction != null && !isExport)) {
-                    val menuLabel = "更多操作".loc
+                if (isHeading || (messageMenuAction != null && !isExport) || actionableLinks.isNotEmpty()) {
+                    val menuLabel = if (messageMenuAction != null && !isExport) "更多操作".loc else null
+                    val openPrefix = if (actionableLinks.isNotEmpty()) "打开".loc else ""
+                    val openLinkLabel = if (actionableLinks.isNotEmpty()) "打开链接".loc else ""
+                    val linkActionEntries = if (actionableLinks.size > 1) {
+                        buildAccessibleLinkCustomActionEntries(
+                            links = actionableLinks,
+                            openPrefix = openPrefix,
+                            fallbackOpenLinkLabel = openLinkLabel,
+                            reservedLabels = menuLabel?.let { setOf(it) } ?: emptySet()
+                        )
+                    } else {
+                        emptyList()
+                    }
                     Modifier.semantics {
                         if (isHeading) heading()
-                        if (messageMenuAction != null && !isExport) {
-                            customActions = listOf(
-                                CustomAccessibilityAction(menuLabel) {
-                                    messageMenuAction()
-                                    true
-                                }
-                            )
+                        if (actionableLinks.size == 1) {
+                            val singleLink = actionableLinks[0]
+                            onClick(
+                                label = formatRichTextLinkActionLabel(
+                                    openPrefix = openPrefix,
+                                    fallbackOpenLinkLabel = openLinkLabel,
+                                    displayLabel = singleLink.displayLabel
+                                )
+                            ) {
+                                openRichTextLink(singleLink)
+                                true
+                            }
+                        } else if (actionableLinks.size > 1) {
+                            onClick(label = openLinkLabel) {
+                                showLinkPickerDialog = true
+                                true
+                            }
+                        }
+                        val actions = buildList {
+                            linkActionEntries.forEach { entry ->
+                                add(
+                                    CustomAccessibilityAction(entry.label) {
+                                        openRichTextLink(entry.link)
+                                        true
+                                    }
+                                )
+                            }
+                            if (menuLabel != null && messageMenuAction != null) {
+                                add(
+                                    CustomAccessibilityAction(menuLabel) {
+                                        messageMenuAction()
+                                        true
+                                    }
+                                )
+                            }
+                        }
+                        if (actions.isNotEmpty()) {
+                            customActions = actions
                         }
                     }
                 } else {
@@ -697,6 +1077,15 @@ internal fun RichTextRenderer(
         inlineContent = renderData.inlineContent,
         onTextLayout = { layoutRef.value = it }
     )
+
+    if (showLinkPickerDialog && actionableLinks.size > 1) {
+        AccessibleLinkPickerDialog(
+            links = actionableLinks,
+            colors = colors,
+            onSelect = { openRichTextLink(it) },
+            onDismiss = { showLinkPickerDialog = false }
+        )
+    }
 }
 
 internal fun unwrapBacktickBold(text: String): String {
@@ -747,7 +1136,191 @@ internal val INLINE_TOKEN_REGEX = Regex(
 
 internal const val INLINE_CODE_ANNOTATION_TAG = "INLINE_CODE"
 internal const val INLINE_HIGHLIGHT_ANNOTATION_TAG = "INLINE_HIGHLIGHT"
-private const val INLINE_CODE_SPACER_ANNOTATION_TAG = "INLINE_CODE_SPACER"
+internal const val INLINE_CODE_SPACER_ANNOTATION_TAG = "INLINE_CODE_SPACER"
+internal const val INLINE_MATH_LATEX_ANNOTATION_TAG = "INLINE_MATH_LATEX"
+
+internal data class InlineMathCopyMeta(
+    val formulaOrdinal: Int,
+    val chunkIndex: Int,
+    val chunkCount: Int,
+    val isDisplay: Boolean,
+    val rawSlice: String,
+    val fullLatex: String
+) {
+    fun encode(): String {
+        val disp = if (isDisplay) "1" else "0"
+        return "$formulaOrdinal:$chunkIndex:$chunkCount:$disp:${rawSlice.length}:$rawSlice$fullLatex"
+    }
+
+    companion object {
+        fun decode(encoded: String): InlineMathCopyMeta? {
+            var pos = 0
+            fun nextInt(): Int? {
+                val colon = encoded.indexOf(':', pos)
+                if (colon <= pos) return null
+                val v = encoded.substring(pos, colon).toIntOrNull() ?: return null
+                pos = colon + 1
+                return v
+            }
+            val ordinal = nextInt() ?: return null
+            val chunkIdx = nextInt() ?: return null
+            val chunkCnt = nextInt() ?: return null
+            val disp = nextInt() ?: return null
+            val sliceLen = nextInt() ?: return null
+            if (sliceLen < 0 || pos + sliceLen > encoded.length) return null
+            val rawSlice = encoded.substring(pos, pos + sliceLen)
+            val fullLatex = encoded.substring(pos + sliceLen)
+            return InlineMathCopyMeta(
+                formulaOrdinal = ordinal,
+                chunkIndex = chunkIdx,
+                chunkCount = chunkCnt,
+                isDisplay = disp == 1,
+                rawSlice = rawSlice,
+                fullLatex = fullLatex
+            )
+        }
+    }
+}
+
+internal data class ResolvedAnnotatedSelection(
+    val text: String,
+    val hasInlineMath: Boolean
+)
+
+/**
+ * Extracts text from a Compose `SelectionContainer` [AnnotatedString] while:
+ * - Restoring inline/embedded LaTeX formulas from [INLINE_MATH_LATEX_ANNOTATION_TAG] (merging
+ *   strictly contiguous multi-chunk split formulas with increasing `chunkIndex` and zero-width
+ *   separators, without falsely merging identical formulas across adjacent paragraphs).
+ * - Stripping synthetic [INLINE_CODE_SPACER_ANNOTATION_TAG] spacers and file-icon thin spaces.
+ */
+internal fun resolveAnnotatedSelectionText(
+    annotated: AnnotatedString,
+    start: Int = 0,
+    end: Int = annotated.length
+): ResolvedAnnotatedSelection {
+    val safeStart = start.coerceIn(0, annotated.length)
+    val safeEnd = end.coerceIn(safeStart, annotated.length)
+    if (safeEnd <= safeStart) return ResolvedAnnotatedSelection("", hasInlineMath = false)
+
+    val mathAnns = annotated.getStringAnnotations(
+        tag = INLINE_MATH_LATEX_ANNOTATION_TAG,
+        start = safeStart,
+        end = safeEnd
+    ).sortedBy { it.start }
+
+    val spacerAnns = annotated.getStringAnnotations(
+        tag = INLINE_CODE_SPACER_ANNOTATION_TAG,
+        start = safeStart,
+        end = safeEnd
+    ).sortedBy { it.start }
+
+    fun appendPlainWithoutSpacers(sb: StringBuilder, segStart: Int, segEnd: Int) {
+        if (segEnd <= segStart) return
+        if (spacerAnns.isEmpty()) {
+            sb.append(
+                annotated.text.substring(segStart, segEnd)
+                    .replace(" \u2009", "")
+                    .replace("\u2009", "")
+                    .replace("\u200B", "")
+            )
+            return
+        }
+        val tmp = StringBuilder(segEnd - segStart)
+        var cur = segStart
+        for (sp in spacerAnns) {
+            if (sp.end <= segStart) continue
+            if (sp.start >= segEnd) break
+            val s = sp.start.coerceIn(cur, segEnd)
+            val e = sp.end.coerceIn(s, segEnd)
+            if (s > cur) tmp.append(annotated.text, cur, s)
+            cur = e
+        }
+        if (cur < segEnd) tmp.append(annotated.text, cur, segEnd)
+        sb.append(
+            tmp.toString()
+                .replace(" \u2009", "")
+                .replace("\u2009", "")
+                .replace("\u200B", "")
+        )
+    }
+
+    if (mathAnns.isEmpty()) {
+        val sb = StringBuilder(safeEnd - safeStart)
+        appendPlainWithoutSpacers(sb, safeStart, safeEnd)
+        return ResolvedAnnotatedSelection(sb.toString(), hasInlineMath = false)
+    }
+
+    class PendingFormula(
+        val formulaOrdinal: Int,
+        val chunkCount: Int,
+        val isDisplay: Boolean,
+        val fullLatex: String,
+        var lastChunkIndex: Int,
+        val rawSlices: MutableList<String>
+    )
+
+    val out = StringBuilder(safeEnd - safeStart + 32)
+    var pending: PendingFormula? = null
+    var hasAnyMath = false
+    var cursor = safeStart
+
+    fun flushPending() {
+        val group = pending ?: return
+        pending = null
+        val body = if (group.chunkCount > 0 && group.rawSlices.size >= group.chunkCount) {
+            group.fullLatex
+        } else {
+            group.rawSlices.filter { it.isNotEmpty() }.joinToString(" ")
+        }
+        out.append(MathSymbolProcessor.formatLatexWithDelimiters(body, group.isDisplay))
+    }
+
+    for (ann in mathAnns) {
+        val aStart = ann.start.coerceIn(cursor, safeEnd)
+        val aEnd = ann.end.coerceIn(aStart, safeEnd)
+        if (aEnd <= aStart) continue
+        val meta = InlineMathCopyMeta.decode(ann.item) ?: continue
+
+        val gapText = if (aStart > cursor) annotated.text.substring(cursor, aStart) else ""
+        val gapIsZeroWidthOnly = gapText.all { it == '\u200B' || it == '\u2060' }
+
+        val active = pending
+        if (active != null &&
+            gapIsZeroWidthOnly &&
+            active.formulaOrdinal == meta.formulaOrdinal &&
+            active.chunkCount == meta.chunkCount &&
+            active.isDisplay == meta.isDisplay &&
+            active.fullLatex == meta.fullLatex &&
+            meta.chunkIndex == active.lastChunkIndex + 1
+        ) {
+            active.rawSlices.add(meta.rawSlice)
+            active.lastChunkIndex = meta.chunkIndex
+        } else {
+            flushPending()
+            if (aStart > cursor) {
+                appendPlainWithoutSpacers(out, cursor, aStart)
+            }
+            pending = PendingFormula(
+                formulaOrdinal = meta.formulaOrdinal,
+                chunkCount = meta.chunkCount,
+                isDisplay = meta.isDisplay,
+                fullLatex = meta.fullLatex,
+                lastChunkIndex = meta.chunkIndex,
+                rawSlices = mutableListOf(meta.rawSlice)
+            )
+        }
+        hasAnyMath = true
+        cursor = aEnd
+    }
+
+    flushPending()
+    if (cursor < safeEnd) {
+        appendPlainWithoutSpacers(out, cursor, safeEnd)
+    }
+
+    return ResolvedAnnotatedSelection(out.toString(), hasInlineMath = hasAnyMath)
+}
 private const val HTML_MARK_OPEN = "\uE022"
 private const val HTML_MARK_CLOSE = "\uE023"
 private val UNSAFE_LINK_SCHEME_REGEX = Regex("""^\s*(?:javascript|vbscript|data|intent):""", RegexOption.IGNORE_CASE)
@@ -849,10 +1422,12 @@ internal fun buildRichTextRenderData(
         val token: String,
         val latex: String,
         val isDisplay: Boolean,
-        val fallback: String
+        val fallback: String,
+        val meta: InlineMathCopyMeta
     )
 
     val extractedMath = ArrayList<ExtractedInlineMath>()
+    var nextFormulaOrdinal = 0
     var processed = if (rawText.contains('$') || rawText.contains("\\(") || rawText.contains("\\[")) {
         val segments = MathSymbolProcessor.splitInlineMathPreservingCodeSpans(rawText)
         val sb = StringBuilder(rawText.length)
@@ -873,7 +1448,12 @@ internal fun buildRichTextRenderData(
                     }
                 }
                 is MathSymbolProcessor.InlineMathSegment.Math -> {
+                    val trimmedFull = seg.latex.trim()
                     val chunks = MathSymbolProcessor.inlineKaTeXChunks(seg.latex, seg.isDisplay)
+                    val formulaOrdinal = nextFormulaOrdinal
+                    if (chunks.isNotEmpty()) {
+                        nextFormulaOrdinal++
+                    }
                     chunks.forEachIndexed { chunkIdx, chunk ->
                         if (chunkIdx > 0) sb.append('\u200B')
                         val token = "\uE020M${extractedMath.size}\uE021"
@@ -882,7 +1462,15 @@ internal fun buildRichTextRenderData(
                                 token = token,
                                 latex = chunk.renderLatex,
                                 isDisplay = chunk.isDisplay,
-                                fallback = chunk.fallbackText
+                                fallback = chunk.fallbackText,
+                                meta = InlineMathCopyMeta(
+                                    formulaOrdinal = formulaOrdinal,
+                                    chunkIndex = chunkIdx,
+                                    chunkCount = chunks.size,
+                                    isDisplay = chunk.isDisplay,
+                                    rawSlice = chunk.rawSlice,
+                                    fullLatex = trimmedFull
+                                )
                             )
                         )
                         sb.append(token)
@@ -1029,7 +1617,16 @@ internal fun buildRichTextRenderData(
                     }
                     if (formula != null) {
                         val inlineId = "math_${mathInlineIndex++}"
+                        val mathStart = length
                         appendInlineContent(id = inlineId, alternateText = item.fallback.ifEmpty { " " })
+                        if (length > mathStart) {
+                            addStringAnnotation(
+                                tag = INLINE_MATH_LATEX_ANNOTATION_TAG,
+                                annotation = item.meta.encode(),
+                                start = mathStart,
+                                end = length
+                            )
+                        }
                         lastEmittedChar = item.fallback.lastOrNull() ?: ' '
                         val tintFilter = if (formula.isMonochrome) ColorFilter.tint(colors.textPrimary) else null
                         val layout = computeInlineMathLayout(
@@ -1062,7 +1659,16 @@ internal fun buildRichTextRenderData(
                             }
                         }
                     } else {
+                        val mathStart = length
                         appendPlainRun(item.fallback, isBold, isItalic, isStrike, isHighlight)
+                        if (length > mathStart) {
+                            addStringAnnotation(
+                                tag = INLINE_MATH_LATEX_ANNOTATION_TAG,
+                                annotation = item.meta.encode(),
+                                start = mathStart,
+                                end = length
+                            )
+                        }
                     }
                 } else {
                     appendPlainRun(match.value, isBold, isItalic, isStrike, isHighlight)

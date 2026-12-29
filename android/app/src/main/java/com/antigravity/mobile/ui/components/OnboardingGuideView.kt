@@ -47,6 +47,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -84,20 +85,28 @@ private fun sharePlainTextToComputer(context: android.content.Context, text: Str
     runCatching { context.startActivity(chooser) }
 }
 
+enum class OnboardingPresentationMode {
+    FirstLaunch,
+    AddHost
+}
+
 /**
  * 1:1 Kotlin port of iOS OnboardingGuideView.swift (Option A+).
  * Single-screen onboarding exposing the AI one-click desktop setup card above the fold,
  * with progressive disclosure for manual terminal CLI commands and instant offline Demo access.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun OnboardingGuideView(
     onScanTapped: () -> Unit,
     onManualInputTapped: () -> Unit,
     onDemoTapped: (() -> Unit)? = null,
     onEasterEggTap: (() -> Unit)? = null,
+    mode: OnboardingPresentationMode = OnboardingPresentationMode.FirstLaunch,
+    onDismiss: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val isAddHost = mode == OnboardingPresentationMode.AddHost
     val context = LocalContext.current
     val colors = AntigravityTheme.colors
     val haptic = rememberHaptic()
@@ -149,7 +158,7 @@ fun OnboardingGuideView(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                .then(if (isAddHost) Modifier else Modifier.statusBarsPadding())
                 .navigationBarsPadding()
         ) {
             val minHeight = maxHeight
@@ -158,7 +167,12 @@ fun OnboardingGuideView(
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .heightIn(min = minHeight)
-                    .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 32.dp),
+                    .padding(
+                        start = 20.dp,
+                        end = 20.dp,
+                        top = if (isAddHost) 36.dp else 16.dp,
+                        bottom = 32.dp
+                    ),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(22.dp, Alignment.CenterVertically)
             ) {
@@ -210,7 +224,7 @@ fun OnboardingGuideView(
                     Spacer(modifier = Modifier.height(10.dp))
 
                     Text(
-                        text = "Multigravity",
+                        text = if (isAddHost) "添加新主机".loc else "Multigravity",
                         fontSize = 26.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = (-0.4).sp,
@@ -227,7 +241,11 @@ fun OnboardingGuideView(
                     Spacer(modifier = Modifier.height(4.dp))
 
                     Text(
-                        text = "Antigravity 电脑端开源移动伴侣".loc,
+                        text = if (isAddHost) {
+                            "在新电脑安装 mgy 网关后，扫码接入多主机切换".loc
+                        } else {
+                            "Antigravity 电脑端开源移动伴侣".loc
+                        },
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         color = colors.textSecondary,
@@ -248,6 +266,7 @@ fun OnboardingGuideView(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
+                            modifier = Modifier.weight(1f, fill = false),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -258,11 +277,12 @@ fun OnboardingGuideView(
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
-                                text = "电脑端 mgy".loc,
+                                text = if (isAddHost) "新电脑端 mgy".loc else "电脑端 mgy".loc,
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = colors.textPrimary.copy(alpha = 0.84f),
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
@@ -291,6 +311,7 @@ fun OnboardingGuideView(
                         }
 
                         Row(
+                            modifier = Modifier.weight(1f, fill = false),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -305,7 +326,8 @@ fun OnboardingGuideView(
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = colors.textPrimary.copy(alpha = 0.84f),
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -432,8 +454,8 @@ fun OnboardingGuideView(
                                         (if (isAgentCopied) colors.accentGreen else primaryBrandColor)
                                             .copy(alpha = if (isDark) 0.18f else 0.10f)
                                     )
-                                    .clickable { copyAgentPrompt() }
-                                    .padding(horizontal = 8.dp),
+                                .clickable { copyAgentPrompt() }
+                                .padding(horizontal = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center
                             ) {
@@ -446,7 +468,7 @@ fun OnboardingGuideView(
                                 Spacer(modifier = Modifier.width(5.dp))
                                 Text(
                                     text = if (isAgentCopied) "已复制".loc else "一键复制".loc,
-                                    fontSize = 13.sp,
+                                    fontSize = 12.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (isAgentCopied) colors.accentGreen else accentTextColor,
                                     maxLines = 1,
@@ -464,7 +486,7 @@ fun OnboardingGuideView(
                                         haptic.light()
                                         sharePlainTextToComputer(context, agentInstallPrompt)
                                     }
-                                    .padding(horizontal = 8.dp),
+                                    .padding(horizontal = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center
                             ) {
@@ -477,7 +499,7 @@ fun OnboardingGuideView(
                                 Spacer(modifier = Modifier.width(5.dp))
                                 Text(
                                     text = "发送到电脑".loc,
-                                    fontSize = 13.sp,
+                                    fontSize = 12.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = colors.textPrimary.copy(alpha = 0.88f),
                                     maxLines = 1,
@@ -515,10 +537,14 @@ fun OnboardingGuideView(
                             modifier = Modifier.size(13.dp)
                         )
                         Text(
-                            text = "电脑终端出码后扫码直连 · 不上传 OAuth 凭证".loc,
+                            text = if (isAddHost) {
+                                "新电脑终端出码后扫码直连 · 原有主机不受影响".loc
+                            } else {
+                                "电脑终端出码后扫码直连 · 不上传 OAuth 凭证".loc
+                            },
                             fontSize = 12.sp,
                             color = colors.textSecondary,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -559,7 +585,11 @@ fun OnboardingGuideView(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "扫描电脑端配对二维码".loc,
+                            text = if (isAddHost) {
+                                "扫描新主机配对二维码".loc
+                            } else {
+                                "扫描电脑端配对二维码".loc
+                            },
                             fontSize = 15.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White,
@@ -598,7 +628,8 @@ fun OnboardingGuideView(
                                 fontWeight = FontWeight.SemiBold,
                                 color = colors.textPrimary,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Box(
@@ -619,11 +650,11 @@ fun OnboardingGuideView(
                         }
                     }
 
-                    // Quiet utility links row
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                        modifier = Modifier.fillMaxWidth()
+                    // Quiet utility links row (wraps gracefully on narrow 360dp-411dp phones for verbose locales)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(0.dp)
                     ) {
                         Row(
                             modifier = Modifier
@@ -632,7 +663,7 @@ fun OnboardingGuideView(
                                     haptic.light()
                                     onManualInputTapped()
                                 }
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
@@ -644,20 +675,13 @@ fun OnboardingGuideView(
                             )
                             Text(
                                 text = "粘贴配对链接或手动输入".loc,
-                                fontSize = 13.sp,
+                                fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = colors.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-
-                        Text(
-                            text = "·",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.textSecondary.copy(alpha = 0.45f)
-                        )
 
                         Row(
                             modifier = Modifier
@@ -667,13 +691,13 @@ fun OnboardingGuideView(
                                     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(L10n.githubReadmeUrl()))
                                     runCatching { context.startActivity(intent) }
                                 }
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
                                 text = "GitHub 指南".loc,
-                                fontSize = 13.sp,
+                                fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = colors.textSecondary,
                                 maxLines = 1,
@@ -690,6 +714,40 @@ fun OnboardingGuideView(
                 }
             }
         }
+
+        if (isAddHost) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 10.dp)
+                    .size(width = 36.dp, height = 4.5.dp)
+                    .clip(CircleShape)
+                    .background(colors.textSecondary.copy(alpha = 0.35f))
+            )
+        }
+
+        if (onDismiss != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 14.dp, end = 16.dp)
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(colors.textPrimary.copy(alpha = if (isDark) 0.12f else 0.08f))
+                    .clickable {
+                        haptic.light()
+                        onDismiss()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "关闭".loc,
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
     }
 
     if (showManualSheet) {
@@ -700,6 +758,42 @@ fun OnboardingGuideView(
                 showManualSheet = false
                 onScanTapped()
             }
+        )
+    }
+}
+
+/**
+ * Rising bottom sheet reusing [OnboardingGuideView] verbatim in [OnboardingPresentationMode.AddHost]
+ * so users adding another computer can copy the AI/CLI install command right before scanning.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AddHostOnboardingBottomSheet(
+    onDismiss: () -> Unit,
+    onScanTapped: () -> Unit,
+    onManualInputTapped: () -> Unit
+) {
+    val colors = AntigravityTheme.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        sheetMaxWidth = Dp.Unspecified,
+        containerColor = colors.background,
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
+        dragHandle = null,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) }
+    ) {
+        OnboardingGuideView(
+            onScanTapped = onScanTapped,
+            onManualInputTapped = onManualInputTapped,
+            onDemoTapped = null,
+            mode = OnboardingPresentationMode.AddHost,
+            onDismiss = onDismiss,
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.92f)
         )
     }
 }
@@ -797,6 +891,7 @@ fun DesktopGatewaySetupBottomSheet(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -810,7 +905,10 @@ fun DesktopGatewaySetupBottomSheet(
                             text = "发给电脑 AI 一键安装网关".loc,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = colors.textPrimary
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         Box(
                             modifier = Modifier
@@ -822,7 +920,9 @@ fun DesktopGatewaySetupBottomSheet(
                                 text = "推荐".loc,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = accentTextColor
+                                color = accentTextColor,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -855,7 +955,8 @@ fun DesktopGatewaySetupBottomSheet(
                                 .height(38.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background((if (agentCopied) colors.accentGreen else primaryBrandColor).copy(alpha = 0.15f))
-                                .clickable { copyWithFeedback(agentInstallPrompt, "agent") },
+                                .clickable { copyWithFeedback(agentInstallPrompt, "agent") }
+                                .padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center
                         ) {
@@ -870,7 +971,9 @@ fun DesktopGatewaySetupBottomSheet(
                                 text = if (agentCopied) "已复制".loc else "一键复制".loc,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (agentCopied) colors.accentGreen else accentTextColor
+                                color = if (agentCopied) colors.accentGreen else accentTextColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         Row(
@@ -882,7 +985,8 @@ fun DesktopGatewaySetupBottomSheet(
                                 .clickable {
                                     haptic.light()
                                     sharePlainTextToComputer(context, agentInstallPrompt)
-                                },
+                                }
+                                .padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center
                         ) {
@@ -897,7 +1001,9 @@ fun DesktopGatewaySetupBottomSheet(
                                 text = "发送到电脑".loc,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = colors.textPrimary.copy(alpha = 0.88f)
+                                color = colors.textPrimary.copy(alpha = 0.88f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -1006,7 +1112,8 @@ fun DesktopGatewaySetupBottomSheet(
                             .height(38.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background((if (cliCopied) colors.accentGreen else primaryBrandColor).copy(alpha = 0.15f))
-                            .clickable { copyWithFeedback(currentCmd, "cli") },
+                            .clickable { copyWithFeedback(currentCmd, "cli") }
+                            .padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center
                     ) {
@@ -1036,7 +1143,8 @@ fun DesktopGatewaySetupBottomSheet(
                             .clickable {
                                 haptic.light()
                                 sharePlainTextToComputer(context, currentCmd)
-                            },
+                            }
+                            .padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center
                     ) {
@@ -1061,31 +1169,36 @@ fun DesktopGatewaySetupBottomSheet(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = "若已安装网关，直接在终端执行".loc,
-                        fontSize = 12.sp,
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(primaryBrandColor.copy(alpha = 0.15f))
-                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "mgy",
+                            text = "若已安装网关，直接在终端执行".loc,
                             fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            color = accentTextColor
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(primaryBrandColor.copy(alpha = 0.15f))
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "mgy",
+                                fontSize = 12.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = accentTextColor
+                            )
+                        }
                     }
-                    Spacer(modifier = Modifier.weight(1f))
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))

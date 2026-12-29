@@ -17,6 +17,36 @@ extension ConversationListView {
                 startPairing(info: info)
             }
         }
+        .sheet(isPresented: $showAddHostOnboardingSheet, onDismiss: {
+            guard let action = pendingAddHostSheetAction else { return }
+            pendingAddHostSheetAction = nil
+            switch action {
+            case .scan:
+                openAddGatewayScannerOrManual()
+            case .manual:
+                showManualInput = true
+            }
+        }) {
+            OnboardingGuideView(
+                mode: .addHost,
+                onScanTapped: {
+                    pendingAddHostSheetAction = .scan
+                    showAddHostOnboardingSheet = false
+                },
+                onManualInputTapped: {
+                    pendingAddHostSheetAction = .manual
+                    showAddHostOnboardingSheet = false
+                },
+                onDemoTapped: nil,
+                onDismiss: {
+                    pendingAddHostSheetAction = nil
+                    showAddHostOnboardingSheet = false
+                }
+            )
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(26)
+        }
         .sheet(isPresented: $showDemoDesktopSetupSheet) {
             DesktopGatewaySetupSheet(showAIPromptSection: true) {
                 showDemoDesktopSetupSheet = false
@@ -130,6 +160,28 @@ extension ConversationListView {
                 }
             )
             .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showDuoNotificationCenter) {
+            DuoNotificationCenterSheet(
+                store: DuoNotificationStore.shared,
+                viewModel: viewModel,
+                initialFilter: duoNotificationInitialFilter,
+                initialHostGatewayId: duoNotificationInitialHostGatewayId,
+                initialHostLabel: duoNotificationInitialHostLabel,
+                presentationToken: duoNotificationPresentationToken,
+                onOpenItem: { notifItem in
+                    showDuoNotificationCenter = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                        handleDuoNotificationSelection(notifItem)
+                    }
+                },
+                onOpenNotificationSettings: {
+                    settingsInitialDestination = .notificationAlerts
+                    showSettings = true
+                }
+            )
+            .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showSyncWarningTroubleshootSheet, onDismiss: {

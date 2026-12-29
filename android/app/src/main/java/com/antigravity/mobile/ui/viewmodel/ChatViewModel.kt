@@ -131,6 +131,8 @@ data class ChatUiState(
     val subagentRole: String? = null,
     val subagentModel: String? = null,
     val queuedMessages: List<QueuedMessageItem> = emptyList(),
+    val scheduledMessages: List<ScheduledPromptItem> = emptyList(),
+    val scheduledGraceWindowSec: Int = 1200,
     val queueDeliveryMode: String = "merge",
     val managedQueueEnabled: Boolean = false,
     val deliveryStrategy: String = "queue",
@@ -153,6 +155,8 @@ data class ChatUiState(
     val startedAt: String? = null,
     val connectionStatus: ConnectionStatus = ConnectionStatus.DISCONNECTED,
     val errorMessage: String? = null,
+    val trajectoryErrorSourceMessage: String? = null,
+    val trajectoryErrorKind: String? = null,
     val isLatestMessageError: Boolean = false,
     val markdownViewerData: MarkdownFileViewerData? = null,
     val imageViewerData: ImageViewerData? = null,
@@ -222,6 +226,7 @@ data class ChatUiState(
     val loadingStageLabel: String = "",
     val loadingStepDetail: String = "",
     val isShowingCachedMessages: Boolean = false,
+    val isEntryCacheKnownStale: Boolean = false,
     val isSyncingLive: Boolean = false,
     val syncFailureWhileCached: String? = null,
     val isRetryingSync: Boolean = false,
@@ -235,6 +240,11 @@ data class ChatUiState(
     val confirmingQueueClientIds: Set<String> = emptySet(),
     val smartRoute: com.antigravity.mobile.data.model.SmartRouteUiState = com.antigravity.mobile.data.model.SmartRouteUiState()
 ) {
+    val isActiveErrorFromTrajectory: Boolean
+        get() = !errorMessage.isNullOrBlank() &&
+            !trajectoryErrorSourceMessage.isNullOrBlank() &&
+            errorMessage == trajectoryErrorSourceMessage
+
     val hasActiveSendDelivery: Boolean
         get() = messageDeliveryStates.isNotEmpty() ||
             inFlightQueueClientIds.isNotEmpty() ||
@@ -303,6 +313,9 @@ class ChatViewModel(
     internal val _activeDraftConflict = MutableStateFlow<DraftConflictState?>(null)
     val activeDraftConflict: StateFlow<DraftConflictState?> = _activeDraftConflict.asStateFlow()
 
+    internal var coldSessionLoadJob: kotlinx.coroutines.Job? = null
+    internal var loadOlderJob: kotlinx.coroutines.Job? = null
+    internal var refreshMessagesJob: kotlinx.coroutines.Job? = null
     internal var justSyncedDismissJob: kotlinx.coroutines.Job? = null
     internal var deferredCachedPillJob: kotlinx.coroutines.Job? = null
     internal val deliveryClearJobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
@@ -314,6 +327,30 @@ class ChatViewModel(
     internal var smartRoutePending: SmartRoutePendingSubmission? = null
     internal var smartRouteJob: kotlinx.coroutines.Job? = null
     internal var smartRouteTimerJob: kotlinx.coroutines.Job? = null
+
+    internal fun cancelTransientSessionJobs() {
+        coldSessionLoadJob?.cancel()
+        coldSessionLoadJob = null
+        loadOlderJob?.cancel()
+        loadOlderJob = null
+        refreshMessagesJob?.cancel()
+        refreshMessagesJob = null
+        justSyncedDismissJob?.cancel()
+        justSyncedDismissJob = null
+        deferredCachedPillJob?.cancel()
+        deferredCachedPillJob = null
+        postSendStopGuardJob?.cancel()
+        postSendStopGuardJob = null
+        mentionSearchJob?.cancel()
+        mentionSearchJob = null
+        deliveryClearJobs.values.forEach { it.cancel() }
+        deliveryClearJobs.clear()
+        queueDeliveryClearJobs.values.forEach { it.cancel() }
+        queueDeliveryClearJobs.clear()
+        inFlightSendingQueueIds.clear()
+        inFlightScheduledActionIds.clear()
+        isDispatchingMergedQueue = false
+    }
 
     internal fun deliveryKeysFor(msg: GatewayMessageItem): List<String> {
         val keys = mutableListOf<String>()
@@ -330,62 +367,74 @@ class ChatViewModel(
     ) {
         val cleanKeys = keys.filter { it.isNotBlank() }
         if (cleanKeys.isEmpty()) return
-        val updated = _uiState.value.messageDeliveryStates.toMutableMap()
+        val expectedGen = sessionGeneration
         for (key in cleanKeys) {
             deliveryClearJobs.remove(key)?.cancel()
-            if (status != null) {
-                updated[key] = status
-                if (autoClearAfterMs != null && autoClearAfterMs > 0L) {
-                    deliveryClearJobs[key] = viewModelScope.launch {
-                        kotlinx.coroutines.delay(autoClearAfterMs)
-                        deliveryClearJobs.remove(key)
-                        val cur = _uiState.value.messageDeliveryStates
-                        if (cur.containsKey(key)) {
-                            _uiState.value = _uiState.value.copy(messageDeliveryStates = cur - key)
-                        }
+            if (status != null && autoClearAfterMs != null && autoClearAfterMs > 0L) {
+                deliveryClearJobs[key] = viewModelScope.launch {
+                    kotlinx.coroutines.delay(autoClearAfterMs)
+                    deliveryClearJobs.remove(key)
+                    if (sessionGeneration != expectedGen) return@launch
+                    _uiState.update { state ->
+                        if (!state.messageDeliveryStates.containsKey(key)) state
+                        else state.copy(messageDeliveryStates = state.messageDeliveryStates - key)
                     }
                 }
-            } else {
-                updated.remove(key)
             }
         }
-        _uiState.value = _uiState.value.copy(messageDeliveryStates = updated)
+        _uiState.update { state ->
+            val updated = state.messageDeliveryStates.toMutableMap()
+            for (key in cleanKeys) {
+                if (status != null) {
+                    updated[key] = status
+                } else {
+                    updated.remove(key)
+                }
+            }
+            state.copy(messageDeliveryStates = updated)
+        }
     }
 
     internal fun markQueueItemInFlight(clientMessageId: String, inFlight: Boolean) {
         val cid = clientMessageId.trim()
         if (cid.isEmpty()) return
-        val cur = _uiState.value.inFlightQueueClientIds
-        val next = if (inFlight) cur + cid else cur - cid
-        if (next != cur) {
-            _uiState.value = _uiState.value.copy(inFlightQueueClientIds = next)
+        _uiState.update { state ->
+            val cur = state.inFlightQueueClientIds
+            val next = if (inFlight) cur + cid else cur - cid
+            if (next == cur) state else state.copy(inFlightQueueClientIds = next)
         }
     }
 
     internal fun markQueueItemConfirming(clientMessageId: String) {
         val cid = clientMessageId.trim()
         if (cid.isEmpty()) return
-        _uiState.value = _uiState.value.copy(
-            inFlightQueueClientIds = _uiState.value.inFlightQueueClientIds - cid,
-            confirmingQueueClientIds = _uiState.value.confirmingQueueClientIds + cid
-        )
+        _uiState.update { state ->
+            state.copy(
+                inFlightQueueClientIds = state.inFlightQueueClientIds - cid,
+                confirmingQueueClientIds = state.confirmingQueueClientIds + cid
+            )
+        }
     }
 
     internal fun markQueueItemDelivered(clientMessageId: String, holdMs: Long = 3500L) {
         val cid = clientMessageId.trim()
         if (cid.isEmpty()) return
+        val expectedGen = sessionGeneration
         queueDeliveryClearJobs.remove(cid)?.cancel()
-        _uiState.value = _uiState.value.copy(
-            inFlightQueueClientIds = _uiState.value.inFlightQueueClientIds - cid,
-            confirmingQueueClientIds = _uiState.value.confirmingQueueClientIds - cid,
-            recentlyDeliveredQueueClientIds = _uiState.value.recentlyDeliveredQueueClientIds + cid
-        )
+        _uiState.update { state ->
+            state.copy(
+                inFlightQueueClientIds = state.inFlightQueueClientIds - cid,
+                confirmingQueueClientIds = state.confirmingQueueClientIds - cid,
+                recentlyDeliveredQueueClientIds = state.recentlyDeliveredQueueClientIds + cid
+            )
+        }
         queueDeliveryClearJobs[cid] = viewModelScope.launch {
             kotlinx.coroutines.delay(holdMs)
             queueDeliveryClearJobs.remove(cid)
-            val cur = _uiState.value.recentlyDeliveredQueueClientIds
-            if (cur.contains(cid)) {
-                _uiState.value = _uiState.value.copy(recentlyDeliveredQueueClientIds = cur - cid)
+            if (sessionGeneration != expectedGen) return@launch
+            _uiState.update { state ->
+                if (!state.recentlyDeliveredQueueClientIds.contains(cid)) state
+                else state.copy(recentlyDeliveredQueueClientIds = state.recentlyDeliveredQueueClientIds - cid)
             }
         }
     }
@@ -394,11 +443,13 @@ class ChatViewModel(
         deferredCachedPillJob?.cancel()
         deferredCachedPillJob = null
         if (!wasVisible || _uiState.value.messages.isEmpty() || _uiState.value.hasActiveSendDelivery) return
+        val expectedGen = sessionGeneration
         justSyncedDismissJob?.cancel()
-        _uiState.value = _uiState.value.copy(showJustSyncedPill = true)
+        _uiState.update { it.copy(showJustSyncedPill = true) }
         justSyncedDismissJob = viewModelScope.launch {
             kotlinx.coroutines.delay(550L)
-            _uiState.value = _uiState.value.copy(showJustSyncedPill = false)
+            if (sessionGeneration != expectedGen) return@launch
+            _uiState.update { it.copy(showJustSyncedPill = false) }
         }
     }
 
@@ -493,6 +544,9 @@ class ChatViewModel(
     var initialConversationStatus: ConversationStatus? = null
         internal set
 
+    internal var expectedStepCountOnEntry: Int = 0
+    internal var hasDeliveredFirstLiveSyncTick: Boolean = false
+
     var hasVisitedLocallyOnEntry: Boolean = false
         internal set
 
@@ -558,19 +612,19 @@ class ChatViewModel(
 
     fun armPostSendStopGuard(durationMs: Long = 650L) {
         postSendStopGuardJob?.cancel()
-        _uiState.value = _uiState.value.copy(isPostSendStopGuarded = true)
+        val expectedGen = sessionGeneration
+        _uiState.update { it.copy(isPostSendStopGuarded = true) }
         postSendStopGuardJob = viewModelScope.launch {
             delay(durationMs)
-            _uiState.value = _uiState.value.copy(isPostSendStopGuarded = false)
+            if (sessionGeneration != expectedGen) return@launch
+            _uiState.update { it.copy(isPostSendStopGuarded = false) }
         }
     }
 
     fun clearPostSendStopGuard() {
         postSendStopGuardJob?.cancel()
         postSendStopGuardJob = null
-        if (_uiState.value.isPostSendStopGuarded) {
-            _uiState.value = _uiState.value.copy(isPostSendStopGuarded = false)
-        }
+        _uiState.update { if (it.isPostSendStopGuarded) it.copy(isPostSendStopGuarded = false) else it }
     }
 
     /**
@@ -660,13 +714,17 @@ class ChatViewModel(
     var onConversationUpdated: ((ConversationItem) -> Unit)? = null
     var onConversationDeleted: ((String) -> Unit)? = null
 
-    internal var wsJob: Job? = null
-    internal var fetchJob: Job? = null
-    internal var runningFallbackPollJob: Job? = null
-    internal var backgroundDisconnectJob: Job? = null
-    internal var isAppInBackground: Boolean = false
-    internal var isStreamDetached: Boolean = false
-    internal var sessionGeneration: Long = 0L
+    @Volatile internal var wsJob: Job? = null
+    @Volatile internal var fetchJob: Job? = null
+    @Volatile internal var refreshJob: Job? = null
+    @Volatile internal var foregroundResumeJob: Job? = null
+    @Volatile internal var runningFallbackPollJob: Job? = null
+    @Volatile internal var backgroundDisconnectJob: Job? = null
+    @Volatile internal var isAppInBackground: Boolean = false
+    @Volatile internal var isStreamDetached: Boolean = false
+    @Volatile internal var sessionGeneration: Long = 0L
+    /** Injectable delay used by background grace timer so unit tests can drive expiry deterministically. */
+    internal var backgroundGraceDelay: suspend (Long) -> Unit = { delayMs -> delay(delayMs) }
     internal var mentionSearchJob: Job? = null
     internal var undoPreviewJob: Job? = null
     internal var pendingOptimisticMessageId: String? = null
@@ -717,6 +775,8 @@ class ChatViewModel(
     internal val deletedQueueTombstones = mutableListOf<QueuedMessageTombstone>()
     internal val inFlightDeletingQueueIds = mutableSetOf<String>()
     internal val inFlightSendingQueueIds = mutableSetOf<String>()
+    internal val inFlightScheduledActionIds: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
+    internal var cachedQuotaSnapshotForSchedule: Pair<Long, CockpitQuotaResponse>? = null
     internal var isDispatchingMergedQueue: Boolean = false
     internal val inFlightQueueUploadJobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
     internal val cancelledQueueClientIds: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf<String>())
@@ -725,6 +785,9 @@ class ChatViewModel(
     internal var documentDownloadJob: Job? = null
 
     var hasUserManuallySelectedModel: Boolean = false
+        internal set
+
+    var hasResolvedSessionModel: Boolean = false
         internal set
 
     init {
@@ -1193,6 +1256,8 @@ class ChatViewModel(
     fun clearError() {
         _uiState.value = _uiState.value.copy(
             errorMessage = null,
+            trajectoryErrorSourceMessage = null,
+            trajectoryErrorKind = null,
             failedDocumentDownload = null
         )
     }
@@ -1277,20 +1342,18 @@ class ChatViewModel(
         runningFallbackPollJob = null
         backgroundDisconnectJob?.cancel()
         backgroundDisconnectJob = null
+        foregroundResumeJob?.cancel()
+        foregroundResumeJob = null
         isAppInBackground = false
         isStreamDetached = true
         wsJob?.cancel()
         wsJob = null
         fetchJob?.cancel()
         fetchJob = null
-        justSyncedDismissJob?.cancel()
-        justSyncedDismissJob = null
-        deferredCachedPillJob?.cancel()
-        deferredCachedPillJob = null
-        deliveryClearJobs.values.forEach { it.cancel() }
-        deliveryClearJobs.clear()
-        queueDeliveryClearJobs.values.forEach { it.cancel() }
-        queueDeliveryClearJobs.clear()
+        refreshJob?.cancel()
+        refreshJob = null
+        _isRefreshing.value = false
+        cancelTransientSessionJobs()
         wsClient.disconnect(intentional = true)
         super.onCleared()
     }
@@ -1312,24 +1375,31 @@ data class ChatScrollBookmark(
 )
 
 object ChatScrollBookmarkStore {
-    private val bookmarks = java.util.concurrent.ConcurrentHashMap<String, ChatScrollBookmark>()
+    internal const val MAX_ENTRIES = 256
+    private val lock = Any()
+    private val bookmarks = object : LinkedHashMap<String, ChatScrollBookmark>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ChatScrollBookmark>?): Boolean =
+            size > MAX_ENTRIES
+    }
 
     fun get(cascadeId: String): ChatScrollBookmark? {
         if (cascadeId.isBlank()) return null
-        return bookmarks[cascadeId]
+        return synchronized(lock) { bookmarks[cascadeId] }
     }
 
     fun save(cascadeId: String, bookmark: ChatScrollBookmark) {
         if (cascadeId.isBlank() || cascadeId.startsWith("local_draft_") || cascadeId.startsWith("draft_")) return
-        bookmarks[cascadeId] = bookmark
+        synchronized(lock) { bookmarks[cascadeId] = bookmark }
     }
 
     fun clear(cascadeId: String) {
         if (cascadeId.isBlank()) return
-        bookmarks.remove(cascadeId)
+        synchronized(lock) { bookmarks.remove(cascadeId) }
     }
 
     fun clearAll() {
-        bookmarks.clear()
+        synchronized(lock) { bookmarks.clear() }
     }
+
+    internal fun size(): Int = synchronized(lock) { bookmarks.size }
 }

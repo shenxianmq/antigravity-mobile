@@ -91,14 +91,13 @@ public struct AgentActivityWidgetLegacy: Widget {
                         .applyWidgetWesternDigits()
                 }
             } compactLeading: {
-                compactLeadingView(context: context)
+                AgentCompactLeadingHost(context: context)
             } compactTrailing: {
-                compactTrailingView(context: context)
-                    .environment(\.layoutDirection, widgetDirection)
-                    .applyWidgetWesternDigits()
+                AgentCompactTrailingHost(context: context, widgetDirection: widgetDirection)
             } minimal: {
-                minimalView(context: context)
+                AgentCompactMinimalHost(context: context)
             }
+            .keylineTint(AgentDynamicIslandStyle.keylineTint(for: context))
             .widgetURL(agentActivityDeepLinkURL(for: context.attributes))
         }
     }
@@ -106,24 +105,33 @@ public struct AgentActivityWidgetLegacy: Widget {
     // MARK: - Dynamic Island Subviews
     
     @ViewBuilder
-    private static func compactLeadingView(context: ActivityViewContext<AgentActivityAttributes>) -> some View {
-        if LiveActivityStalePolicy.isStaleNonTerminal(isStale: context.isStale, status: context.state.status) {
+    fileprivate static func standardCompactLeadingView(status: DynamicIslandCompactStatus) -> some View {
+        switch status {
+        case .stale:
             Image(systemName: "clock")
                 .font(.system(size: 16, weight: .medium))
                 .foregroundColor(.secondary)
-        } else if context.state.hasPendingAction {
+        case .pendingApproval:
             Image(systemName: "exclamationmark.circle.fill")
                 .font(.system(size: 18))
-                .foregroundColor(.orange)
-        } else if context.state.runningTaskCount > 0 {
+                .foregroundColor(AgentDynamicIslandStyle.pendingAmber)
+        case .failed:
+            Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 18))
+                .foregroundColor(AgentDynamicIslandStyle.errorRed)
+        case .cancelled:
+            Image(systemName: "stop.circle.fill")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundColor(.secondary)
+        case .runningTasks:
             Image(systemName: "terminal.fill")
                 .font(.system(size: 14))
-                .foregroundColor(Color(red: 0.0, green: 0.65, blue: 0.9))
-        } else if context.state.status == "COMPLETED" {
+                .foregroundColor(AgentDynamicIslandStyle.taskCyanIcon)
+        case .completed:
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 18))
-                .foregroundColor(.green)
-        } else {
+                .foregroundColor(AgentDynamicIslandStyle.doneGreen)
+        case .running:
             Image("AppLogoTransparent")
                 .renderingMode(.original)
                 .resizable()
@@ -133,37 +141,123 @@ public struct AgentActivityWidgetLegacy: Widget {
     }
     
     @ViewBuilder
-    private static func compactTrailingView(context: ActivityViewContext<AgentActivityAttributes>) -> some View {
-        if LiveActivityStalePolicy.isStaleNonTerminal(isStale: context.isStale, status: context.state.status) {
+    fileprivate static func standardCompactTrailingView(status: DynamicIslandCompactStatus) -> some View {
+        switch status {
+        case .stale:
             Text("等待中")
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundColor(.secondary)
-        } else if context.state.hasPendingAction {
+        case .pendingApproval:
             Text("待确认")
                 .font(.system(size: 13, weight: .bold))
-                .foregroundColor(.orange)
-        } else if context.state.status == "COMPLETED" {
+                .foregroundColor(AgentDynamicIslandStyle.pendingAmber)
+        case .failed:
+            Text("失败")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundColor(AgentDynamicIslandStyle.errorRed)
+        case .cancelled:
+            Text("已停止")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundColor(.secondary)
+        case .completed:
             Text("已完成")
                 .font(.system(size: 13, weight: .bold))
-                .foregroundColor(.green)
-        } else if context.state.runningTaskCount > 0 {
+                .foregroundColor(AgentDynamicIslandStyle.doneGreen)
+        case .runningTasks(let count):
             HStack(spacing: 3) {
                 Image(systemName: "bolt.fill")
                     .font(.system(size: 10))
-                Text("\(context.state.runningTaskCount) 任务")
+                Text("\(count) 任务")
                     .font(.system(size: 12.5, weight: .bold))
             }
             .foregroundColor(Color(red: 0.35, green: 0.88, blue: 1.0))
-        } else {
-            Text("第 \(context.state.stepCount) 步")
+        case .running(let stepCount):
+            Text("第 \(stepCount) 步")
                 .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                 .foregroundColor(.white)
         }
     }
-    
+
+    /// Limited-width leading view (iOS 27 iPhone Duo side-edge vertical Dynamic Island,
+    /// landscape Dynamic Island, or dual-activity width contention): keeps the Multigravity
+    /// logo anchored with a crisp color-coded status dot and black halo stroke.
     @ViewBuilder
-    private static func minimalView(context: ActivityViewContext<AgentActivityAttributes>) -> some View {
-        compactLeadingView(context: context)
+    fileprivate static func narrowCompactLeadingView(status: DynamicIslandCompactStatus) -> some View {
+        let isMuted = (status == .stale || status == .cancelled)
+        ZStack(alignment: .bottomTrailing) {
+            Image("AppLogoTransparent")
+                .renderingMode(.original)
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(width: 23, height: 15)
+                .opacity(isMuted ? 0.50 : 1.0)
+
+            Circle()
+                .fill(AgentDynamicIslandStyle.statusDotColor(for: status))
+                .frame(width: 6.5, height: 6.5)
+                .overlay(
+                    Circle()
+                        .stroke(Color.black, lineWidth: 1.4)
+                )
+                .offset(x: 2.5, y: 2.5)
+        }
+        .padding(.horizontal, 2)
+        .environment(\.layoutDirection, .leftToRight)
+    }
+
+    /// Limited-width trailing view: locale-independent ultra-compact metrics and semantic SF
+    /// Symbols so narrow vertical pills never clip localized strings (e.g. `Schritt 5` -> `Sc...`).
+    @ViewBuilder
+    fileprivate static func narrowCompactTrailingView(status: DynamicIslandCompactStatus) -> some View {
+        switch status {
+        case .stale:
+            Image(systemName: "clock")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(AgentDynamicIslandStyle.staleGray)
+        case .cancelled:
+            Image(systemName: "stop.circle.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(AgentDynamicIslandStyle.staleGray)
+        case .pendingApproval:
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundColor(AgentDynamicIslandStyle.pendingAmber)
+        case .failed:
+            Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundColor(AgentDynamicIslandStyle.errorRed)
+        case .completed:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundColor(AgentDynamicIslandStyle.doneGreen)
+        case .runningTasks(let count):
+            HStack(spacing: 2) {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 10, weight: .bold))
+                Text("\(count)")
+                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+            }
+            .foregroundColor(AgentDynamicIslandStyle.taskCyan)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .environment(\.layoutDirection, .leftToRight)
+            .applyWidgetWesternDigits()
+        case .running(let stepCount):
+            HStack(spacing: 0.5) {
+                Text("#")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundColor(AgentDynamicIslandStyle.runningBlue.opacity(0.9))
+                Text("\(stepCount)")
+                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(.white)
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.72)
+            .environment(\.layoutDirection, .leftToRight)
+            .applyWidgetWesternDigits()
+        }
     }
     
     @ViewBuilder
@@ -199,17 +293,171 @@ public struct AgentActivityWidgetLegacy: Widget {
                 .background(Color.cyan.opacity(0.25))
                 .cornerRadius(5)
         } else {
-            let isRunning = context.state.status == "RUNNING"
-            Text(isRunning ? String(localized: "Agent 执行中") : String(localized: "已就绪"))
+            let badge = Self.expandedStatusBadgeStyle(for: context.state.status)
+            Text(badge.label)
                 .font(.system(size: 11.5, weight: .bold))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-                .foregroundColor(isRunning ? Color(red: 0.6, green: 0.72, blue: 1.0) : .green)
+                .foregroundColor(badge.fg)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background((isRunning ? Color.indigo : Color.green).opacity(0.25))
+                .background(badge.bg)
                 .cornerRadius(5)
         }
+    }
+
+    private static func expandedStatusBadgeStyle(for status: String) -> (label: String, fg: Color, bg: Color) {
+        switch status.uppercased() {
+        case "COMPLETED":
+            return (String(localized: "已完成"), AgentDynamicIslandStyle.doneGreen, Color.green.opacity(0.25))
+        case "FAILED":
+            return (String(localized: "失败"), AgentDynamicIslandStyle.errorRed, Color.red.opacity(0.25))
+        case "CANCELLED":
+            return (String(localized: "已停止"), Color.white.opacity(0.75), Color.white.opacity(0.14))
+        case "RUNNING", "TASK_RUNNING":
+            return (String(localized: "Agent 执行中"), Color(red: 0.6, green: 0.72, blue: 1.0), Color.indigo.opacity(0.25))
+        default:
+            return (String(localized: "已就绪"), .green, Color.green.opacity(0.25))
+        }
+    }
+}
+
+// MARK: - Dynamic Island Compact Hosts & Semantic Palette (Option B)
+
+private enum AgentDynamicIslandStyle {
+    static let runningGreen = Color(red: 0.20, green: 0.85, blue: 0.52)
+    static let runningBlue  = Color(red: 0.38, green: 0.58, blue: 0.98)
+    static let taskCyan     = Color(red: 0.18, green: 0.84, blue: 0.98)
+    static let taskCyanIcon = Color(red: 0.0,  green: 0.65, blue: 0.90)
+    static let pendingAmber = Color(red: 1.0,  green: 0.62, blue: 0.16)
+    static let errorRed     = Color(red: 0.98, green: 0.34, blue: 0.34)
+    static let doneGreen    = Color(red: 0.22, green: 0.86, blue: 0.50)
+    static let staleGray    = Color.white.opacity(0.50)
+
+    static func compactStatus(for context: ActivityViewContext<AgentActivityAttributes>) -> DynamicIslandCompactStatus {
+        DynamicIslandCompactStatus.resolve(
+            isStale: context.isStale,
+            status: context.state.status,
+            hasPendingAction: context.state.hasPendingAction,
+            runningTaskCount: context.state.runningTaskCount,
+            stepCount: context.state.stepCount
+        )
+    }
+
+    static func statusDotColor(for status: DynamicIslandCompactStatus) -> Color {
+        switch status {
+        case .stale, .cancelled:
+            return staleGray
+        case .pendingApproval:
+            return pendingAmber
+        case .failed:
+            return errorRed
+        case .completed:
+            return doneGreen
+        case .runningTasks:
+            return taskCyan
+        case .running:
+            return runningGreen
+        }
+    }
+
+    static func keylineTint(for context: ActivityViewContext<AgentActivityAttributes>) -> Color {
+        switch compactStatus(for: context) {
+        case .stale, .cancelled:
+            return Color.white.opacity(0.28)
+        case .pendingApproval:
+            return pendingAmber
+        case .failed:
+            return errorRed
+        case .completed:
+            return doneGreen
+        case .runningTasks:
+            return taskCyan
+        case .running:
+            return runningBlue
+        }
+    }
+}
+
+private struct AgentCompactLeadingHost: View {
+    let context: ActivityViewContext<AgentActivityAttributes>
+
+    var body: some View {
+        let status = AgentDynamicIslandStyle.compactStatus(for: context)
+        #if compiler(>=6.4.4)
+        if #available(iOS 27.0, *) {
+            AgentCompactLeadingAdaptive(status: status)
+        } else {
+            AgentActivityWidgetLegacy.standardCompactLeadingView(status: status)
+        }
+        #else
+        AgentActivityWidgetLegacy.standardCompactLeadingView(status: status)
+        #endif
+    }
+}
+
+#if compiler(>=6.4.4)
+@available(iOS 27.0, *)
+private struct AgentCompactLeadingAdaptive: View {
+    let status: DynamicIslandCompactStatus
+    @Environment(\.isDynamicIslandLimitedInWidth) private var isLimitedInWidth
+
+    var body: some View {
+        if isLimitedInWidth {
+            AgentActivityWidgetLegacy.narrowCompactLeadingView(status: status)
+        } else {
+            AgentActivityWidgetLegacy.standardCompactLeadingView(status: status)
+        }
+    }
+}
+#endif
+
+private struct AgentCompactTrailingHost: View {
+    let context: ActivityViewContext<AgentActivityAttributes>
+    let widgetDirection: LayoutDirection
+
+    var body: some View {
+        let status = AgentDynamicIslandStyle.compactStatus(for: context)
+        #if compiler(>=6.4.4)
+        if #available(iOS 27.0, *) {
+            AgentCompactTrailingAdaptive(status: status, widgetDirection: widgetDirection)
+        } else {
+            AgentActivityWidgetLegacy.standardCompactTrailingView(status: status)
+                .environment(\.layoutDirection, widgetDirection)
+                .applyWidgetWesternDigits()
+        }
+        #else
+        AgentActivityWidgetLegacy.standardCompactTrailingView(status: status)
+            .environment(\.layoutDirection, widgetDirection)
+            .applyWidgetWesternDigits()
+        #endif
+    }
+}
+
+#if compiler(>=6.4.4)
+@available(iOS 27.0, *)
+private struct AgentCompactTrailingAdaptive: View {
+    let status: DynamicIslandCompactStatus
+    let widgetDirection: LayoutDirection
+    @Environment(\.isDynamicIslandLimitedInWidth) private var isLimitedInWidth
+
+    var body: some View {
+        if isLimitedInWidth {
+            AgentActivityWidgetLegacy.narrowCompactTrailingView(status: status)
+        } else {
+            AgentActivityWidgetLegacy.standardCompactTrailingView(status: status)
+                .environment(\.layoutDirection, widgetDirection)
+                .applyWidgetWesternDigits()
+        }
+    }
+}
+#endif
+
+private struct AgentCompactMinimalHost: View {
+    let context: ActivityViewContext<AgentActivityAttributes>
+
+    var body: some View {
+        AgentCompactLeadingHost(context: context)
     }
 }
 
@@ -989,6 +1237,16 @@ struct AgentLockScreenView: View {
                     .font(.system(size: 26))
                     .foregroundColor(Color(red: 0.48, green: 0.96, blue: 0.60))
                     .shadow(color: textShadowColor, radius: 2, x: 0, y: 1)
+            } else if context.state.status == "FAILED" {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 26))
+                    .foregroundColor(Color(red: 1.0, green: 0.42, blue: 0.42))
+                    .shadow(color: textShadowColor, radius: 2, x: 0, y: 1)
+            } else if context.state.status == "CANCELLED" {
+                Image(systemName: "stop.circle.fill")
+                    .font(.system(size: 24))
+                    .foregroundColor(Color.white.opacity(0.76))
+                    .shadow(color: textShadowColor, radius: 2, x: 0, y: 1)
             } else {
                 Image("AppLogoTransparent")
                     .renderingMode(.original)
@@ -1029,22 +1287,29 @@ struct AgentLockScreenView: View {
                 .background(Color(red: 0.04, green: 0.20, blue: 0.30).opacity(0.58))
                 .cornerRadius(5)
         } else {
-            let isRunning = context.state.status == "RUNNING"
-            Text(isRunning ? String(localized: "Agent 执行中") : String(localized: "已就绪"))
+            let badge = lockScreenStatusBadgeStyle(for: context.state.status)
+            Text(badge.label)
                 .font(.system(size: 11.5, weight: .bold))
-                .foregroundColor(
-                    isRunning
-                        ? Color(red: 0.68, green: 0.80, blue: 1.0)
-                        : Color(red: 0.48, green: 0.96, blue: 0.60)
-                )
+                .foregroundColor(badge.fg)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background(
-                    isRunning
-                        ? Color(red: 0.10, green: 0.14, blue: 0.34).opacity(0.58)
-                        : Color(red: 0.04, green: 0.22, blue: 0.11).opacity(0.58)
-                )
+                .background(badge.bg)
                 .cornerRadius(5)
+        }
+    }
+
+    private func lockScreenStatusBadgeStyle(for status: String) -> (label: String, fg: Color, bg: Color) {
+        switch status.uppercased() {
+        case "COMPLETED":
+            return (String(localized: "已完成"), Color(red: 0.48, green: 0.96, blue: 0.60), Color(red: 0.04, green: 0.22, blue: 0.11).opacity(0.58))
+        case "FAILED":
+            return (String(localized: "失败"), Color(red: 1.0, green: 0.56, blue: 0.56), Color(red: 0.32, green: 0.06, blue: 0.08).opacity(0.62))
+        case "CANCELLED":
+            return (String(localized: "已停止"), Color.white.opacity(0.78), Color.white.opacity(0.14))
+        case "RUNNING", "TASK_RUNNING":
+            return (String(localized: "Agent 执行中"), Color(red: 0.68, green: 0.80, blue: 1.0), Color(red: 0.10, green: 0.14, blue: 0.34).opacity(0.58))
+        default:
+            return (String(localized: "已就绪"), Color(red: 0.48, green: 0.96, blue: 0.60), Color(red: 0.04, green: 0.22, blue: 0.11).opacity(0.58))
         }
     }
     

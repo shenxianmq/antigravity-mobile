@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"antigravity-mobile/internal/inspector"
 )
 
 func buildTestGravitySwitchXML(t *testing.T, active string, entries []gravitySwitchEntry) []byte {
@@ -242,6 +244,17 @@ func TestGravitySwitch_TopLevelDispatch(t *testing.T) {
 	if err := SwitchAccount("gs-missing"); err == nil || !strings.Contains(err.Error(), "ACCOUNT_NOT_FOUND") {
 		t.Fatalf("SwitchAccount(gs-missing) err = %v, want ACCOUNT_NOT_FOUND", err)
 	}
+
+	t.Run("no GUI blocks switch before quit", func(t *testing.T) {
+		writeTestGravitySwitchSession(t, emptyProfilesDir, "gs-backup", "refresh-backup-token")
+		origPre, origQuit := preSwitchLaunchCheckFn, quitAntigravityBeforeSwitch
+		t.Cleanup(func() { preSwitchLaunchCheckFn, quitAntigravityBeforeSwitch = origPre, origQuit })
+		preSwitchLaunchCheckFn = func() error { return inspector.ErrDesktopGUISessionUnavailable }
+		quitAntigravityBeforeSwitch = func() error { return errors.New("unexpected quit before pre-flight") }
+		if err := SwitchAccount("gs-backup"); !errors.Is(err, inspector.ErrDesktopGUISessionUnavailable) {
+			t.Fatalf("SwitchAccount(gs-backup) err = %v, want ErrDesktopGUISessionUnavailable", err)
+		}
+	})
 }
 
 func writeTestGravitySwitchSession(t *testing.T, profilesDir, profileID, refreshToken string) {

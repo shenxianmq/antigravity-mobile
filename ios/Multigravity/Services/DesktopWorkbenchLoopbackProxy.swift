@@ -489,6 +489,15 @@ public nonisolated final class DesktopWorkbenchLoopbackProxy: @unchecked Sendabl
         func firstHeader(_ name: String) -> String? {
             headers[name.lowercased()]?.first
         }
+
+        func combinedCookieHeader() -> String? {
+            guard let values = headers["cookie"], !values.isEmpty else { return nil }
+            let joined = values
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .joined(separator: "; ")
+            return joined.isEmpty ? nil : joined
+        }
     }
 
     private func handleConnection(_ conn: NWConnection) async {
@@ -515,7 +524,7 @@ public nonisolated final class DesktopWorkbenchLoopbackProxy: @unchecked Sendabl
                 return
             }
 
-            let cookieSecret = Self.extractCookieValue(req.firstHeader("cookie"), name: Self.sessionCookieName)
+            let cookieSecret = Self.extractCookieValue(req.combinedCookieHeader(), name: Self.sessionCookieName)
             guard Self.constantTimeEquals(cookieSecret, secret) else {
                 onDiagnosticEvent?("WARN", "Loopback 403 unauthorized session path=\(Self.redactedLogPath(req.path))")
                 await sendSimpleResponse(conn, status: 403, reason: "Forbidden", body: "Unauthorized loopback session")
@@ -645,7 +654,7 @@ public nonisolated final class DesktopWorkbenchLoopbackProxy: @unchecked Sendabl
                 urlReq.setValue("root", forHTTPHeaderField: Self.devPreviewMountHeader)
             }
             let forwardedCookie = Self.stripLoopbackCookie(
-                req.firstHeader("cookie"),
+                req.combinedCookieHeader(),
                 injectDesktopCookies: self.injectDesktopCookies
             )
             if !forwardedCookie.isEmpty {
@@ -701,9 +710,11 @@ public nonisolated final class DesktopWorkbenchLoopbackProxy: @unchecked Sendabl
         }
 
         if http.statusCode >= 400 {
+            let errTag = Self.extractSafeDiagnosticErrorCode(headers: http.allHeaderFields, data: data)
+            let errPart = errTag.map { " (\($0))" } ?? ""
             onDiagnosticEvent?(
                 http.statusCode >= 500 ? "ERROR" : "WARN",
-                "HTTP \(http.statusCode) \(req.method) \(Self.redactedLogPath(req.path))"
+                "HTTP \(http.statusCode)\(errPart) \(req.method) \(Self.redactedLogPath(req.path))"
             )
         }
 
@@ -829,7 +840,7 @@ public nonisolated final class DesktopWorkbenchLoopbackProxy: @unchecked Sendabl
             var wsReq = URLRequest(url: wsURL)
             wsReq.timeoutInterval = 15
             let forwardedCookie = Self.stripLoopbackCookie(
-                req.firstHeader("cookie"),
+                req.combinedCookieHeader(),
                 injectDesktopCookies: self.injectDesktopCookies
             )
             if !forwardedCookie.isEmpty {
@@ -1352,9 +1363,15 @@ public nonisolated final class DesktopWorkbenchLoopbackProxy: @unchecked Sendabl
                 throw URLError(.cannotParseResponse)
             }
             if chunkLen == 0 {
-                // Consume trailer lines until blank CRLF
+                // Consume trailer lines until blank CRLF (strictly bounded to prevent trailer-flood DoS).
+                let maxTrailerLines = 64
+                var trailerCount = 0
                 while let trailer = try await reader.readUntil(crlf, maxBytes: 4096) {
                     if trailer.isEmpty { break }
+                    trailerCount += 1
+                    if trailerCount > maxTrailerLines {
+                        throw URLError(.cannotParseResponse)
+                    }
                 }
                 break
             }
@@ -1575,7 +1592,7 @@ public nonisolated final class DesktopWorkbenchLoopbackProxy: @unchecked Sendabl
 
     static func sanitizeScopedBootstrapTarget(_ raw: String?, allowedPrefix: String?) -> String? {
         let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if t.isEmpty || !t.hasPrefix("/") || t.hasPrefix("//") || t.contains("\r") || t.contains("\n") || t.contains("\0") || t.contains("\\") {
+        if t.isEmpty || !t.hasPrefix("/") || t.hasPrefix("//") || t.contains("\\") || HTTP11Codec.containsASCIIControlCharacter(t) {
             return nil
         }
         guard isPathAllowedByScope(t, allowedPrefix: allowedPrefix) else {
@@ -1613,7 +1630,7 @@ public nonisolated final class DesktopWorkbenchLoopbackProxy: @unchecked Sendabl
     static func sanitizeRootBootstrapTarget(_ raw: String?, mountPrefix: String) -> String? {
         let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let candidate = trimmed.isEmpty ? "/" : trimmed
-        guard !candidate.contains("\r"), !candidate.contains("\n"), !candidate.contains("\0"), !candidate.contains("\\") else {
+        guard !candidate.contains("\\"), !HTTP11Codec.containsASCIIControlCharacter(candidate) else {
             return nil
         }
         let stripped = stripMountPrefixFromLocation(candidate, mountPrefix: mountPrefix)
@@ -1705,6 +1722,34 @@ public nonisolated final class DesktopWorkbenchLoopbackProxy: @unchecked Sendabl
     private static func redactedLogPath(_ path: String) -> String {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.count > 120 ? String(trimmed.prefix(120)) + "…" : trimmed
+    }
+
+    static func extractSafeDiagnosticErrorCode(headers: [AnyHashable: Any], data: Data) -> String? {
+        func sanitize(_ raw: String?) -> String? {
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmed.isEmpty, trimmed.count <= 48 else {
+                return nil
+            }
+            for scalar in trimmed.unicodeScalars {
+                let v = scalar.value
+                let ok = (v >= 0x30 && v <= 0x39)
+                    || (v >= 0x41 && v <= 0x5A)
+                    || (v >= 0x61 && v <= 0x7A)
+                    || v == 0x5F || v == 0x2D || v == 0x3A
+                if !ok { return nil }
+            }
+            return trimmed
+        }
+        if let hdrVal = headers.first(where: { String(describing: $0.key).caseInsensitiveCompare("X-Mgy-Error") == .orderedSame })?.value,
+           let clean = sanitize(String(describing: hdrVal)) {
+            return clean
+        }
+        if !data.isEmpty,
+           let obj = try? JSONSerialization.jsonObject(with: Data(data.prefix(512))) as? [String: Any],
+           let code = sanitize(obj["error"] as? String) {
+            return code
+        }
+        return nil
     }
 
     static func isSidecarEventStreamRequest(method: String, path: String, acceptHeader: String?) -> Bool {
@@ -1853,7 +1898,7 @@ public nonisolated final class DesktopWorkbenchLoopbackProxy: @unchecked Sendabl
 
     static func sanitizeBootstrapTarget(_ raw: String?) -> String {
         let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if t.isEmpty || !t.hasPrefix("/") || t.hasPrefix("//") || t.contains("\r") || t.contains("\n") || t.contains("\\") {
+        if t.isEmpty || !t.hasPrefix("/") || t.hasPrefix("//") || t.contains("\\") || HTTP11Codec.containsASCIIControlCharacter(t) {
             return "/?view=desktop&embed=app"
         }
         return t
@@ -1877,14 +1922,7 @@ public nonisolated final class DesktopWorkbenchLoopbackProxy: @unchecked Sendabl
     }
 
     static func parseQueryParams(_ rawQuery: String?) -> [String: String] {
-        guard let rawQuery, !rawQuery.isEmpty else { return [:] }
-        var comps = URLComponents()
-        comps.percentEncodedQuery = rawQuery
-        var out: [String: String] = [:]
-        for item in comps.queryItems ?? [] {
-            out[item.name] = item.value ?? ""
-        }
-        return out
+        HTTP11Codec.safeParseQueryParams(rawQuery)
     }
 
     static func desktopLangQueryParam(_ appLangPref: String) -> String {

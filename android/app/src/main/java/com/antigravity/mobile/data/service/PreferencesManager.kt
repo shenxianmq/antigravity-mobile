@@ -554,7 +554,7 @@ class PreferencesManager internal constructor(
     internal val _enableVoiceModeFlow = MutableStateFlow(prefs.getBoolean(KEY_ENABLE_VOICE_MODE, false))
     val enableVoiceModeFlow: StateFlow<Boolean> = _enableVoiceModeFlow.asStateFlow()
 
-    internal val _enableWeChatHoldToTalkFlow = MutableStateFlow(prefs.getBoolean(KEY_ENABLE_WECHAT_HOLD_TO_TALK, false))
+    internal val _enableWeChatHoldToTalkFlow = MutableStateFlow(prefs.getBoolean(KEY_ENABLE_WECHAT_HOLD_TO_TALK, true))
     val enableWeChatHoldToTalkFlow: StateFlow<Boolean> = _enableWeChatHoldToTalkFlow.asStateFlow()
 
     internal val _dictationHoldToTalkAutoSendFlow = MutableStateFlow(prefs.getBoolean(KEY_DICTATION_HOLD_TO_TALK_AUTO_SEND, false))
@@ -721,9 +721,9 @@ class PreferencesManager internal constructor(
     internal val _conversationGroupByFlow = MutableStateFlow(conversationGroupBy)
     val conversationGroupByFlow: StateFlow<ConversationGroupBy> = _conversationGroupByFlow.asStateFlow()
 
-    /** 按项目分组且「最近活动」排序时，允许解除项目顺序锁定并按最近活动动态排序（默认关闭） */
+    /** 按项目分组且「最近活动」排序时，允许解除项目顺序锁定并按最近活动动态排序（默认开启，手动拖动项目后自动关闭以锁定顺序） */
     var sortProjectFoldersByRecentActivity: Boolean
-        get() = prefs.getBoolean(KEY_SORT_PROJECT_FOLDERS_BY_RECENT_ACTIVITY, false)
+        get() = prefs.getBoolean(KEY_SORT_PROJECT_FOLDERS_BY_RECENT_ACTIVITY, true)
         set(value) {
             prefs.edit().putBoolean(KEY_SORT_PROJECT_FOLDERS_BY_RECENT_ACTIVITY, value).apply()
             _sortProjectFoldersByRecentActivityFlow.value = value
@@ -944,14 +944,19 @@ class PreferencesManager internal constructor(
     internal val _cockpitEmailMaskedFlow = MutableStateFlow(cockpitEmailMasked)
     val cockpitEmailMaskedFlow: StateFlow<Boolean> = _cockpitEmailMaskedFlow.asStateFlow()
 
-    /** 首页会话列表排序方式："recent"（最近活跃，默认）或 "created"（创建时间，不因运行态跳动）。 */
+    /** 首页会话列表排序方式："recent"（最近更新，默认）、"last_prompt"（最近提问）或 "created"（手动排序）。 */
     var conversationSortOrder: String
         get() = when (prefs.getString(KEY_CONVERSATION_SORT_ORDER, SORT_ORDER_RECENT)) {
             SORT_ORDER_CREATED -> SORT_ORDER_CREATED
+            SORT_ORDER_LAST_PROMPT -> SORT_ORDER_LAST_PROMPT
             else -> SORT_ORDER_RECENT
         }
         set(value) {
-            val normalized = if (value == SORT_ORDER_CREATED) SORT_ORDER_CREATED else SORT_ORDER_RECENT
+            val normalized = when (value) {
+                SORT_ORDER_CREATED -> SORT_ORDER_CREATED
+                SORT_ORDER_LAST_PROMPT -> SORT_ORDER_LAST_PROMPT
+                else -> SORT_ORDER_RECENT
+            }
             prefs.edit().putString(KEY_CONVERSATION_SORT_ORDER, normalized).apply()
             _conversationSortOrderFlow.value = normalized
         }
@@ -1173,10 +1178,11 @@ class PreferencesManager internal constructor(
 
 
     var fontSizeScale: String
-        get() = prefs.getString(KEY_FONT_SIZE_SCALE, "standard") ?: "standard"
+        get() = normalizeFontSizeScale(prefs.getString(KEY_FONT_SIZE_SCALE, "standard"))
         set(value) {
-            prefs.edit().putString(KEY_FONT_SIZE_SCALE, value).apply()
-            _fontSizeScaleFlow.value = value
+            val normalized = normalizeFontSizeScale(value)
+            prefs.edit().putString(KEY_FONT_SIZE_SCALE, normalized).apply()
+            _fontSizeScaleFlow.value = normalized
         }
 
     internal val _fontSizeScaleFlow = MutableStateFlow(fontSizeScale)
@@ -1397,7 +1403,7 @@ class PreferencesManager internal constructor(
         }
 
     var enableWeChatHoldToTalk: Boolean
-        get() = prefs.getBoolean(KEY_ENABLE_WECHAT_HOLD_TO_TALK, false)
+        get() = prefs.getBoolean(KEY_ENABLE_WECHAT_HOLD_TO_TALK, true)
         set(value) {
             prefs.edit().putBoolean(KEY_ENABLE_WECHAT_HOLD_TO_TALK, value).apply()
             _enableWeChatHoldToTalkFlow.value = value
@@ -1878,19 +1884,52 @@ class PreferencesManager internal constructor(
             return "$scheme$authority"
         }
 
-        fun bodyScaleFactor(scale: String): Float = when (scale) {
-            "compact" -> 0.90f
-            "comfortable" -> 1.15f
-            "large" -> 1.30f
-            else -> 1.0f
+        data class FontScaleStep(
+            val key: String,
+            val percent: Int,
+            val bodyScale: Float,
+            val codeScale: Float
+        )
+
+        val FONT_SIZE_SCALE_STEPS: List<FontScaleStep> = listOf(
+            FontScaleStep("compact", 90, 0.90f, 0.88f),
+            FontScaleStep("scale95", 95, 0.95f, 0.94f),
+            FontScaleStep("standard", 100, 1.00f, 1.00f),
+            FontScaleStep("scale105", 105, 1.05f, 1.04f),
+            FontScaleStep("scale110", 110, 1.10f, 1.08f),
+            FontScaleStep("comfortable", 115, 1.15f, 1.12f),
+            FontScaleStep("scale120", 120, 1.20f, 1.16f),
+            FontScaleStep("scale125", 125, 1.25f, 1.20f),
+            FontScaleStep("large", 130, 1.30f, 1.24f)
+        )
+
+        const val FONT_SIZE_BASELINE_INDEX: Int = 2
+
+        fun normalizeFontSizeScale(scale: String?): String {
+            val trimmed = scale?.trim().orEmpty()
+            if (trimmed.isEmpty() || trimmed == "default") return "standard"
+            return if (FONT_SIZE_SCALE_STEPS.any { it.key == trimmed }) trimmed else "standard"
         }
 
-        fun codeScaleFactor(scale: String): Float = when (scale) {
-            "compact" -> 0.88f
-            "comfortable" -> 1.12f
-            "large" -> 1.24f
-            else -> 1.0f
+        fun fontScaleStep(scale: String): FontScaleStep {
+            val normalized = normalizeFontSizeScale(scale)
+            return FONT_SIZE_SCALE_STEPS.firstOrNull { it.key == normalized }
+                ?: FONT_SIZE_SCALE_STEPS[FONT_SIZE_BASELINE_INDEX]
         }
+
+        fun fontScaleIndex(scale: String): Int {
+            val normalized = normalizeFontSizeScale(scale)
+            val idx = FONT_SIZE_SCALE_STEPS.indexOfFirst { it.key == normalized }
+            return if (idx >= 0) idx else FONT_SIZE_BASELINE_INDEX
+        }
+
+        fun fontScaleKeyForIndex(index: Int): String {
+            return FONT_SIZE_SCALE_STEPS[index.coerceIn(0, FONT_SIZE_SCALE_STEPS.lastIndex)].key
+        }
+
+        fun bodyScaleFactor(scale: String): Float = fontScaleStep(scale).bodyScale
+
+        fun codeScaleFactor(scale: String): Float = fontScaleStep(scale).codeScale
 
         @Volatile
         internal var sharedInstance: PreferencesManager? = null
@@ -2075,6 +2114,7 @@ class PreferencesManager internal constructor(
         internal const val KEY_MODEL_PICKER_QUOTA_ENABLED = "model_picker_quota_enabled"
         internal const val KEY_MODEL_PICKER_QUOTA_WEEKLY = "model_picker_quota_weekly"
         const val SORT_ORDER_RECENT = "recent"
+        const val SORT_ORDER_LAST_PROMPT = "last_prompt"
         const val SORT_ORDER_CREATED = "created"
 
         internal const val KEY_SELECTED_QUOTA_BUCKET = "selected_quota_bucket"

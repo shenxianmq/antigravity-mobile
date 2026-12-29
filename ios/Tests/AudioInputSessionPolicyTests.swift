@@ -201,6 +201,148 @@ enum AudioInputSessionPolicyTests {
             ), "must not deactivate unowned session")
         }
 
+        // 9. VoicePlaybackBufferState coalesces initial jitter chunks and does NOT re-buffer on brief mid-sentence drains.
+        do {
+            var state = VoicePlaybackBufferState()
+            assertTrue(state.isJitterBuffering, "starts in jitter pre-buffering mode")
+
+            let c1 = Data(repeating: 0x11, count: 3600)
+            let c2 = Data(repeating: 0x22, count: 3600)
+            assertEq(state.enqueue(c1, engineReady: true), .bufferedNeedsTimer, "sub-threshold chunk waits for jitter timer")
+            assertTrue(state.isJitterBuffering)
+
+            let flushDecision = state.enqueue(c2, engineReady: true)
+            assertEq(flushDecision, .flushNow(c1 + c2), "reaching minJitterBytes coalesces and flushes immediately")
+            assertTrue(!state.isJitterBuffering)
+            assertEq(state.bufferedBytes, 0)
+
+            state.markBufferScheduled()
+            assertEq(state.pendingBuffers, 1)
+
+            // Buffer drains briefly mid-sentence: must trigger idle decay timer WITHOUT immediately re-arming jitter buffer.
+            let shouldStartDecay = state.markBufferPlayedBack()
+            assertTrue(shouldStartDecay, "draining to 0 starts idle decay timer")
+            assertTrue(!state.isJitterBuffering, "brief mid-sentence drain must NOT immediately re-arm jitter pre-buffering")
+
+            // Next chunk arrives before idle decay expires -> schedules directly with 0ms jitter stall!
+            let c3 = Data(repeating: 0x33, count: 1600)
+            assertEq(state.enqueue(c3, engineReady: true), .scheduleDirectly(c3))
+            state.markBufferScheduled()
+            assertTrue(!state.completeIdleDecay(), "stale idle decay must be ignored while new buffer is pending")
+            assertTrue(!state.isJitterBuffering)
+
+            // End of utterance: buffer finishes and full idle decay window completes -> re-arms jitter pre-buffering.
+            assertTrue(state.markBufferPlayedBack())
+            assertTrue(state.completeIdleDecay())
+            assertTrue(state.isJitterBuffering, "genuine turn pause re-arms jitter pre-buffering for next utterance")
+        }
+
+        // 10. VoicePlaybackBufferState preserves bounded audio during engine detach/setup instead of dropping chunks.
+        do {
+            var state = VoicePlaybackBufferState()
+            let pre = Data(repeating: 0x44, count: 2400)
+            assertEq(state.enqueue(pre, engineReady: false), .buffered, "buffers audio while engine is initializing")
+            assertEq(state.flushOnTimeout(engineReady: false, isSettingUpEngine: true), nil)
+            assertTrue(state.hasBufferedAudio, "keeps buffered audio while engine setup is in flight")
+
+            // Detaching mid-call for route rebuild preserves buffered chunks while resetting pending count.
+            state.markBufferScheduled()
+            state.markEngineDetached()
+            assertEq(state.pendingBuffers, 0)
+            assertTrue(state.isJitterBuffering)
+            assertTrue(state.hasBufferedAudio)
+
+            // Once engine becomes ready, timeout flush delivers buffered audio intact.
+            assertEq(state.flushOnTimeout(engineReady: true, isSettingUpEngine: false), pre)
+            assertTrue(!state.isJitterBuffering)
+            assertTrue(!state.hasBufferedAudio)
+
+            // Overflow cap trims oldest chunks while engine is unavailable.
+            for i in 0..<20 {
+                _ = state.enqueue(Data(repeating: UInt8(i), count: 16_000), engineReady: false)
+            }
+            assertTrue(state.bufferedBytes <= VoicePlaybackBufferState.maxPrestartBufferedBytes, "prestart buffer stays bounded")
+        }
+
+        // 11. Explicit reset (barge-in / clear_audio) discards queued chunks and re-arms jitter buffering immediately.
+        do {
+            var state = VoicePlaybackBufferState()
+            _ = state.enqueue(Data(repeating: 0x55, count: 8000), engineReady: true)
+            state.markBufferScheduled()
+            state.reset()
+            assertTrue(state.isJitterBuffering)
+            assertEq(state.pendingBuffers, 0)
+            assertEq(state.bufferedBytes, 0)
+        }
+
+        // 12. VoiceBackgroundRecoveryPolicy preserves brief auto-resume on background socket drops and repairs paused/stale audio on foreground return.
+        do {
+            assertTrue(VoiceBackgroundRecoveryPolicy.shouldSuspendForBackgroundResume(isInCall: true, isAppInBackground: true, hasActiveBaseURL: true))
+            assertTrue(!VoiceBackgroundRecoveryPolicy.shouldSuspendForBackgroundResume(isInCall: true, isAppInBackground: false, hasActiveBaseURL: true))
+            assertTrue(!VoiceBackgroundRecoveryPolicy.shouldSuspendForBackgroundResume(isInCall: false, isAppInBackground: true, hasActiveBaseURL: true))
+            assertTrue(!VoiceBackgroundRecoveryPolicy.shouldSuspendForBackgroundResume(isInCall: true, isAppInBackground: true, hasActiveBaseURL: false))
+
+            assertEq(
+                VoiceBackgroundRecoveryPolicy.foregroundAudioAction(
+                    engineRunning: true,
+                    playerPlaying: true,
+                    isSettingUpEngine: false,
+                    needsRecovery: false,
+                    needsForceRebuild: false
+                ),
+                .none
+            )
+            assertEq(
+                VoiceBackgroundRecoveryPolicy.foregroundAudioAction(
+                    engineRunning: true,
+                    playerPlaying: false,
+                    isSettingUpEngine: false,
+                    needsRecovery: false,
+                    needsForceRebuild: false
+                ),
+                .recover,
+                "paused playerNode after background interruption must recover even if engine.isRunning is true"
+            )
+            assertEq(
+                VoiceBackgroundRecoveryPolicy.foregroundAudioAction(
+                    engineRunning: true,
+                    playerPlaying: true,
+                    isSettingUpEngine: false,
+                    needsRecovery: true,
+                    needsForceRebuild: true
+                ),
+                .forceRebuild,
+                "background route or engine configuration change must trigger forceRebuild on foreground return"
+            )
+            assertEq(
+                VoiceBackgroundRecoveryPolicy.foregroundAudioAction(
+                    engineRunning: false,
+                    playerPlaying: false,
+                    isSettingUpEngine: true,
+                    needsRecovery: true,
+                    needsForceRebuild: false
+                ),
+                .none,
+                "in-flight engine setup is not interrupted unless a forceRebuild was queued"
+            )
+            assertEq(
+                VoiceBackgroundRecoveryPolicy.foregroundAudioAction(
+                    engineRunning: false,
+                    playerPlaying: false,
+                    isSettingUpEngine: true,
+                    needsRecovery: true,
+                    needsForceRebuild: true
+                ),
+                .forceRebuild
+            )
+
+            assertTrue(VoiceBackgroundRecoveryPolicy.shouldAutoResumeAfterBackgroundSuspend(elapsedSeconds: 0))
+            assertTrue(VoiceBackgroundRecoveryPolicy.shouldAutoResumeAfterBackgroundSuspend(elapsedSeconds: 45))
+            assertTrue(!VoiceBackgroundRecoveryPolicy.shouldAutoResumeAfterBackgroundSuspend(elapsedSeconds: 45.1))
+            assertTrue(!VoiceBackgroundRecoveryPolicy.shouldAutoResumeAfterBackgroundSuspend(elapsedSeconds: -1))
+            assertTrue(!VoiceBackgroundRecoveryPolicy.shouldAutoResumeAfterBackgroundSuspend(elapsedSeconds: .nan))
+        }
+
         print("AudioInputSessionPolicyTests: ALL PASSED")
     }
 }

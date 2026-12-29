@@ -1,8 +1,8 @@
 const SW_CACHE_PREFIX = "antigravity-mobile-";
-const CACHE_NAME = "antigravity-mobile-v248";
+const CACHE_NAME = "antigravity-mobile-v265";
 const ASSETS = [
   "/index.html",
-  "/style.css?v=141",
+  "/style.css?v=151",
   "/js/vendor/katex/katex.min.css?v=1",
   "/js/vendor/katex/katex.min.js?v=1",
   "/js/vendor/katex/mhchem.min.js?v=1",
@@ -13,47 +13,47 @@ const ASSETS = [
   "/js/vendor/katex/fonts/KaTeX_AMS-Regular.woff2",
   "/js/vendor/katex/fonts/KaTeX_Size1-Regular.woff2",
   "/js/vendor/katex/fonts/KaTeX_Size2-Regular.woff2",
-  "/js/boot.js?v=36",
+  "/js/boot.js?v=43",
   "/js/embed_sandbox.html?v=3",
-  "/js/i18n.js?v=79",
+  "/js/i18n.js?v=86",
   "/js/shared/mgy_dialog.js?v=5",
-  "/js/shared/text_interactions.js?v=4",
+  "/js/shared/text_interactions.js?v=5",
   "/js/shared/browser_alerts.js?v=8",
   "/js/shared/events_bus.js?v=1",
   "/js/shared/turn_outline.js?v=8",
   "/js/shared/revert_sheet.js?v=6",
   "/js/shared/ai_assist_extras.js?v=10",
-  "/js/shared/share_card.js?v=12",
+  "/js/shared/share_card.js?v=13",
   "/js/shared/composer_extras.js?v=5",
   "/js/shared/power_ux.js?v=5",
   "/js/shared/hub_devices.js?v=8",
   "/js/shared/ui_prefs_sync.js?v=14",
   "/js/shared/drafts_sync.js?v=8",
   "/js/e2ee.js?v=19",
-  "/js/error_diagnostics.js?v=16",
-  "/js/core.js?v=85",
-  "/js/nav.js?v=103",
+  "/js/error_diagnostics.js?v=17",
+  "/js/core.js?v=90",
+  "/js/nav.js?v=108",
   "/js/wechat_archive.js?v=5",
-  "/js/chat.js?v=94",
-  "/js/actions.js?v=74",
-  "/js/media.js?v=66",
-  "/js/cockpit.js?v=70",
+  "/js/chat.js?v=99",
+  "/js/actions.js?v=78",
+  "/js/media.js?v=70",
+  "/js/cockpit.js?v=71",
   "/js/scan.js?v=4",
-  "/js/msgmenu.js?v=17",
-  "/js/slash.js?v=12",
-  "/js/workflows.js?v=8",
+  "/js/msgmenu.js?v=18",
+  "/js/slash.js?v=13",
+  "/js/workflows.js?v=9",
   "/js/changes.js?v=5",
   "/js/git.js?v=19",
   "/js/models.js?v=12",
   "/js/subagents.js?v=9",
   "/js/swarm.js?v=17",
   "/js/egg.js?v=2",
-  "/js/phase3.js?v=48",
-  "/js/v233.js?v=35",
-  "/js/phase4.js?v=17",
+  "/js/phase3.js?v=53",
+  "/js/v233.js?v=38",
+  "/js/phase4.js?v=20",
   "/js/push_channels.js?v=8",
-  "/js/guest_share_host.js?v=7",
-  "/js/init.js?v=112",
+  "/js/guest_share_host.js?v=8",
+  "/js/init.js?v=119",
   "/favicon.ico?v=4",
   "/icons/favicon-32.png?v=4",
   "/icons/apple-touch-icon.png?v=4",
@@ -125,6 +125,54 @@ let swAesKey = null;
 let swAesKeyB64 = null;
 let swClockOffsetMs = 0;
 const swDecryptRateLimitUntilByDevice = new Map();
+const SW_MAX_TRANSIENT_429_RETRIES = 4;
+const SW_RELAY_BURST_PACING_WINDOW_MS = 3500;
+const SW_RELAY_BURST_SLOT_INTERVAL_MS = 45;
+const SW_RELAY_BURST_INITIAL_PAUSE_MS = 140;
+const SW_RELAY_BURST_MAX_HORIZON_MS = 6000;
+let swRelayBurstPacedUntil = 0;
+let swRelayBurstNextSlot = 0;
+
+function swRecordRelayBurstThrottle() {
+  const now = Date.now();
+  swRelayBurstPacedUntil = Math.max(swRelayBurstPacedUntil, now + SW_RELAY_BURST_PACING_WINDOW_MS);
+  const minNext = now + SW_RELAY_BURST_INITIAL_PAUSE_MS;
+  const maxNext = now + SW_RELAY_BURST_MAX_HORIZON_MS;
+  swRelayBurstNextSlot = Math.min(Math.max(swRelayBurstNextSlot, minNext), maxNext);
+}
+
+function swReserveRelayBurstDelayMs() {
+  const now = Date.now();
+  if (now >= swRelayBurstPacedUntil) {
+    swRelayBurstPacedUntil = 0;
+    swRelayBurstNextSlot = 0;
+    return 0;
+  }
+  const maxHorizon = now + SW_RELAY_BURST_MAX_HORIZON_MS;
+  const slot = Math.min(Math.max(now, swRelayBurstNextSlot), maxHorizon);
+  swRelayBurstNextSlot = Math.min(slot + SW_RELAY_BURST_SLOT_INTERVAL_MS, maxHorizon);
+  return Math.max(0, slot - now);
+}
+
+function swComputeTransient429BackoffMs(attempt, retryAfterHeader) {
+  const bases = [220, 450, 850, 1350];
+  const idx = Math.max(0, Math.min(attempt, bases.length - 1));
+  let delayMs = bases[idx] + Math.floor(Math.random() * 250);
+  const parsedSec = parseInt(String(retryAfterHeader || "").trim(), 10);
+  if (Number.isFinite(parsedSec) && parsedSec > 1) {
+    delayMs = Math.max(delayMs, Math.min(parsedSec * 1000, 2500));
+  }
+  return Math.min(delayMs, 2500);
+}
+
+function swIsTransientOuter429Code(errCode) {
+  return (
+    errCode === "tunnel_busy" ||
+    errCode === "tunnel_ip_busy" ||
+    errCode === "tunnel_rate_limited" ||
+    errCode === "e2ee_rpc_busy"
+  );
+}
 
 let swDbPromise = null;
 
@@ -209,7 +257,7 @@ async function loadSwCreds() {
     .then(([creds, forceFlag]) => {
       // Only commit IDB results if no newer MGY_E2EE_CREDS / 401 clear superseded this read.
       if (gen === swCredsGen) {
-        swCredsCache = creds;
+        swCredsCache = normalizeSwCreds(creds);
         if (forceFlag === true) swForceE2EE = true;
         swCredsLoaded = true;
       }
@@ -259,9 +307,9 @@ async function swInflateRaw(u8) {
 function shouldBridgeRelayE2EEPath(pathname, method, request) {
   const m = String(method || "GET").toUpperCase();
   if (m !== "GET" && m !== "HEAD") return false;
-  if (pathname.startsWith("/gateway/sidecar-ui/")) {
+  if (pathname.startsWith("/gateway/sidecar-ui/") || /^\/gateway\/dev-preview\/\d+(?:\/|$)/.test(pathname)) {
     // Do not trap SSE streams inside unary buffered /api/v1/e2ee/rpc (which would hang until
-    // relay timeout); Sidecar SSE is bridged via dedicated E2EE WebSocket /gateway/rpc-mux.
+    // relay timeout); Sidecar/DevPreview SSE is bridged via dedicated E2EE WebSocket /gateway/rpc-mux.
     const accept = request && request.headers && typeof request.headers.get === "function"
       ? String(request.headers.get("accept") || "").toLowerCase()
       : "";
@@ -276,7 +324,7 @@ function shouldBridgeRelayE2EEPath(pathname, method, request) {
   );
 }
 
-async function fetchViaRelayE2EE(request, url, retriedClockSkew = false) {
+async function fetchViaRelayE2EE(request, url, retriedClockSkew = false, rateLimitAttempt = 0) {
   const creds = await loadSwCreds();
   if (!creds || !creds.deviceId || !creds.keyB64 || !self.crypto || !self.crypto.subtle) {
     if (isSwRelayOrigin(url)) {
@@ -312,6 +360,10 @@ async function fetchViaRelayE2EE(request, url, retriedClockSkew = false) {
     if (until > 0) {
       swDecryptRateLimitUntilByDevice.delete(devKey);
     }
+  }
+  const swPaceDelayMs = swReserveRelayBurstDelayMs();
+  if (swPaceDelayMs > 0) {
+    await new Promise((r) => setTimeout(r, swPaceDelayMs));
   }
   const method = String(request.method || "GET").toUpperCase();
   const headersObj = {};
@@ -391,6 +443,16 @@ async function fetchViaRelayE2EE(request, url, retriedClockSkew = false) {
         if (until > prev) {
           swDecryptRateLimitUntilByDevice.set(devKey, until);
         }
+        return outerResp;
+      }
+      if (swIsTransientOuter429Code(errCode) && rateLimitAttempt < SW_MAX_TRANSIENT_429_RETRIES) {
+        swRecordRelayBurstThrottle();
+        const backoffMs = swComputeTransient429BackoffMs(
+          rateLimitAttempt,
+          outerResp.headers?.get?.("Retry-After")
+        );
+        await new Promise((r) => setTimeout(r, backoffMs));
+        return await fetchViaRelayE2EE(request, url, retriedClockSkew, rateLimitAttempt + 1);
       }
     }
     if (outerResp.status === 401) {
@@ -401,7 +463,7 @@ async function fetchViaRelayE2EE(request, url, retriedClockSkew = false) {
           isClockSkew = true;
           if (!retriedClockSkew && typeof errJson.server_ts_ms === "number" && errJson.server_ts_ms > 0) {
             swClockOffsetMs = errJson.server_ts_ms - Date.now();
-            return await fetchViaRelayE2EE(request, url, true);
+            return await fetchViaRelayE2EE(request, url, true, rateLimitAttempt);
           }
         }
       } catch (_) {}
@@ -500,15 +562,30 @@ async function fetchViaRelayE2EE(request, url, retriedClockSkew = false) {
   });
 }
 
+function normalizeSwCreds(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const deviceId = typeof raw.deviceId === "string" ? raw.deviceId.trim() : "";
+  const keyB64 = typeof raw.keyB64 === "string" ? raw.keyB64.trim() : "";
+  if (!deviceId || !keyB64) return null;
+  const out = { deviceId, keyB64 };
+  if (typeof raw.bearer === "string" && raw.bearer.trim()) {
+    out.bearer = raw.bearer.trim();
+  }
+  return out;
+}
+
 self.addEventListener("message", (event) => {
+  if (event && event.origin && self.location && event.origin !== self.location.origin) return;
   const data = event.data;
   if (!data || data.type !== "MGY_E2EE_CREDS") return;
   swCredsGen++;
-  swCredsCache = data.creds || null;
+  swCredsCache = normalizeSwCreds(data.creds);
   swCredsLoaded = true;
   swAesKey = null;
   swAesKeyB64 = null;
   swDecryptRateLimitUntilByDevice.clear();
+  swRelayBurstPacedUntil = 0;
+  swRelayBurstNextSlot = 0;
   const tasks = [idbSetCreds(swCredsCache)];
   if (typeof data.forceE2EE === "boolean") {
     swForceE2EE = data.forceE2EE;
@@ -602,7 +679,12 @@ function isStaticAssetPathname(pathname) {
 }
 
 self.addEventListener("fetch", (event) => {
-  const url = new URL(event.request.url);
+  let url;
+  try {
+    url = new URL(event.request.url);
+  } catch (_) {
+    return;
+  }
 
   if (url.origin === self.location.origin && shouldBridgeRelayE2EEPath(url.pathname, event.request.method, event.request)) {
     if (isSwRelayOrigin(url) || swCredsCache || !swCredsLoaded) {

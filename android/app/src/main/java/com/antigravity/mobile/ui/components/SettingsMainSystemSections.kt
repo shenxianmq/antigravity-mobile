@@ -85,6 +85,7 @@ import com.antigravity.mobile.data.model.ModelsResponse
 import com.antigravity.mobile.data.service.AlertSoundCategory
 import com.antigravity.mobile.data.service.ApiClient
 import com.antigravity.mobile.data.service.AppReleaseInfo
+import com.antigravity.mobile.data.service.AppUpdateChannel
 import com.antigravity.mobile.data.service.AppUpdateInstaller
 import com.antigravity.mobile.data.service.AppUpdateParser
 import com.antigravity.mobile.data.service.AppUpdateState
@@ -147,6 +148,7 @@ internal fun ColumnScope.SettingsMainSystemSections(
     isDemoMode: Boolean,
     hasMultipleGateways: Boolean,
     onThemeModeChange: (String) -> Unit,
+    onOpenFontSize: () -> Unit,
     onOpenHomeList: () -> Unit,
     onOpenChatInterface: () -> Unit,
     onOpenInputInteraction: () -> Unit,
@@ -635,13 +637,8 @@ internal fun ColumnScope.SettingsMainSystemSections(
         if (anyCustomized) "自定义".loc else "默认".loc
     }
 
-    val fontScaleOptions = remember(currentLang) {
-        listOf(
-            PickerMenuOption("compact", "紧凑 (90%)".loc),
-            PickerMenuOption("standard", "标准 (100%)".loc),
-            PickerMenuOption("comfortable", "舒适 (115%)".loc),
-            PickerMenuOption("large", "大号 (130%)".loc)
-        )
+    val fontSizeSummary = remember(currentFontScale, currentLang) {
+        localizedFontSizeSummary(currentFontScale)
     }
     SettingsSection(
         title = "外观与界面".loc,
@@ -659,13 +656,40 @@ internal fun ColumnScope.SettingsMainSystemSections(
                 onSelectMode = onThemeModeChange
             )
             HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
-            SettingsMenuPickerRow(
-                label = "字号缩放".loc,
-                selectedLabel = fontScaleOptions.firstOrNull { it.id == currentFontScale }?.label ?: "标准 (100%)".loc,
-                selectedId = currentFontScale,
-                options = fontScaleOptions,
-                onSelect = { prefs.fontSizeScale = it }
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenFontSize() }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "字号缩放".loc,
+                    color = colors.textPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp)
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = fontSizeSummary,
+                        color = colors.textSecondary,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.NavigateNext,
+                        contentDescription = null,
+                        tint = colors.textMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
             HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
             Row(
                 modifier = Modifier
@@ -946,8 +970,17 @@ internal fun ColumnScope.SettingsMainSystemSections(
         }
     }
     val appUpdateState by AppUpdateInstaller.state.collectAsState()
+    val appUpdateChannel by AppUpdateInstaller.channel.collectAsState()
     val updateHaptic = rememberHaptic()
     var showAppUpdateDialog by remember { mutableStateOf(false) }
+
+    if (AppUpdateInstaller.isSupported) {
+        LaunchedEffect(Unit) {
+            withContext(Dispatchers.IO) {
+                AppUpdateInstaller.ensureChannelLoaded(localContext)
+            }
+        }
+    }
 
     SettingsSection(title = "关于".loc) {
         Column(
@@ -973,39 +1006,20 @@ internal fun ColumnScope.SettingsMainSystemSections(
                     .fillMaxWidth()
                     .clickable {
                         updateHaptic.light()
-                        when (appUpdateState) {
-                            is AppUpdateState.Checking -> Unit
+                        showAppUpdateDialog = true
+                        when (val current = appUpdateState) {
+                            is AppUpdateState.Checking,
                             is AppUpdateState.Available,
                             is AppUpdateState.Downloading,
                             is AppUpdateState.ReadyToInstall,
-                            is AppUpdateState.NeedsInstallPermission -> {
-                                showAppUpdateDialog = true
+                            is AppUpdateState.NeedsInstallPermission -> Unit
+                            is AppUpdateState.Error -> {
+                                if (current.release == null) {
+                                    AppUpdateInstaller.checkNow(localContext, silent = false)
+                                }
                             }
                             else -> {
-                                AppUpdateInstaller.checkNow(localContext, silent = false) { result ->
-                                    when (result) {
-                                        is AppUpdateState.Available,
-                                        is AppUpdateState.ReadyToInstall,
-                                        is AppUpdateState.NeedsInstallPermission -> {
-                                            showAppUpdateDialog = true
-                                        }
-                                        is AppUpdateState.UpToDate -> {
-                                            Toast.makeText(
-                                                localContext,
-                                                "已是最新版本".loc,
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        }
-                                        is AppUpdateState.Error -> {
-                                            Toast.makeText(
-                                                localContext,
-                                                result.message,
-                                                Toast.LENGTH_SHORT
-                                            ).show()
-                                        }
-                                        else -> Unit
-                                    }
-                                }
+                                AppUpdateInstaller.checkNow(localContext, silent = false)
                             }
                         }
                     }
@@ -1112,6 +1126,20 @@ internal fun ColumnScope.SettingsMainSystemSections(
                                         textDirection = androidx.compose.ui.text.style.TextDirection.Ltr
                                     )
                                 )
+                                if (appUpdateChannel == AppUpdateChannel.BETA) {
+                                    Text(
+                                        text = "Beta",
+                                        color = colors.accentIndigo,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(colors.accentIndigo.copy(alpha = 0.12f))
+                                            .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1365,6 +1393,21 @@ internal fun ColumnScope.SettingsMainSystemSections(
         AppUpdateDialog(
             currentVersion = appVersion,
             state = appUpdateState,
+            selectedChannel = appUpdateChannel,
+            onSelectChannel = { targetChannel ->
+                AppUpdateInstaller.setUpdateChannel(
+                    context = localContext,
+                    target = targetChannel,
+                    checkImmediately = true
+                )
+            },
+            onCheckNow = {
+                AppUpdateInstaller.checkNow(
+                    context = localContext,
+                    silent = false,
+                    forceRestart = true
+                )
+            },
             onDismiss = {
                 if (appUpdateState !is AppUpdateState.Downloading) {
                     AppUpdateInstaller.dismissError()

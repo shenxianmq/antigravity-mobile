@@ -1229,6 +1229,7 @@ func TestRelayServer_MaxRequestBodyLimit(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatalf("timed out waiting for tunnel connect")
 	}
+	waitForTenantTunnelReady(t, srv, "default", domain)
 
 	// 1. Known Content-Length > 4096 rejected immediately with 413 without hitting backend
 	big := bytes.Repeat([]byte("a"), 8192)
@@ -1377,6 +1378,7 @@ func TestRelayServer_PerSIDRateLimitSoftThrottleAndHardCap(t *testing.T) {
 			cancel()
 			t.Fatalf("timed out waiting for client connect")
 		}
+		waitForTenantTunnelReady(t, srv, "default", domain)
 		return cl, cancel
 	}
 
@@ -1455,6 +1457,10 @@ func TestRelayServer_PerSIDRateLimitSoftThrottleAndHardCap(t *testing.T) {
 	// 4. Reconnecting the same SID must NOT reset 24h hard quota!
 	cl1.Stop()
 	cancel1()
+	disconnectDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(disconnectDeadline) && srv.ActiveTunnels() > 0 {
+		time.Sleep(15 * time.Millisecond)
+	}
 	cl2, cancel2 := startClient()
 	defer func() {
 		cl2.Stop()
@@ -1557,6 +1563,7 @@ func TestRelayServer_LegacyCFTunnelMetricsAndRolling24h(t *testing.T) {
 			cancel()
 			t.Fatalf("timeout connecting %s", domain)
 		}
+		waitForTenantTunnelReady(t, srv, "default", domain)
 		return cl, cancel
 	}
 
@@ -1881,6 +1888,7 @@ func TestRelayServer_PerClientIPStreamCapPreventsTunnelStarvation(t *testing.T) 
 	case <-time.After(3 * time.Second):
 		t.Fatalf("timeout waiting for relay tunnel connect")
 	}
+	waitForTenantTunnelReady(t, srv, "default", "r-a1b2c3d4.tw2.multigravity.app")
 
 	// Attacker IP opens 2 slow streams (reaches per-IP cap of 2).
 	var wg sync.WaitGroup
@@ -1922,6 +1930,10 @@ func TestRelayServer_PerClientIPStreamCapPreventsTunnelStarvation(t *testing.T) 
 	if resp3.StatusCode != http.StatusTooManyRequests {
 		close(releaseCh)
 		t.Fatalf("3rd concurrent stream from same IP status = %d, want 429", resp3.StatusCode)
+	}
+	if resp3.Header.Get("Retry-After") != "1" {
+		close(releaseCh)
+		t.Fatalf("3rd concurrent stream Retry-After = %q, want 1", resp3.Header.Get("Retry-After"))
 	}
 
 	// Meanwhile, a DIFFERENT legitimate client IP MUST still succeed!
@@ -2155,6 +2167,7 @@ func TestRelayPerIPQuotaPreventsSIDChurnBypass(t *testing.T) {
 			cancel()
 			t.Fatalf("timeout connecting %s", domain)
 		}
+		waitForTenantTunnelReady(t, srv, "default", domain)
 		return cl, cancel
 	}
 
@@ -2283,6 +2296,7 @@ func TestRelayHealthzDistinguishesActiveVsHistoricalThrottled(t *testing.T) {
 		cancel()
 		t.Fatalf("timeout connecting tunnel")
 	}
+	waitForTenantTunnelReady(t, srv, "default", "r-cccc3333.la1.multigravity.app")
 
 	req, _ := http.NewRequest(http.MethodGet, relayHTTP.URL+"/blob", nil)
 	req.Host = "r-cccc3333.la1.multigravity.app"
@@ -2332,5 +2346,34 @@ func TestRelayHealthzDistinguishesActiveVsHistoricalThrottled(t *testing.T) {
 	}
 	if int(hz2["active_throttled_tunnels"].(float64)) != 0 || hz2["active_top_tunnel_bytes_24h_mb"].(float64) != 0 {
 		t.Fatalf("after disconnect expected active_throttled=0 active_top=0, got %v", hz2)
+	}
+}
+
+func TestRelayServer_DefaultRPSBurstAccommodatesDevPreviewWaterfall(t *testing.T) {
+	const secret = "devpreview-rps-burst-secret"
+	srv, err := NewServer(ServerConfig{
+		SigningSecret:   secret,
+		ControlHosts:    []string{"ctl.dp.multigravity.app"},
+		AllowedSuffixes: []string{".dp.multigravity.app"},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	if srv.quotaCfg.rps != defaultPerTunnelRPS || srv.quotaCfg.rps < 120 {
+		t.Fatalf("default PerTunnelRPS = %v, want >= 120", srv.quotaCfg.rps)
+	}
+	if srv.quotaCfg.rpsBurst != defaultPerTunnelRPSBurst || srv.quotaCfg.rpsBurst < 300 {
+		t.Fatalf("default PerTunnelRPSBurst = %d, want >= 300", srv.quotaCfg.rpsBurst)
+	}
+
+	// Simulate a 200-module Vite cold load arriving within a single millisecond against default limits.
+	now := time.Now()
+	q := newSIDQuotaState("sid-devpreview", srv.quotaCfg, nil, now)
+	for i := 0; i < 200; i++ {
+		if !q.allowRequest(now) {
+			t.Fatalf("request %d/200 unexpectedly tripped default per-tunnel RPS burst (%d)", i+1, srv.quotaCfg.rpsBurst)
+		}
 	}
 }

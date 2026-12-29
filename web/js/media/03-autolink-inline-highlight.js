@@ -452,10 +452,47 @@ const MD_LINK_INLINE_PREVIEW_EXTS = new Set([
   "mp3", "m4a", "wav", "aac", "flac", "ogg", "oga", "opus", "amr", "caf", "wma"
 ]);
 
+function isSafeMarkdownBareImgSrc(rawSrc) {
+  const s = String(rawSrc || "").trim();
+  if (!s || /[\u0000-\u001F\u007F]/.test(s)) return false;
+  if (/^data:/i.test(s)) {
+    return typeof isSafeRasterDataImageUrl === "function" ? isSafeRasterDataImageUrl(s) : false;
+  }
+  if (/^(?:javascript|vbscript|blob):/i.test(s)) return false;
+  if (/^https?:\/\//i.test(s)) {
+    return typeof isSafeURL === "function" ? isSafeURL(s) : true;
+  }
+  if (/^\/api\/v1\/(?:files\/raw|attachments\/|files\/zip-entry)/i.test(s)) {
+    return !s.includes("..");
+  }
+  if (typeof isImageResource === "function" && isImageResource(s)) return true;
+  if (typeof isRasterImagePath === "function" && isRasterImagePath(s)) return true;
+  return false;
+}
+
+function parseSafeMarkdownHtmlImgTag(rawTag) {
+  const s = String(rawTag || "").trim();
+  if (!/^<img\s[\s\S]*>$/i.test(s)) return null;
+  const inner = s.slice(4, s.endsWith("/>") ? -2 : -1);
+  let src = "";
+  let alt = "";
+  const attrRe = /(?:^|\s)(src|alt)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+  let m;
+  while ((m = attrRe.exec(inner)) !== null) {
+    const attrName = m[1].toLowerCase();
+    const attrVal = m[2] !== undefined ? m[2] : (m[3] || "");
+    if (attrName === "src" && !src) src = attrVal.trim();
+    else if (attrName === "alt" && !alt) alt = attrVal.trim();
+  }
+  if (!src || !isSafeMarkdownBareImgSrc(src)) return null;
+  if (typeof resolveMediaRawUrl === "function" && !resolveMediaRawUrl(src)) return null;
+  return { src, alt };
+}
+
 function renderInlineMarkdown(text) {
   if (!text) return "";
   // Strip private-use sentinel characters from untrusted input before stashing placeholders.
-  text = String(text).replace(/[\uE010\uE011\uE014\uE015]/g, "");
+  text = String(text).replace(/[\uE010\uE011\uE014\uE015\uE016-\uE01C]/g, "");
   const cleanWxText = (s) => (typeof stripWeChatDisplayPrefix === "function" ? stripWeChatDisplayPrefix(s) : s);
 
   // Protect inline code spans from the very start so auto-links, HTML normalization,
@@ -512,28 +549,28 @@ function renderInlineMarkdown(text) {
   // Normalize inline HTML tags outside of inline code spans
   if (text.includes("<")) {
     text = text
-      .replace(/[ \t]*<(?:\/br|br\b[^>]*\/?)>[ \t]*\n?/gi, "___HTML_BR___")
+      .replace(/[ \t]*<(?:\/br|br\b[^>]*\/?)>[ \t]*\n?/gi, "\uE016")
       .replace(/<(?:b|strong)\b[^>]*>([\s\S]*?)<\/(?:b|strong)>/gi, "**$1**")
       .replace(/<(?:i|em)\b[^>]*>([\s\S]*?)<\/(?:i|em)>/gi, "*$1*")
       .replace(/<(?:s|del|strike)\b[^>]*>([\s\S]*?)<\/(?:s|del|strike)>/gi, "~~$1~~")
       .replace(/<mark\b[^>]*>([\s\S]*?)<\/mark>/gi, "==$1==")
       .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_, inner) => stashInlineCode(inner))
       .replace(/<kbd\b[^>]*>([\s\S]*?)<\/kbd>/gi, (_, inner) => stashInlineCode(`[${inner}]`))
-      .replace(/<(?:u|ins)\b[^>]*>([\s\S]*?)<\/(?:u|ins)>/gi, "___HTML_U_OPEN___$1___HTML_U_CLOSE___")
-      .replace(/<sup\b[^>]*>([\s\S]*?)<\/sup>/gi, "___HTML_SUP_OPEN___$1___HTML_SUP_CLOSE___")
-      .replace(/<sub\b[^>]*>([\s\S]*?)<\/sub>/gi, "___HTML_SUB_OPEN___$1___HTML_SUB_CLOSE___");
+      .replace(/<(?:u|ins)\b[^>]*>([\s\S]*?)<\/(?:u|ins)>/gi, "\uE017$1\uE018")
+      .replace(/<sup\b[^>]*>([\s\S]*?)<\/sup>/gi, "\uE019$1\uE01A")
+      .replace(/<sub\b[^>]*>([\s\S]*?)<\/sub>/gi, "\uE01B$1\uE01C");
   }
 
   let html = escapeHtml(text);
-  if (html.includes("___HTML_")) {
+  if (/[\uE016-\uE01C]/.test(html)) {
     html = html
-      .replace(/___HTML_BR___/g, "<br/>")
-      .replace(/___HTML_U_OPEN___/g, "<u>")
-      .replace(/___HTML_U_CLOSE___/g, "</u>")
-      .replace(/___HTML_SUP_OPEN___/g, "<sup>")
-      .replace(/___HTML_SUP_CLOSE___/g, "</sup>")
-      .replace(/___HTML_SUB_OPEN___/g, "<sub>")
-      .replace(/___HTML_SUB_CLOSE___/g, "</sub>");
+      .replace(/\uE016/g, "<br/>")
+      .replace(/\uE017/g, "<u>")
+      .replace(/\uE018/g, "</u>")
+      .replace(/\uE019/g, "<sup>")
+      .replace(/\uE01A/g, "</sup>")
+      .replace(/\uE01B/g, "<sub>")
+      .replace(/\uE01C/g, "</sub>");
   }
 
   // Helper to decode protected inline code and HTML placeholders back to plain text
@@ -685,6 +722,17 @@ function renderInlineMarkdown(text) {
       /&lt;agent-embed\b(?:(?!&gt;)[\s\S])*?\bsrc=(&quot;|&#039;)((?:(?!\1|&gt;)[\s\S])+?)\1(?:(?!&gt;)[\s\S])*?&gt;(?:\s*&lt;\/agent-embed&gt;)?/gi,
       (_, _quote, src) => stashHtmlBlock(buildAgentEmbedCard(decodeFragmentToRaw(src)))
     );
+  }
+
+  // 5.1 Safe bare HTML <img> tag in Markdown (only whitelist src/alt, drop all other attributes)
+  if (html.includes("&lt;") && /&lt;img\s/i.test(html)) {
+    html = html.replace(/&lt;img\s(?:(?!&gt;)[\s\S])*?&gt;/gi, (fullMatch) => {
+      const parsed = parseSafeMarkdownHtmlImgTag(decodeFragmentToRaw(fullMatch));
+      if (!parsed) return fullMatch;
+      const cardHtml = buildImageThumbnailCard(parsed.src, null, parsed.alt);
+      if (!cardHtml) return fullMatch;
+      return stashHtmlBlock(cardHtml, parsed.alt);
+    });
   }
 
   // 5.5 Auto-link bare local previewable file paths (POSIX roots, ~/, Windows drive paths)
@@ -1282,10 +1330,10 @@ function highlightCodeHtml(rawCode, langClean, skipCache = false) {
   const cacheKey = `${lang}:${fnv1aHash(rawCode)}`;
   if (!skipCache) {
     const cached = CODE_HIGHLIGHT_CACHE.get(cacheKey);
-    if (cached !== undefined) {
+    if (cached !== undefined && cached.code === rawCode) {
       CODE_HIGHLIGHT_CACHE.delete(cacheKey);
       CODE_HIGHLIGHT_CACHE.set(cacheKey, cached);
-      return cached;
+      return cached.html;
     }
   }
 
@@ -1398,7 +1446,7 @@ function highlightCodeHtml(rawCode, langClean, skipCache = false) {
       const oldest = CODE_HIGHLIGHT_CACHE.keys().next().value;
       if (oldest !== undefined) CODE_HIGHLIGHT_CACHE.delete(oldest);
     }
-    CODE_HIGHLIGHT_CACHE.set(cacheKey, html);
+    CODE_HIGHLIGHT_CACHE.set(cacheKey, { code: rawCode, html });
   }
   return html;
 }

@@ -393,13 +393,13 @@ function scrollAndHighlightMovedFolder(listEl, folderKey) {
 }
 
 function reorderWorkspaceFolderKeys(listEl, fromKey, toKeyOrDelta) {
-  if (!listEl || !fromKey) return false;
+  if (!listEl || !fromKey || isPinnedConvsSectionKey(fromKey)) return false;
   listEl.classList.remove("is-folder-drag-collapsing");
   const pinnedSet = new Set(gatewayOrderState.pinnedFolderIds || []);
   const isPinned = pinnedSet.has(fromKey);
-  const peerKeys = Array.from(listEl.querySelectorAll(".conv-ws-folder[data-ws-folder-key]"))
+  const peerKeys = Array.from(listEl.querySelectorAll('.conv-ws-folder[data-ws-folder-key]:not([data-ws-pinned-section="1"])'))
     .map((el) => el.getAttribute("data-ws-folder-key"))
-    .filter((k) => Boolean(k) && pinnedSet.has(k) === isPinned);
+    .filter((k) => Boolean(k) && !isPinnedConvsSectionKey(k) && pinnedSet.has(k) === isPinned);
   const fromIdx = peerKeys.indexOf(fromKey);
   if (fromIdx < 0) return false;
   const toIdx = typeof toKeyOrDelta === "number"
@@ -424,7 +424,7 @@ function reorderWorkspaceFolderKeys(listEl, fromKey, toKeyOrDelta) {
 }
 
 function toggleWorkspaceFolderPin(key) {
-  if (!key) return;
+  if (!key || isPinnedConvsSectionKey(key)) return;
   const set = new Set(gatewayOrderState.pinnedFolderIds || []);
   if (set.has(key)) set.delete(key);
   else set.add(key);
@@ -436,12 +436,12 @@ function toggleWorkspaceFolderPin(key) {
 }
 
 function openWorkspaceFolderActionSheet(listEl, key, name) {
-  if (!window.MgyDialog?.actionSheet || !listEl || !key) return;
+  if (!window.MgyDialog?.actionSheet || !listEl || !key || isPinnedConvsSectionKey(key)) return;
   const pinnedSet = new Set(gatewayOrderState.pinnedFolderIds || []);
   const isPinned = pinnedSet.has(key);
-  const peerKeys = Array.from(listEl.querySelectorAll(".conv-ws-folder[data-ws-folder-key]"))
+  const peerKeys = Array.from(listEl.querySelectorAll('.conv-ws-folder[data-ws-folder-key]:not([data-ws-pinned-section="1"])'))
     .map((el) => el.getAttribute("data-ws-folder-key"))
-    .filter((k) => Boolean(k) && pinnedSet.has(k) === isPinned);
+    .filter((k) => Boolean(k) && !isPinnedConvsSectionKey(k) && pinnedSet.has(k) === isPinned);
   const idx = peerKeys.indexOf(key);
   const _t = (s) => (typeof t === "function" ? t(s) : s);
   const actions = [];
@@ -478,11 +478,12 @@ function bindConversationDragAndFolderControls(listEl) {
   listEl.addEventListener("touchstart", (e) => {
     const head = e.target.closest?.("[data-ws-folder-toggle]");
     if (!head || e.target.closest?.("[data-ws-folder-pin]") || e.touches.length !== 1) return;
+    const key = head.getAttribute("data-ws-folder-toggle");
+    if (!key || isPinnedConvsSectionKey(key)) return;
     suppressClickAfterLongPress = false;
     lpStartX = e.touches[0].clientX;
     lpStartY = e.touches[0].clientY;
     clearLP();
-    const key = head.getAttribute("data-ws-folder-toggle");
     const name = head.getAttribute("data-ws-folder-name") || "";
     lpTimer = setTimeout(() => {
       lpTimer = null;
@@ -503,10 +504,12 @@ function bindConversationDragAndFolderControls(listEl) {
   listEl.addEventListener("contextmenu", (e) => {
     const head = e.target.closest?.("[data-ws-folder-toggle]");
     if (!head || e.target.closest?.("[data-ws-folder-pin]")) return;
+    const key = head.getAttribute("data-ws-folder-toggle");
+    if (!key || isPinnedConvsSectionKey(key)) return;
     e.preventDefault();
     openWorkspaceFolderActionSheet(
       listEl,
-      head.getAttribute("data-ws-folder-toggle"),
+      key,
       head.getAttribute("data-ws-folder-name") || ""
     );
   });
@@ -530,7 +533,9 @@ function bindConversationDragAndFolderControls(listEl) {
     if (!key) return;
     const currentlyCollapsed = isWsFolderCollapsed(key);
     setWsFolderCollapsed(key, !currentlyCollapsed);
-    persistCollapsedWsFolders();
+    if (!isPinnedConvsSectionKey(key)) {
+      persistCollapsedWsFolders();
+    }
     renderConversationList(currentTrajectories || {}, { forceReorder: false });
   });
 
@@ -552,13 +557,14 @@ function bindConversationDragAndFolderControls(listEl) {
       return;
     }
     const head = e.target.closest?.(".conv-ws-folder-head");
-    const sec = head?.closest?.(".conv-ws-folder[data-ws-folder-key]");
+    const sec = head?.closest?.('.conv-ws-folder[data-ws-folder-key]:not([data-ws-pinned-section="1"])');
     if (!head || !sec) return;
     if (e.target.closest?.("[data-ws-folder-pin]")) {
       e.preventDefault();
       return;
     }
     const folderKey = sec.getAttribute("data-ws-folder-key");
+    if (!folderKey || isPinnedConvsSectionKey(folderKey)) return;
     dragPayload = { type: "folder", key: folderKey };
     sec.classList.add("is-dragging");
     if (e.dataTransfer) {
@@ -610,10 +616,10 @@ function bindConversationDragAndFolderControls(listEl) {
       return;
     }
     if (dragPayload.type === "folder") {
-      const sec = e.target.closest?.(".conv-ws-folder[data-ws-folder-key]");
+      const sec = e.target.closest?.('.conv-ws-folder[data-ws-folder-key]:not([data-ws-pinned-section="1"])');
       if (!sec) return;
       const folderKey = sec.getAttribute("data-ws-folder-key");
-      if (!folderKey || folderKey === dragPayload.key) return;
+      if (!folderKey || isPinnedConvsSectionKey(folderKey) || folderKey === dragPayload.key) return;
       const pinnedSet = new Set(gatewayOrderState.pinnedFolderIds || []);
       if (pinnedSet.has(dragPayload.key) !== pinnedSet.has(folderKey)) return;
       e.preventDefault();
@@ -688,13 +694,13 @@ function bindConversationDragAndFolderControls(listEl) {
       return;
     }
     if (dragPayload.type === "folder") {
-      const sec = e.target.closest?.(".conv-ws-folder[data-ws-folder-key]");
+      const sec = e.target.closest?.('.conv-ws-folder[data-ws-folder-key]:not([data-ws-pinned-section="1"])');
       if (!sec) return;
       const folderKey = sec.getAttribute("data-ws-folder-key");
       e.preventDefault();
       sec.classList.remove("is-drop-target");
       const fromKey = dragPayload.key;
-      if (!fromKey || !folderKey || fromKey === folderKey) {
+      if (!fromKey || !folderKey || isPinnedConvsSectionKey(fromKey) || isPinnedConvsSectionKey(folderKey) || fromKey === folderKey) {
         flushPendingListRenderAfterDrag();
         return;
       }
@@ -953,9 +959,80 @@ function attachConversationCardInteractions() {
 
 let pendingDeleteCascadeId = null;
 
+function computeDeleteCascadeImpact(targetId, trajectories) {
+  const rootId = typeof targetId === "string" ? targetId.trim() : "";
+  if (!rootId || !trajectories || typeof trajectories !== "object") {
+    return { descendantIds: [], totalCount: 0, runningCount: 0, hasSideBranches: false };
+  }
+  const childrenByParent = new Map();
+  for (const [cid, item] of Object.entries(trajectories)) {
+    if (!item || item.isSideQuestion !== true) continue;
+    const nodeId = typeof cid === "string" ? cid.trim() : "";
+    if (!nodeId || nodeId === rootId) continue;
+    const parentId = typeof item.branchParentId === "string" ? item.branchParentId.trim() : "";
+    if (!parentId) continue;
+    let bucket = childrenByParent.get(parentId);
+    if (!bucket) {
+      bucket = [];
+      childrenByParent.set(parentId, bucket);
+    }
+    bucket.push({ id: nodeId, item });
+  }
+  if (!childrenByParent.has(rootId)) {
+    return { descendantIds: [], totalCount: 0, runningCount: 0, hasSideBranches: false };
+  }
+  const visited = new Set([rootId]);
+  const queue = [rootId];
+  const descendantIds = [];
+  let runningCount = 0;
+  for (let i = 0; i < queue.length; i++) {
+    const children = childrenByParent.get(queue[i]);
+    if (!children) continue;
+    for (const child of children) {
+      if (visited.has(child.id)) continue;
+      visited.add(child.id);
+      descendantIds.push(child.id);
+      const st = child.item.status || "";
+      const rs = child.item.resolvedStatus || "";
+      if (child.item.isWorking === true || st === "CASCADE_RUN_STATUS_RUNNING" || rs === "RUNNING") {
+        runningCount += 1;
+      }
+      queue.push(child.id);
+    }
+  }
+  return {
+    descendantIds,
+    totalCount: descendantIds.length,
+    runningCount,
+    hasSideBranches: descendantIds.length > 0,
+  };
+}
+
+function formatDeleteCascadeSubtitle(impact) {
+  const tr = (s) => (typeof t === "function" ? t(s) : s);
+  if (!impact || !impact.hasSideBranches) {
+    return tr("此操作将永久删除会话记录且无法撤销。");
+  }
+  if (impact.runningCount > 0) {
+    if (impact.totalCount === 1) {
+      return tr("该会话下有 1 个正在运行的 /btw 旁路分支将被一并永久删除，且无法撤销。");
+    }
+    return tr(`该会话下有 ${impact.totalCount} 个 /btw 旁路分支（含 ${impact.runningCount} 个运行中）将被一并永久删除，且无法撤销。`);
+  }
+  if (impact.totalCount === 1) {
+    return tr("该会话下有 1 个 /btw 旁路分支将被一并永久删除，且无法撤销。");
+  }
+  return tr(`该会话下有 ${impact.totalCount} 个 /btw 旁路分支将被一并永久删除，且无法撤销。`);
+}
+
 function openDeleteActionSheet(id) {
   pendingDeleteCascadeId = id;
   const sheet = document.getElementById("actionsheet-delete");
+  const subtitleEl = document.getElementById("actionsheet-delete-subtitle");
+  if (subtitleEl) {
+    const impact = computeDeleteCascadeImpact(id, typeof currentTrajectories !== "undefined" ? currentTrajectories : null);
+    subtitleEl.textContent = formatDeleteCascadeSubtitle(impact);
+  }
   if (sheet) sheet.classList.remove("hidden");
 }
 
@@ -1085,6 +1162,10 @@ async function toggleArchiveConversation(id, archived) {
 function closeDeleteActionSheet() {
   pendingDeleteCascadeId = null;
   const sheet = document.getElementById("actionsheet-delete");
+  const subtitleEl = document.getElementById("actionsheet-delete-subtitle");
+  if (subtitleEl) {
+    subtitleEl.textContent = formatDeleteCascadeSubtitle(null);
+  }
   if (sheet) sheet.classList.add("hidden");
 }
 
@@ -1092,24 +1173,28 @@ async function confirmDeleteConversation() {
   const id = pendingDeleteCascadeId;
   closeDeleteActionSheet();
   if (!id) return;
-  if (lastReturnedCascadeId === id) {
+  const impact = computeDeleteCascadeImpact(id, currentTrajectories || {});
+  const removedIds = [id, ...impact.descendantIds];
+  if (removedIds.includes(lastReturnedCascadeId)) {
     lastReturnedCascadeId = "";
     syncReturnedConversationCard();
   }
 
-  const safeIdSel = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(id) : escapeHtml(id);
-  const wrapper = document.querySelector(`.conv-card-wrapper[data-id="${safeIdSel}"]`);
-  if (wrapper) {
-    wrapper.classList.add("deleting");
-    setTimeout(() => wrapper.remove(), 280);
-  }
+  for (const rid of removedIds) {
+    const safeIdSel = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(rid) : escapeHtml(rid);
+    const wrapper = document.querySelector(`.conv-card-wrapper[data-id="${safeIdSel}"]`);
+    if (wrapper) {
+      wrapper.classList.add("deleting");
+      setTimeout(() => wrapper.remove(), 280);
+    }
 
-  delete currentTrajectories[id];
-  delete sessionStepsCache[id];
-  PersistentStepsCache.delete(id);
-  const lruIdx = sessionStepsLRU.indexOf(id);
-  if (lruIdx !== -1) sessionStepsLRU.splice(lruIdx, 1);
-  DraftManager.clear(id);
+    delete currentTrajectories[rid];
+    delete sessionStepsCache[rid];
+    PersistentStepsCache.delete(rid);
+    const lruIdx = sessionStepsLRU.indexOf(rid);
+    if (lruIdx !== -1) sessionStepsLRU.splice(lruIdx, 1);
+    DraftManager.clear(rid);
+  }
 
   try {
     await rpc("DeleteCascadeTrajectory", { cascadeId: id });

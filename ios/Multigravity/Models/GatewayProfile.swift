@@ -306,10 +306,10 @@ public struct GatewayProfile: Codable, Identifiable, Equatable, Sendable {
     }
 
     public var defaultPlatformLabel: String {
-        switch platform?.lowercased() {
-        case "windows", "win":
+        switch ConnectionRoutePolicy.normalizedGatewayPlatform(platform) {
+        case "windows":
             return String(localized: "Windows 网关")
-        case "darwin", "macos", "mac":
+        case "darwin":
             return String(localized: "Mac 网关")
         case "linux":
             return String(localized: "Linux 网关")
@@ -855,13 +855,14 @@ public final class GatewayProfileStore {
             return false
         }
 
+        let normalizedPlatform = ConnectionRoutePolicy.normalizedGatewayPlatform(platform)
         let now = Date()
         if let idx = existingIdx {
             var updated = profiles[idx]
             if let gw = validGwId {
                 updated.gatewayId = gw
             }
-            if let plat = platform, !plat.isEmpty {
+            if let plat = normalizedPlatform {
                 updated.platform = plat
             }
             if !updated.isCustomName, let name = cleanGwName, !name.isEmpty {
@@ -906,9 +907,9 @@ public final class GatewayProfileStore {
         let useLegacyNamespace = profiles.isEmpty
         let resolvedName: String = {
             if let n = cleanGwName, !n.isEmpty { return n }
-            switch platform?.lowercased() {
-            case "windows", "win": return String(localized: "Windows 网关")
-            case "darwin", "macos", "mac": return String(localized: "Mac 网关")
+            switch normalizedPlatform {
+            case "windows": return String(localized: "Windows 网关")
+            case "darwin": return String(localized: "Mac 网关")
             case "linux": return String(localized: "Linux 网关")
             default: return String(localized: "电脑网关")
             }
@@ -920,7 +921,7 @@ public final class GatewayProfileStore {
             storageNamespace: useLegacyNamespace ? "" : newId,
             displayName: resolvedName,
             isCustomName: false,
-            platform: platform,
+            platform: normalizedPlatform,
             rawServerURL: activeURL,
             primaryCloudURL: (cloudURL != nil && !NetworkTransport.isLocalOrPrivateHost(cloudURL!)) ? cloudURL : nil,
             lanServerURL: lanURL,
@@ -974,7 +975,7 @@ public final class GatewayProfileStore {
         p.activeServerURL = settings.activeServerURL
         p.relayNodes = settings.relayNodes
         p.pinnedRelayNodeId = settings.pinnedRelayNodeId
-        p.platform = settings.gatewayPlatform
+        p.platform = ConnectionRoutePolicy.normalizedGatewayPlatform(settings.gatewayPlatform)
         p.workspaceNotes = settings.workspaceNotes
         p.cachedPermissionPreset = settings.cachedPermissionPreset
         if !p.isCustomName, p.displayName.isEmpty {
@@ -999,7 +1000,7 @@ public final class GatewayProfileStore {
             p.gatewayId = gw
             changed = true
         }
-        if let plat = platform?.trimmingCharacters(in: .whitespacesAndNewlines), !plat.isEmpty, p.platform != plat {
+        if let plat = ConnectionRoutePolicy.normalizedGatewayPlatform(platform), p.platform != plat {
             p.platform = plat
             changed = true
         }

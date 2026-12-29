@@ -310,10 +310,12 @@ func extractForkNoticeSourceID(s TrajectoryStep) string {
 }
 
 type sideAndForkStepAnalysis struct {
-	lastSideBoundaryIdx    int
-	lastForkNoticeIdx      int
-	lastForkNoticeSourceID string
-	ephemeralSideSourceIDs map[string]bool
+	lastSideBoundaryIdx     int
+	lastForkNoticeIdx       int
+	lastForkNoticeSourceID  string
+	lastForkNoticePromoted  bool
+	lastForkNoticeAfterSide bool
+	ephemeralSideSourceIDs  map[string]bool
 }
 
 func analyzeSideQuestionAndForkSteps(steps []TrajectoryStep) sideAndForkStepAnalysis {
@@ -329,9 +331,12 @@ func analyzeSideQuestionAndForkSteps(steps []TrajectoryStep) sideAndForkStepAnal
 			continue
 		}
 		if isForkNoticeStep(s) {
-			wasSide := inSideMode || isPromotedFromSideQuestionStep(s)
-			inSideMode = false
+			explicitPromoted := isPromotedFromSideQuestionStep(s)
+			wasSide := inSideMode || explicitPromoted
 			out.lastForkNoticeIdx = idx
+			out.lastForkNoticePromoted = explicitPromoted
+			out.lastForkNoticeAfterSide = inSideMode
+			inSideMode = false
 			srcID := extractForkNoticeSourceID(s)
 			out.lastForkNoticeSourceID = srcID
 			if wasSide && srcID != "" {
@@ -397,8 +402,17 @@ func resolveSideQuestionForkStepIndex(steps []TrajectoryStep, requested int) (in
 // system messages, persisted fork lineage, and in-memory tracker metadata to determine whether a
 // trajectory is an active /btw side question or a standalone forked/promoted branch.
 func extractBranchOrigin(rawResp *upstreamTrajectoryResp, steps []TrajectoryStep) *SideQuestionOrigin {
+	origin, _ := extractBranchOriginDetailed(rawResp, steps)
+	return origin
+}
+
+// extractBranchOriginDetailed returns both the resolved BranchOrigin (if any non-ephemeral parent
+// reference or side-question origin exists) and standalonePromoted=true whenever persisted fork
+// lineage or a trajectory-owned <fork_notice> proves this cascade is a standalone promoted/forked
+// conversation (even for orphan promotions whose only parent reference was the deleted side chat).
+func extractBranchOriginDetailed(rawResp *upstreamTrajectoryResp, steps []TrajectoryStep) (*SideQuestionOrigin, bool) {
 	if rawResp == nil {
-		return nil
+		return nil, false
 	}
 	cid := strings.TrimSpace(rawResp.Trajectory.CascadeID)
 	trajType := strings.TrimSpace(rawResp.Trajectory.TrajectoryType)
@@ -406,28 +420,48 @@ func extractBranchOrigin(rawResp *upstreamTrajectoryResp, steps []TrajectoryStep
 	forkRec, hasForkLineage := lookupForkLineage(cid)
 
 	maxParentRefStepIndex := -1
-	lastParentRefConvID := ""
+	maxParentRefConvID := ""
+	maxParentRefType := ""
+	parentRefTypes := make(map[string]string, len(rawResp.Trajectory.ParentReferences))
 	for _, ref := range rawResp.Trajectory.ParentReferences {
 		refConvID := strings.TrimSpace(ref.ConversationID)
 		if refConvID == "" || refConvID == cid {
 			continue
 		}
-		if ref.StepIndex > maxParentRefStepIndex {
-			maxParentRefStepIndex = ref.StepIndex
+		refType := strings.TrimSpace(ref.TrajectoryType)
+		if refType != "" {
+			parentRefTypes[refConvID] = refType
 		}
-		lastParentRefConvID = refConvID
+		if ref.StepIndex >= maxParentRefStepIndex {
+			maxParentRefStepIndex = ref.StepIndex
+			maxParentRefConvID = refConvID
+			maxParentRefType = refType
+		}
 	}
 
 	// A fork_notice proves this trajectory is a standalone forked/promoted conversation when it
 	// appears AFTER any side_question_boundary (preserving active /btw sessions branched from a
-	// previously promoted chat), and—when upstream still reports SIDE_QUESTION—belongs to THIS
-	// trajectory rather than an inherited ancestor notice.
-	isOwnForkNotice := analysis.lastForkNoticeIdx >= 0 &&
-		analysis.lastForkNoticeIdx > analysis.lastSideBoundaryIdx &&
-		(trajType != "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION" ||
-			maxParentRefStepIndex < 0 ||
-			analysis.lastForkNoticeIdx > maxParentRefStepIndex ||
-			(analysis.lastForkNoticeSourceID != "" && analysis.lastForkNoticeSourceID == lastParentRefConvID))
+	// previously promoted chat), and—when upstream still reports SIDE_QUESTION—both:
+	//   1) belongs to THIS trajectory rather than an inherited ancestor notice; and
+	//   2) carries promotion evidence (explicit promoted notice text, directly closing a preceding
+	//      side_question_boundary segment, or referencing a SIDE_QUESTION parent trajectory).
+	// Plain fork_notice steps emitted by Antigravity LS when starting a /btw side question via
+	// baseTrajectoryIdentifier.forkFrom on an earlier turn of a CASCADE parent must stay side questions.
+	isOwnForkNotice := false
+	if analysis.lastForkNoticeIdx >= 0 && analysis.lastForkNoticeIdx > analysis.lastSideBoundaryIdx {
+		if trajType != "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION" {
+			isOwnForkNotice = true
+		} else {
+			forkNoticeOwned := maxParentRefStepIndex < 0 ||
+				analysis.lastForkNoticeIdx > maxParentRefStepIndex ||
+				(analysis.lastForkNoticeSourceID != "" && analysis.lastForkNoticeSourceID == maxParentRefConvID)
+			forkNoticeProvesPromotion := analysis.lastForkNoticePromoted ||
+				analysis.lastForkNoticeAfterSide ||
+				maxParentRefType == "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION" ||
+				(analysis.lastForkNoticeSourceID != "" && parentRefTypes[analysis.lastForkNoticeSourceID] == "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION")
+			isOwnForkNotice = forkNoticeOwned && forkNoticeProvesPromotion
+		}
+	}
 
 	isStandalonePromoted := hasForkLineage || isOwnForkNotice
 	isSide := !isStandalonePromoted && (trajType == "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION" ||
@@ -481,13 +515,21 @@ func extractBranchOrigin(rawResp *upstreamTrajectoryResp, steps []TrajectoryStep
 	}
 
 	// Fallback: Antigravity LS automatically inserts a CORTEX_STEP_TYPE_SYSTEM_MESSAGE
-	// right after forkStepIndex (eventType="side_question_boundary").
-	// Only match this exact boundary (and never misclassify an explicit CASCADE trajectory or
-	// a side question that was promoted into a standalone conversation).
-	if !hasForkRef && !isStandalonePromoted && (isSide || trajType == "") && analysis.lastSideBoundaryIdx >= 0 {
-		isSide = true
-		forkStepIndex = analysis.lastSideBoundaryIdx - 1
-		hasForkRef = true
+	// right after forkStepIndex (eventType="side_question_boundary", or eventType="fork_notice"
+	// when a /btw side question was created via baseTrajectoryIdentifier.forkFrom on an earlier turn).
+	// Only match this boundary for active side questions (never an explicit CASCADE or promoted chat).
+	if !hasForkRef && !isStandalonePromoted && (isSide || trajType == "") {
+		if analysis.lastSideBoundaryIdx >= 0 {
+			isSide = true
+			forkStepIndex = analysis.lastSideBoundaryIdx - 1
+			hasForkRef = true
+		} else if isSide && analysis.lastForkNoticeIdx >= 0 {
+			forkStepIndex = analysis.lastForkNoticeIdx - 1
+			if parentID == "" && analysis.lastForkNoticeSourceID != "" && analysis.lastForkNoticeSourceID != cid {
+				parentID = analysis.lastForkNoticeSourceID
+			}
+			hasForkRef = true
+		}
 	}
 
 	// Fallback to persisted standalone fork/promotion lineage when upstream omitted non-side
@@ -499,7 +541,7 @@ func extractBranchOrigin(rawResp *upstreamTrajectoryResp, steps []TrajectoryStep
 	}
 
 	if !hasForkRef && !isSide {
-		return nil
+		return nil, isStandalonePromoted
 	}
 
 	forkTurnNumber := 0
@@ -538,7 +580,7 @@ func extractBranchOrigin(rawResp *upstreamTrajectoryResp, steps []TrajectoryStep
 		ForkStepIndex:   effectiveForkStepIndex,
 		ForkTurnNumber:  forkTurnNumber,
 		IsSideQuestion:  isSide,
-	}
+	}, isStandalonePromoted
 }
 
 func getCachedCascadeTitleAny(cascadeID string) string {
@@ -1871,6 +1913,49 @@ func (p *Proxy) collectMergedParentSideQuestions(ctx context.Context, parentID, 
 		addOne(extraEntry.CascadeID, extraEntry.Title)
 	}
 	return ids, titles
+}
+
+// collectDescendantSideQuestionIDs returns all active direct and nested /btw side-question cascade IDs
+// attached to parentID (from both the in-memory tracker and cached upstream parent annotations),
+// excluding any known standalone or non-side-question cascades.
+func (p *Proxy) collectDescendantSideQuestionIDs(parentID string) []string {
+	root := strings.TrimSpace(parentID)
+	if root == "" {
+		return nil
+	}
+	visited := map[string]bool{root: true}
+	queue := []string{root}
+	var out []string
+
+	tryAdd := func(rawID string) {
+		sid := strings.TrimSpace(rawID)
+		if sid == "" || visited[sid] || !cascadeIDRe.MatchString(sid) {
+			return
+		}
+		if isKnownStandaloneCascade(sid) {
+			return
+		}
+		if rawChild, ok := p.lookupCachedSummaryRaw(sid); ok && len(rawChild) > 0 && !isSideQuestionRawSummary(sid, rawChild) {
+			return
+		}
+		visited[sid] = true
+		out = append(out, sid)
+		queue = append(queue, sid)
+	}
+
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, entry := range defaultBtwTracker.listForParent(cur) {
+			tryAdd(entry.CascadeID)
+		}
+		if rawParent, ok := p.lookupCachedSummaryRaw(cur); ok && len(rawParent) > 0 {
+			for _, sid := range extractSideQuestionIDsFromRawSummary(rawParent) {
+				tryAdd(sid)
+			}
+		}
+	}
+	return out
 }
 
 // notifySideQuestionDeleted cleans up tracker state and refreshes the parent's stream when a side question is deleted.

@@ -27,7 +27,7 @@ import (
 // Version represents the Multigravity Gateway release version.
 // Keep in sync with android/app/build.gradle.kts (versionName); Makefile and
 // .github/workflows/release.yml override this at build time via -ldflags -X main.Version.
-var Version = "1.4.0-beta.2"
+var Version = "1.4.0-beta.9"
 
 // envDisabled reports whether an opt-out switch is explicitly turned off ("0", "false", "off", "no").
 func envDisabled(name string) bool {
@@ -82,6 +82,12 @@ func main() {
 			_, _ = io.WriteString(os.Stdout, "{}\n")
 		}
 		return
+	}
+
+	// Fast-path: internal Windows out-of-job self-restart helper (`mgy __self-restart-helper`)
+	// must run before loading gateway config, i18n, or acquiring the instance lock.
+	if len(os.Args) >= 2 && os.Args[1] == selfRestartHelperSubcommand {
+		os.Exit(runSelfRestartHelperCmd(os.Args[2:]))
 	}
 
 	// 0. Initialize CLI language early from --lang / env so even flag parse errors are localized.

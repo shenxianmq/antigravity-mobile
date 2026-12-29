@@ -51,6 +51,10 @@ public struct ChatView: View {
     @State var bubbleTextSelectionPresentation: BubbleTextSelectionPresentation? = nil
     @State var settledMessageIds: Set<String>? = nil
     @State var showAttachmentSheet = false
+    @State var schedulePromptEditorTarget: SchedulePromptPresentation? = nil
+    @State var schedulePromptQuotaReset: (date: Date, poolLabel: String)? = nil
+    @State var scheduledItemToSendNow: ScheduledPromptItem? = nil
+    @State var showSendScheduledNowConfirmAlert = false
     @State var showNavigatorSheet = false
     @State var isOverviewHubExpanded = false
     @State var showMcpSkillsSheet = false
@@ -121,6 +125,12 @@ public struct ChatView: View {
     let onStartNewConversationInCurrentWorkspace: ((ProjectItem?) -> Void)?
     let quickNewChatActions: ChatQuickNewChatActions?
     @State var initialLoadCompletedTick: Int = 0
+    /// One-way latch for this visit. Loading, cache hydration and live data can
+    /// each mount the message list for the first time.
+    @State var hasRevealedEntry = false
+    @State var keepEntryLoader = false
+    /// Delayed dim state for cached messages during slow live sync (>280ms); avoids fast-sync 0.62 opacity flashes.
+    @State var showDelayedCachedDim: Bool = false
     @State var hasAutoFocused = false
     @State var initialKeyboardLatch: Bool
     @State var hasConsumedLaunchAction = false
@@ -132,6 +142,7 @@ public struct ChatView: View {
     @State var pendingLaunchActionTask: Task<Void, Never>? = nil
     @State var shownModelTipThisVisit = false
     @State var showModelLongPressTip = false
+    @State var modelDiscoveryTooltipAnchor: CGRect = .zero
     @State var modelLongPressTipTask: Task<Void, Never>? = nil
     @State var showFavoriteModelsTip = false
     @State var favoriteModelsTipTask: Task<Void, Never>? = nil
@@ -222,10 +233,10 @@ public struct ChatView: View {
         _entryIsUnread = State(initialValue: resolvedIsUnread)
         self.restoredFromSessionStore = false
         let initialHUD = ChatScrollHUDState()
-        initialHUD.prepareForFreshVisit(bookmark: resolvedBookmark, preferUnreadReplyStart: resolvedIsUnread)
         _hasMountedScrollSession = State(initialValue: true)
-        _scrollHUD = State(initialValue: initialHUD)
         if conversation.isDraft {
+            initialHUD.prepareForFreshVisit(bookmark: resolvedBookmark, preferUnreadReplyStart: resolvedIsUnread)
+            _scrollHUD = State(initialValue: initialHUD)
             self.shouldAutoFocus = true
             _focusMessageId = State(initialValue: resolvedBookmark?.anchorMessageId)
             _initialKeyboardLatch = State(initialValue: initialLaunchAction == nil && !(AppSettings.shared.enableWeChatHoldToTalk && AppSettings.shared.wechatVoiceBarActive))
@@ -250,7 +261,8 @@ public struct ChatView: View {
                     isScheduledTask: conversation.isScheduledTask,
                     isNewConversation: isNewOrEmpty,
                     isUnread: conversation.isUnread,
-                    conversationStatus: conversation.status
+                    conversationStatus: conversation.status,
+                    expectedStepCount: conversation.stepCount
                 )
                 _hasExpandedInitialMessageWindow = State(initialValue: isNewOrEmpty)
                 _viewModel = State(initialValue: vm)
@@ -280,17 +292,26 @@ public struct ChatView: View {
                 isNewConversation: isNewOrEmpty,
                 isUnread: conversation.isUnread,
                 conversationStatus: conversation.status,
+                expectedStepCount: conversation.stepCount,
                 initialBranchOrigin: seededBranchOrigin
             )
-            let initialFocusId: String? = resolvedIsUnread
-                ? (vm.latestAgentMessageId ?? resolvedBookmark?.anchorMessageId)
-                : resolvedBookmark?.anchorMessageId
+            let staleOnEntry = vm.isEntryCacheKnownStale && !vm.messages.isEmpty
+            let initialUnreadId: String? = (!staleOnEntry && resolvedIsUnread && !vm.messages.isEmpty)
+                ? vm.latestAgentMessageId
+                : nil
+            initialHUD.prepareForFreshVisit(
+                bookmark: resolvedBookmark,
+                preferUnreadReplyStart: resolvedIsUnread,
+                hasInitialMessages: !staleOnEntry && !vm.messages.isEmpty,
+                initialUnreadAgentId: initialUnreadId
+            )
+            _scrollHUD = State(initialValue: initialHUD)
+            let initialFocusId: String? = staleOnEntry
+                ? nil
+                : (initialUnreadId ?? resolvedBookmark?.anchorMessageId)
             _focusMessageId = State(initialValue: initialFocusId)
             _hasExpandedInitialMessageWindow = State(initialValue: isNewOrEmpty)
             _viewModel = State(initialValue: vm)
-            if resolvedBookmark == nil && !resolvedIsUnread && !vm.messages.isEmpty {
-                initialHUD.entryPhase = .settlingBottom
-            }
         }
     }
 
@@ -363,7 +384,7 @@ public struct ChatView: View {
         self.onStartNewConversationInCurrentWorkspace = nil
         self.quickNewChatActions = nil
         self.shouldAutoFocus = true
-        _initialKeyboardLatch = State(initialValue: !AppSettings.shared.wechatVoiceBarActive)
+        _initialKeyboardLatch = State(initialValue: !(AppSettings.shared.enableWeChatHoldToTalk && AppSettings.shared.wechatVoiceBarActive))
         let initialHUD = ChatScrollHUDState()
         initialHUD.prepareForFreshVisit(bookmark: nil, preferUnreadReplyStart: false)
         _hasMountedScrollSession = State(initialValue: true)
@@ -453,6 +474,7 @@ public struct ChatView: View {
                                         livePermissionMode: viewModel.effectiveConversationPermissionMode,
                                         effectiveGlobalPermissionMode: viewModel.permissionState.effectiveGlobalMode,
                                         isPermissionOverridden: viewModel.isConversationPermissionOverridden,
+                                        showSandboxLabels: viewModel.permissionState.showSandboxLabels,
                                         isTurnRunning: viewModel.isRunning,
                                         isBusy: viewModel.isGuestShareBusy,
                                         onSelectCollaborate: {
@@ -615,6 +637,15 @@ public struct ChatView: View {
                 }
             }
             .overlay {
+                CoordinateSpaceAnchorView { view in
+                    modelPickerState.rootCoordinateView = view
+                    permissionPickerState.rootCoordinateView = view
+                    workflowPickerState.rootCoordinateView = view
+                    commitPickerState.rootCoordinateView = view
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .allowsHitTesting(false)
+
                 ModelSlidePickerOverlay(state: modelPickerState, isRunning: viewModel.isRunning) { modelId in
                     withAnimation(.easeInOut(duration: 0.15)) {
                         viewModel.selectModel(modelId)
@@ -732,7 +763,12 @@ public struct ChatView: View {
                     onOpenContextMention: {
                         viewModel.openMentionPicker(manual: true)
                     },
-                    onFilesPicked: { urls in viewModel.addFiles(from: urls) }
+                    onFilesPicked: { urls in viewModel.addFiles(from: urls) },
+                    canScheduleSend: !viewModel.cascadeId.isEmpty && !viewModel.isDraftConversation,
+                    scheduledCount: viewModel.scheduledMessages.count,
+                    onOpenScheduleSend: {
+                        handleOpenSchedulePrompt(editing: nil)
+                    }
                 )
                 .transition(
                     .asymmetric(
@@ -864,6 +900,7 @@ public struct ChatView: View {
             let isTurboPermission = normalizedSessionMode == "turbo"
             let runningPermSuffix = viewModel.isRunning ? String(localized: " · 下轮生效") : ""
             let globalCompact = PermissionStateResponse.compactChipLabel(forMode: viewModel.permissionState.effectiveGlobalMode)
+            let showSandbox = viewModel.permissionState.showSandboxLabels
             Menu {
                 Section(String(localized: "当前对话审核模式 (\(viewModel.conversationPermissionCompactLabel))\(runningPermSuffix)")) {
                     Button {
@@ -879,13 +916,19 @@ public struct ChatView: View {
                         markChatToolsPermissionTipSeen()
                         Task { await viewModel.updateConversationPermissionMode("strict") }
                     } label: {
-                        Label("请求审批 (沙箱)", systemImage: (hasSessionOverride && normalizedSessionMode == "strict") ? "checkmark" : "lock.shield")
+                        Label(
+                            PermissionStateResponse.localizedLabel(forMode: "strict", showSandbox: showSandbox),
+                            systemImage: (hasSessionOverride && normalizedSessionMode == "strict") ? "checkmark" : "lock.shield"
+                        )
                     }
                     Button {
                         markChatToolsPermissionTipSeen()
                         Task { await viewModel.updateConversationPermissionMode("auto") }
                     } label: {
-                        Label("智能自动 (沙箱)", systemImage: (hasSessionOverride && normalizedSessionMode == "auto") ? "checkmark" : "sparkles")
+                        Label(
+                            PermissionStateResponse.localizedLabel(forMode: "auto", showSandbox: showSandbox),
+                            systemImage: (hasSessionOverride && normalizedSessionMode == "auto") ? "checkmark" : "sparkles"
+                        )
                     }
                     Button {
                         markChatToolsPermissionTipSeen()
@@ -897,7 +940,10 @@ public struct ChatView: View {
                             showAutoPermissionConfirm = true
                         }
                     } label: {
-                        Label("全自动 (无沙箱)", systemImage: (hasSessionOverride && normalizedSessionMode == "turbo") ? "checkmark" : "bolt.shield")
+                        Label(
+                            PermissionStateResponse.localizedLabel(forMode: "turbo", showSandbox: showSandbox),
+                            systemImage: (hasSessionOverride && normalizedSessionMode == "turbo") ? "checkmark" : "bolt.shield"
+                        )
                     }
                 }
                 Divider()

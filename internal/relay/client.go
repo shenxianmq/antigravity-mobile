@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -73,10 +72,11 @@ func (c *Client) Start(ctx context.Context) error {
 		return nil
 	}
 	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
 	c.cancel = cancel
-	c.done = make(chan struct{})
+	c.done = done
 	c.running = true
-	go c.runLoop(runCtx)
+	go c.runLoop(runCtx, done)
 	return nil
 }
 
@@ -100,9 +100,11 @@ func (c *Client) Stop() {
 		_ = sess.Close()
 	}
 	if done != nil {
+		timer := time.NewTimer(3 * time.Second)
+		defer timer.Stop()
 		select {
 		case <-done:
-		case <-time.After(3 * time.Second):
+		case <-timer.C:
 		}
 	}
 }
@@ -111,8 +113,8 @@ func (c *Client) PublicURL() string { return c.cfg.PublicURL }
 func (c *Client) Subdomain() string { return c.cfg.Subdomain }
 func (c *Client) Mode() string      { return "relay_v1" }
 
-func (c *Client) runLoop(ctx context.Context) {
-	defer close(c.done)
+func (c *Client) runLoop(ctx context.Context, done chan struct{}) {
+	defer close(done)
 
 	failures := 0
 	for {
@@ -221,40 +223,7 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 }
 
 func (c *Client) pipeToLocal(ctx context.Context, stream *yamux.Stream) {
-	defer stream.Close()
-
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	localConn, err := dialer.DialContext(ctx, "tcp", c.cfg.LocalAddr)
-	if err != nil {
-		return
-	}
-	defer localConn.Close()
-	stopCancel := context.AfterFunc(ctx, func() {
-		_ = localConn.SetDeadline(time.Unix(1, 0))
-		_ = localConn.Close()
-		_ = stream.SetDeadline(time.Unix(1, 0))
-		_ = stream.Close()
-	})
-	defer stopCancel()
-
-	var wg sync.WaitGroup
-	wg.Add(2)
-
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(localConn, stream)
-		if tc, ok := localConn.(*net.TCPConn); ok {
-			_ = tc.CloseWrite()
-		}
-	}()
-
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(stream, localConn)
-		_ = stream.Close()
-	}()
-
-	wg.Wait()
+	pipeStreamToTCP(ctx, stream, c.cfg.LocalAddr)
 }
 
 func nextClientBackoff(failures int) time.Duration {

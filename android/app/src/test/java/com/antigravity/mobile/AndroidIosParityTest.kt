@@ -410,6 +410,35 @@ class AndroidIosParityTest {
                 isDesktopWorkbenchActive = true
             )
         )
+        // Never leak global shortcuts behind in-window modal / overlay (parity with iOS isShortcutBlockedByModal)
+        assertNull(
+            KeyboardShortcutPolicy.resolve(
+                action = KeyEvent.ACTION_DOWN,
+                keyCode = KeyEvent.KEYCODE_N,
+                repeatCount = 0,
+                isCtrlOrMetaPressed = true,
+                isAltPressed = false,
+                isShiftPressed = false,
+                isPaired = true,
+                isSplitLayoutActive = true,
+                isDesktopWorkbenchActive = false,
+                isBlockedByOverlay = true
+            )
+        )
+        assertNull(
+            KeyboardShortcutPolicy.resolve(
+                action = KeyEvent.ACTION_DOWN,
+                keyCode = KeyEvent.KEYCODE_F,
+                repeatCount = 0,
+                isCtrlOrMetaPressed = true,
+                isAltPressed = false,
+                isShiftPressed = false,
+                isPaired = true,
+                isSplitLayoutActive = false,
+                isDesktopWorkbenchActive = false,
+                isBlockedByOverlay = true
+            )
+        )
     }
     // endregion
 
@@ -473,6 +502,7 @@ class AndroidIosParityTest {
         val prevLocale = Locale.getDefault()
         val parityKeys = listOf(
             "悬浮快捷新建按钮",
+            "快捷新建按钮",
             "默认新建目标",
             "在此工作区新开会话",
             "轻点提示词直接发送",

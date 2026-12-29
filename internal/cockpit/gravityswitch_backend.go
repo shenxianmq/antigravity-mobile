@@ -710,6 +710,9 @@ func switchAccountViaGravitySwitch(accountID string) error {
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrSwitchOAuthUnavailable, err)
 	}
+	if err := preSwitchLaunchCheckFn(); err != nil {
+		return fmt.Errorf("relaunch pre-flight check: %w", err)
+	}
 
 	// Best-effort snapshot of the previous active account's credentials so we can roll back
 	// cleanly if relaunch or post-switch login verification fails (mirroring GravitySwitch Session.swift).

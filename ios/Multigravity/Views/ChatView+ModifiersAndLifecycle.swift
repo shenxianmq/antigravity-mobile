@@ -72,11 +72,14 @@ extension ChatView {
                 viewModel.inputText = merged
                 viewModel.focusInputTrigger &+= 1
             }
-            .onChange(of: viewModel.cascadeId) { oldId, _ in
+            .onChange(of: viewModel.cascadeId) { oldId, newId in
                 showSharedBranchContext = false
                 showPromoteSideQuestionDialog = false
                 pendingExternalLink = nil
                 expandedComposerState.dismiss(animated: false)
+                if isViewAppeared && !viewModel.isSideQuestionSession {
+                    ActivityManager.shared.setViewedConversation(sessionKey: sessionKey, cascadeId: newId)
+                }
                 if !oldId.isEmpty {
                     RoamingDraftSyncManager.shared.flushDraftNow(localKey: oldId)
                 }
@@ -219,9 +222,9 @@ extension ChatView {
     var modelChipDiscoveryTooltipOverlay: some View {
         if (showModelLongPressTip || showFavoriteModelsTip),
            !modelPickerState.isPresented,
-           modelPickerState.anchorRect.width > 0 {
+           modelDiscoveryTooltipAnchor.width > 0 {
             let containerW: CGFloat = modelPickerState.containerSize.width > 0 ? modelPickerState.containerSize.width : 390
-            let anchor = modelPickerState.anchorRect
+            let anchor = modelDiscoveryTooltipAnchor
             if anchor.minX >= -4 && anchor.maxX <= containerW + 4 {
                 let isLongPress = showModelLongPressTip
                 let maxBubbleW: CGFloat = min(280, max(180, containerW - 24))
@@ -270,12 +273,6 @@ extension ChatView {
                 if presented {
                     markModelLongPressTipSeen()
                     dismissFavoriteModelsTip()
-                }
-            }
-            .onChange(of: modelPickerState.anchorRect.width > 0) { _, hasAnchor in
-                if hasAnchor {
-                    scheduleModelLongPressTipIfNeeded()
-                    scheduleFavoriteModelsTipIfNeeded()
                 }
             }
             .onChange(of: ModelCatalogStore.shared.catalog?.isLive ?? false) { _, isLive in
@@ -357,8 +354,53 @@ extension ChatView {
                     onOpenDocumentScanner: {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { handleDocumentScannerAction() }
                     },
-                    onFilesPicked: { urls in viewModel.addFiles(from: urls) }
+                    onFilesPicked: { urls in viewModel.addFiles(from: urls) },
+                    canScheduleSend: !viewModel.cascadeId.isEmpty && !viewModel.isDraftConversation,
+                    onOpenScheduleSend: {
+                        handleOpenSchedulePrompt(editing: nil)
+                    }
                 )
+            }
+            .fullScreenCover(item: $schedulePromptEditorTarget) { target in
+                SchedulePromptFullScreenView(
+                    presentation: target,
+                    existingItems: viewModel.scheduledMessages,
+                    quotaResetInfo: schedulePromptQuotaReset,
+                    onConfirm: { text, deliverDate, triggerKind, modelID, modelName in
+                        if let editing = target.editingItem {
+                            return await viewModel.updateScheduledPrompt(
+                                id: editing.id,
+                                text: text,
+                                deliverAt: deliverDate,
+                                triggerKind: triggerKind,
+                                modelID: modelID,
+                                modelDisplayName: modelName
+                            )
+                        } else {
+                            return await viewModel.schedulePrompt(
+                                text: text,
+                                deliverAt: deliverDate,
+                                triggerKind: triggerKind,
+                                modelID: modelID,
+                                modelDisplayName: modelName,
+                                fromComposerDraft: true
+                            )
+                        }
+                    }
+                )
+            }
+            .alert(String(localized: "立即发送定时指令？"), isPresented: $showSendScheduledNowConfirmAlert) {
+                Button(String(localized: "取消"), role: .cancel) {
+                    scheduledItemToSendNow = nil
+                }
+                Button(String(localized: "立即发送")) {
+                    if let item = scheduledItemToSendNow {
+                        scheduledItemToSendNow = nil
+                        Task { await viewModel.sendScheduledPromptNow(item) }
+                    }
+                }
+            } message: {
+                Text(String(localized: "当前对话仍有任务运行中，立即发送将直接投递该定时指令。"))
             }
             .alert("无法添加文件", isPresented: isAttachmentNoticePresented) {
                 Button("好", role: .cancel) {}
@@ -877,6 +919,9 @@ extension ChatView {
                 PushNotificationManager.shared.clearDeliveredNotifications(for: viewModel.cascadeId, approvalOnly: true)
             }
             if isViewAppeared {
+                if !viewModel.isSideQuestionSession {
+                    ActivityManager.shared.setViewedConversation(sessionKey: sessionKey, cascadeId: viewModel.cascadeId)
+                }
                 syncConversationReadStateUpstream()
             }
             viewModel.restoreDraftsIfNeeded()
@@ -987,6 +1032,9 @@ extension ChatView {
         }
         if !viewModel.cascadeId.isEmpty {
             PushNotificationManager.shared.clearDeliveredNotifications(for: viewModel.cascadeId)
+            if !viewModel.isSideQuestionSession {
+                ActivityManager.shared.setViewedConversation(sessionKey: sessionKey, cascadeId: viewModel.cascadeId)
+            }
         }
         if preserveScrollOnReturn {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { preserveScrollOnReturn = false }
@@ -1100,7 +1148,7 @@ extension ChatView {
         modelLongPressTipTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 600_000_000)
             let containerW = modelPickerState.containerSize.width > 0 ? modelPickerState.containerSize.width : 390
-            let anchor = modelPickerState.anchorRect
+            let anchor = modelPickerState.currentAnchorRectInRoot()
             guard !Task.isCancelled,
                   isViewAppeared,
                   !AppSettings.shared.isDemoMode,
@@ -1114,6 +1162,7 @@ extension ChatView {
                 return
             }
             shownModelTipThisVisit = true
+            modelDiscoveryTooltipAnchor = anchor
             DiscoveryTooltipStore.shared.markModelLongPressUsed()
             withAnimation(.spring(response: 0.38, dampingFraction: 0.75)) {
                 showModelLongPressTip = true
@@ -1183,7 +1232,7 @@ extension ChatView {
                 return
             }
             let containerW = modelPickerState.containerSize.width > 0 ? modelPickerState.containerSize.width : 390
-            let anchor = modelPickerState.anchorRect
+            let anchor = modelPickerState.currentAnchorRectInRoot()
             guard !Task.isCancelled,
                   isViewAppeared,
                   !AppSettings.shared.isDemoMode,
@@ -1207,6 +1256,7 @@ extension ChatView {
                 return
             }
             shownModelTipThisVisit = true
+            modelDiscoveryTooltipAnchor = anchor
             DiscoveryTooltipStore.shared.markFavoriteModelsSettingUsed()
             DiscoveryTooltipStore.shared.markChatTipShownThisSession()
             withAnimation(.spring(response: 0.38, dampingFraction: 0.75)) {
@@ -1395,6 +1445,7 @@ extension ChatView {
     }
 
     func handleViewDisappear() {
+        ActivityManager.shared.clearViewedConversation(sessionKey: sessionKey)
         let isStillActiveHUD = sessionStore.isActiveScrollHUD(scrollHUD, for: sessionKey)
         // 离开前再同步采集一次当前阅读锚点（滚动停稳时已实时更新，此处仅在仍为当前活跃 HUD 且底层 UIScrollView 仍挂载时补采）。
         if isStillActiveHUD {

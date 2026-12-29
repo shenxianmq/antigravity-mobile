@@ -121,6 +121,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -222,6 +223,9 @@ import com.antigravity.mobile.ui.viewmodel.retryLoadMessages
 import com.antigravity.mobile.ui.viewmodel.saveDraftFor
 import com.antigravity.mobile.ui.viewmodel.sendAllQueuedMergedNow
 import com.antigravity.mobile.ui.viewmodel.sendQueuedMessageNow
+import com.antigravity.mobile.ui.viewmodel.deleteScheduledPrompt
+import com.antigravity.mobile.ui.viewmodel.resolveScheduledMediaUrl
+import com.antigravity.mobile.ui.viewmodel.sendScheduledPromptNow
 import com.antigravity.mobile.ui.viewmodel.skipInteraction
 import com.antigravity.mobile.ui.viewmodel.stopSubagent
 import com.antigravity.mobile.ui.viewmodel.stopTask
@@ -270,6 +274,7 @@ internal fun ColumnScope.ChatScreenBottomControls(
             val hasFloatingCards = hasInlineError ||
                     showBottomTasksCard ||
                     showBottomSubagentsCard ||
+                    uiState.scheduledMessages.isNotEmpty() ||
                     uiState.queuedMessages.isNotEmpty() ||
                     uiState.pendingInteraction != null ||
                     isRecordingAudio ||
@@ -293,6 +298,8 @@ internal fun ColumnScope.ChatScreenBottomControls(
                             onRetry = if (uiState.failedDocumentDownload != null) {
                                 { viewModel.retryFailedDocumentDownload() }
                             } else null,
+                            isTrajectoryError = uiState.isActiveErrorFromTrajectory,
+                            trajectoryErrorKind = if (uiState.isActiveErrorFromTrajectory) uiState.trajectoryErrorKind else null,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -361,6 +368,33 @@ internal fun ColumnScope.ChatScreenBottomControls(
                             canStop = compat.isAvailable(com.antigravity.mobile.data.model.GatewayFeature.SUBAGENTS),
                             onOpen = openSubagent,
                             onStop = { viewModel.stopSubagent(it.conversationId) },
+                            onToggleExpand = { isExpanded ->
+                                handleFloatingCardToggle(isExpanded)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    if (uiState.scheduledMessages.isNotEmpty()) {
+                        ScheduledMessagesCard(
+                            items = uiState.scheduledMessages,
+                            onSendNow = { item ->
+                                dismissKeyboard()
+                                viewModel.sendScheduledPromptNow(item) { msg -> phase3Notice = msg }
+                            },
+                            onEdit = { item ->
+                                dismissKeyboard()
+                                editingScheduledPrompt = item
+                                showSchedulePromptDialog = true
+                            },
+                            onDelete = { item ->
+                                viewModel.deleteScheduledPrompt(item) { msg -> phase3Notice = msg }
+                            },
+                            resolveImageUrl = { raw -> viewModel.resolveScheduledMediaUrl(raw, thumb = true) },
+                            hasActiveQueuedMessages = uiState.queuedMessages.isNotEmpty(),
+                            graceWindowSec = uiState.scheduledGraceWindowSec,
+                            isInputFocused = isInputFocused || isImeVisible,
+                            cascadeId = uiState.cascadeId.ifBlank { cascadeId },
                             onToggleExpand = { isExpanded ->
                                 handleFloatingCardToggle(isExpanded)
                             },
@@ -563,6 +597,7 @@ internal fun ColumnScope.ChatScreenBottomControls(
                             ).collectAsState()
                             QuickActionChips(
                                 activeModel = uiState.activeModel,
+                                isAnimatingModelChip = uiState.isRunning || uiState.isAwaitingResponse,
                                 onToggleModel = {
                                     permissionSlidePickerState.dismiss()
                                     workflowSlidePickerState.dismiss()
@@ -667,6 +702,7 @@ internal fun ColumnScope.ChatScreenBottomControls(
                                 effectivePermissionMode = uiState.effectiveConversationPermissionMode,
                                 isPermissionOverridden = uiState.isConversationPermissionOverridden,
                                 globalPermissionMode = uiState.permissionState.effectiveGlobalMode,
+                                showPermissionSandboxLabels = uiState.permissionState.showSandboxLabels,
                                 permissionSlidePickerState = permissionSlidePickerState,
                                 onSelectPermissionMode = { chosen ->
                                     showToolsPermissionTip = false
@@ -1382,7 +1418,7 @@ internal fun ColumnScope.ChatScreenBottomControls(
                                         } else {
                                             newValue
                                         }
-                                        composerState.fieldValue = expandedValue
+                                        composerState.updateFieldValue(expandedValue)
                                         if (expandedValue.text != inputText) {
                                             viewModel.onInputTextChanged(expandedValue.text)
                                         }
@@ -1394,6 +1430,12 @@ internal fun ColumnScope.ChatScreenBottomControls(
                                             if (focusState.isFocused != isInputFocused) {
                                                 isInputFocused = focusState.isFocused
                                             }
+                                        }
+                                        .onPreviewKeyEvent { keyEvent ->
+                                            handleComposerPreviewKeyEvent(
+                                                keyEvent = keyEvent,
+                                                fromExpandedOverlay = false
+                                            )
                                         }
                                         .heightIn(min = 44.dp),
                                     textStyle = TextStyle(
@@ -1410,10 +1452,10 @@ internal fun ColumnScope.ChatScreenBottomControls(
                                     },
                                     keyboardActions = KeyboardActions(
                                         onSend = {
-                                            if (inputText.isNotBlank() || uiState.selectedImages.isNotEmpty() || uiState.selectedFiles.isNotEmpty() || uiState.selectedSlashCommands.isNotEmpty() || uiState.selectedContextItems.isNotEmpty()) {
-                                                dismissKeyboard()
-                                                viewModel.sendCurrentMessage()
-                                            }
+                                            dispatchComposerSend(
+                                                deliveryOverride = SendDeliveryOverride.AUTO,
+                                                collapseExpandedOnSend = false
+                                            )
                                         }
                                     ),
                                     decorationBox = { innerTextField ->
@@ -1745,90 +1787,8 @@ internal fun ColumnScope.ChatScreenBottomControls(
                                         // Send button: 44.dp circle, short tap follows default strategy,
                                         // long-press (~380ms) sends with opposite strategy when busy/queued.
                                         val isEnabled = hasSendableDraft && !hasUnuploadedFiles
-                                        val isBtwDraft = run {
-                                            val slashCmds = uiState.selectedSlashCommands
-                                            (slashCmds.size == 1 && slashCmds[0].name.equals("btw", ignoreCase = true)) ||
-                                                (slashCmds.isEmpty() && com.antigravity.mobile.data.model.SlashCommandFilter.parseTypedBtw(inputText.trim()) != null)
-                                        }
-                                        val isBusyOrQueued = isActivelyRunning || uiState.queuedMessages.isNotEmpty()
-                                        val isDraftCid = uiState.cascadeId.isBlank() || uiState.cascadeId.startsWith("local_draft_") || uiState.cascadeId.startsWith("draft_")
-                                        val canAlternateSend = isEnabled && isBusyOrQueued && !isDraftCid && !isBtwDraft
+                                        val canAlternateSend = canAlternateSendDraft(inputText, isActivelyRunning)
                                         val alternateTargetsImmediate = !isImmediateDeliveryStrategy
-                                        val triggerSendWithOverride: (SendDeliveryOverride) -> Unit = { deliveryOverride ->
-                                            val performSend: (String) -> Unit = { effectiveText ->
-                                                val trimmedSend = effectiveText.trim()
-                                                val slashCmds = uiState.selectedSlashCommands
-                                                val isSlashBtw = slashCmds.size == 1 && slashCmds[0].name.equals("btw", ignoreCase = true)
-                                                val parsedTypedBtw = if (slashCmds.isEmpty()) com.antigravity.mobile.data.model.SlashCommandFilter.parseTypedBtw(trimmedSend) else null
-                                                if (isSlashBtw || parsedTypedBtw != null) {
-                                                    val q = if (isSlashBtw) trimmedSend else (parsedTypedBtw ?: "")
-                                                    val hasExtras = uiState.selectedImages.isNotEmpty() || uiState.selectedFiles.isNotEmpty() || uiState.selectedContextItems.isNotEmpty()
-                                                    val cid = uiState.cascadeId
-                                                    val isDraftCidNow = cid.isBlank() || cid.startsWith("local_draft_") || cid.startsWith("draft_")
-                                                    if (!viewModel.checkFilesReadyForBtw()) {
-                                                        // attachmentNotice already updated; keep draft intact
-                                                    } else if ((q.isNotEmpty() || hasExtras) && !isDraftCidNow) {
-                                                        dismissKeyboard()
-                                                        composerState.stayInTextEditor = false
-                                                        composerState.suppressDraftTextBox = false
-                                                        val snap = viewModel.consumeDraftForBtw(effectiveText)
-                                                        coroutineScope.launch {
-                                                            val ok = viewModel.startBtwAndOpen(
-                                                                question = q,
-                                                                images = snap.images,
-                                                                files = snap.files,
-                                                                contextItems = snap.contextItems
-                                                            ) { newId, newTitle ->
-                                                                openChildConversation(newId, newTitle)
-                                                            }
-                                                            if (!ok) viewModel.restoreDraftForBtw(snap)
-                                                        }
-                                                    } else {
-                                                        dismissKeyboard()
-                                                        composerState.stayInTextEditor = false
-                                                        composerState.suppressDraftTextBox = false
-                                                        if (!hasExtras) {
-                                                            viewModel.onInputTextChanged("")
-                                                            viewModel.clearSlashCommands()
-                                                        }
-                                                        btwAnchorStepIndex = null
-                                                        btwAnchorPreview = null
-                                                        btwSelectedQuote = null
-                                                        showBtwSheet = true
-                                                    }
-                                                } else {
-                                                    val hasActiveBgWork = uiState.runningTasks.hasBlockingTasks || uiState.subagents.any { it.isRunning }
-                                                    if (deliveryOverride == SendDeliveryOverride.IMMEDIATE && hasActiveBgWork && !isDraftCid) {
-                                                        queuedItemToSendNow = null
-                                                        pendingSendAllMergedConfirm = false
-                                                        pendingForceImmediateDraftConfirm = true
-                                                        showSendQueuedNowConfirmDialog = true
-                                                    } else {
-                                                        dismissKeyboard()
-                                                        composerState.stayInTextEditor = false
-                                                        composerState.suppressDraftTextBox = false
-                                                        viewModel.sendCurrentMessage(deliveryOverride = deliveryOverride)
-                                                    }
-                                                }
-                                            }
-                                            if (isDictating || isDictationFinalizing) {
-                                                coroutineScope.launch {
-                                                    val result = dictationManager.stopAndFlushResult(timeoutMs = 15_000L)
-                                                    val currentDraft = viewModel.inputText.value
-                                                    val finalDraft = if (result.userEditedManually) {
-                                                        currentDraft
-                                                    } else {
-                                                        result.text.ifBlank { currentDraft }
-                                                    }
-                                                    if (finalDraft != currentDraft) {
-                                                        viewModel.onInputTextChanged(finalDraft)
-                                                    }
-                                                    performSend(finalDraft)
-                                                }
-                                            } else {
-                                                performSend(inputText)
-                                            }
-                                        }
                                         SendHoldCircleButton(
                                             diameter = 44.dp,
                                             iconSize = 19.dp,
@@ -1837,13 +1797,17 @@ internal fun ColumnScope.ChatScreenBottomControls(
                                             alternateTargetsImmediate = alternateTargetsImmediate,
                                             colors = colors,
                                             onTapSend = {
-                                                triggerSendWithOverride(SendDeliveryOverride.AUTO)
+                                                dispatchComposerSend(
+                                                    deliveryOverride = SendDeliveryOverride.AUTO,
+                                                    collapseExpandedOnSend = false
+                                                )
                                             },
                                             onLongPressAlternateSend = {
                                                 haptic.medium()
-                                                triggerSendWithOverride(
-                                                    if (alternateTargetsImmediate) SendDeliveryOverride.IMMEDIATE
-                                                    else SendDeliveryOverride.QUEUE
+                                                dispatchComposerSend(
+                                                    deliveryOverride = if (alternateTargetsImmediate) SendDeliveryOverride.IMMEDIATE
+                                                    else SendDeliveryOverride.QUEUE,
+                                                    collapseExpandedOnSend = false
                                                 )
                                             }
                                         )

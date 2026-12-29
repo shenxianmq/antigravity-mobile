@@ -150,6 +150,8 @@ type Notifier struct {
 	hubLiveUpdate         func(details *proxy.TrajectoryDetails)
 	hubExistingLiveUpdate func(details *proxy.TrajectoryDetails)
 	hubLiveEnd            func(cascadeID, title, state string, totalSteps int)
+	hubLiveEndImmediate   func(cascadeID, title, state string, totalSteps int)
+	hubCascadeRead        func(cascadeID string, readAt time.Time)
 	webAlertSink       func(kind, cascadeID, title, body string)
 	upstreamIsCLI      func() bool
 	upstreamAppID      func() proxy.DesktopAppIdentity
@@ -947,6 +949,40 @@ func (n *Notifier) SetHubExistingLiveUpdateHook(fn func(details *proxy.Trajector
 	n.mu.Unlock()
 }
 
+// SetHubLiveEndImmediateHook registers an optional upstream Hub relay callback for
+// immediate Live Activity termination (e.g. archive, proceed dismiss, or stop) so the Hub
+// bypasses completed retention and ends the card immediately.
+func (n *Notifier) SetHubLiveEndImmediateHook(fn func(cascadeID, title, state string, totalSteps int)) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	n.hubLiveEndImmediate = fn
+	n.mu.Unlock()
+}
+
+// SetHubCascadeReadHook registers an optional upstream Hub relay callback invoked when a
+// conversation is marked read on this node so the Hub can dismiss any retained completed
+// Live Activity immediately.
+func (n *Notifier) SetHubCascadeReadHook(fn func(cascadeID string, readAt time.Time)) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	n.hubCascadeRead = fn
+	n.mu.Unlock()
+}
+
+// HasHubCascadeReadHook reports whether a node-to-Hub read-sync hook is attached.
+func (n *Notifier) HasHubCascadeReadHook() bool {
+	if n == nil {
+		return false
+	}
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	return n.hubCascadeRead != nil
+}
+
 // SetTrajectoryAlertGuard registers an optional callback (wired by Watcher) that suppresses
 // stale/already-notified approval alerts and Live Activity Push-to-Start on direct
 // OnTrajectoryUpdate calls (WebSocket stream / polling) without affecting standalone Notifier tests.
@@ -1032,13 +1068,16 @@ func (n *Notifier) EmitLiveEndImmediate(ctx context.Context, cascadeID, title, s
 	}
 	n.mu.RLock()
 	la := n.liveActivity
+	immHook := n.hubLiveEndImmediate
 	hook := n.hubLiveEnd
 	n.mu.RUnlock()
 	if la != nil && la.HasStateForCascade(cascadeID) {
 		la.EndSessionImmediate(ctx, cascadeID, title, state, totalSteps)
 	}
 	n.dispatchFCMLiveEnd(ctx, cascadeID, state, totalSteps)
-	if hook != nil {
+	if immHook != nil {
+		immHook(cascadeID, title, state, totalSteps)
+	} else if hook != nil {
 		hook(cascadeID, title, state, totalSteps)
 	}
 }
@@ -1515,7 +1554,9 @@ func emitWebAlertIfNeeded(webSink func(kind, cascadeID, title, body string), pay
 
 func (n *Notifier) dispatchSideChannelsOnly(ctx context.Context, payload PushPayload) {
 	prepared, _, relaySender, webSink, _ := n.preparePayloadForDispatch(payload)
-	emitWebAlertIfNeeded(webSink, prepared)
+	if quietSuppressed, _ := n.shouldSuppressForQuietHours(prepared); !quietSuppressed {
+		emitWebAlertIfNeeded(webSink, prepared)
+	}
 	if relaySender != nil {
 		if err := relaySender.Send(ctx, prepared); err != nil {
 			slog.Warn("[Notifier] Hub relay forward failed during deferred approval", "cascade_id", shortID(prepared.CascadeID), "err", err)
@@ -1748,7 +1789,7 @@ func pendingInteractionDedupKey(cascadeID string, pi *proxy.PendingInteraction) 
 }
 
 func (n *Notifier) NotifyAction(cascadeID, title string, pi *proxy.PendingInteraction) error {
-	if !n.IsEnabled() || pi == nil || proxy.IsCascadeMuted(cascadeID) {
+	if !n.IsEnabled() || !n.AlertPreferences().TaskApproval || pi == nil || proxy.IsCascadeMuted(cascadeID) {
 		return nil
 	}
 
@@ -1965,7 +2006,7 @@ func (n *Notifier) NotifyAction(cascadeID, title string, pi *proxy.PendingIntera
 
 // NotifyProceed sends an alert when an implementation plan has completed and waits for Proceed.
 func (n *Notifier) NotifyProceed(cascadeID, title string, totalSteps int) error {
-	if !n.IsEnabled() || proxy.IsCascadeMuted(cascadeID) {
+	if !n.IsEnabled() || !n.AlertPreferences().TaskApproval || proxy.IsCascadeMuted(cascadeID) {
 		return nil
 	}
 
@@ -2179,7 +2220,7 @@ func (n *Notifier) notifyCompletedWithPreview(cascadeID, title string, totalStep
 
 // NotifyFailed sends a notification when a cascade fails or terminates abnormally.
 func (n *Notifier) NotifyFailed(cascadeID, title string, totalSteps int) error {
-	if !n.IsEnabled() || !n.AlertPreferences().TaskCompletion || proxy.IsCascadeMuted(cascadeID) {
+	if !n.IsEnabled() || !n.AlertPreferences().TaskError || proxy.IsCascadeMuted(cascadeID) {
 		return nil
 	}
 
@@ -2229,6 +2270,68 @@ func (n *Notifier) NotifyFailed(cascadeID, title string, totalSteps int) error {
 		return err
 	}
 	return nil
+}
+
+// OnScheduledPromptError implements proxy.ScheduledPromptErrorSink to deliver a single
+// deduplicated push alert when a gateway-scheduled prompt is missed or fails to dispatch.
+func (n *Notifier) OnScheduledPromptError(cascadeID, title, itemID, errorKind, errorCode, errorMessage string, deliverAtMs int64) {
+	if !n.IsEnabled() || !n.AlertPreferences().TaskError || proxy.IsCascadeMuted(cascadeID) {
+		return
+	}
+	dedupKey := fmt.Sprintf("sched_err:%s:%s:%s", cascadeID, itemID, errorKind)
+	if !n.dedup.TryNotify(dedupKey, 24*time.Hour) {
+		return
+	}
+
+	redacted := n.Redacted()
+	buildCopy := func(lang string) (string, string) {
+		if redacted {
+			return msgTitleFailedFor(lang), msgRedactedFailedBodyFor(lang)
+		}
+		displayTitle := strings.TrimSpace(title)
+		if displayTitle == "" || displayTitle == MsgUntitledSession {
+			displayTitle = msgDefaultTaskFor(lang)
+		}
+		var heading string
+		if errorKind == proxy.ScheduledStatusMissed {
+			heading = msgTitleScheduledMissedFor(lang)
+		} else {
+			heading = msgTitleScheduledFailedFor(lang)
+		}
+		body := strings.TrimSpace(proxy.FormatScheduledErrorSummary(lang, errorKind, errorCode, errorMessage, deliverAtMs))
+		if body == "" {
+			body = displayTitle
+		} else if !strings.Contains(body, displayTitle) {
+			body = fmt.Sprintf("%s · %s", displayTitle, body)
+		}
+		return heading, body
+	}
+
+	notifTitle, notifBody := buildCopy("")
+	sessionTitle := ""
+	if clean := SanitizePushText(strings.TrimSpace(title)); clean != "" && clean != MsgUntitledSession {
+		sessionTitle = truncateString(clean, 80)
+	}
+	payload := PushPayload{
+		Title:     notifTitle,
+		Body:      notifBody,
+		Icon:      n.cfg.IconURL,
+		Group:     n.cfg.Group,
+		URL:       fmt.Sprintf("antigravity://cascade/%s", cascadeID),
+		Level:     "timeSensitive",
+		Sound:     "failure",
+		Category:  "antigravity_error",
+		CascadeID: cascadeID,
+		Meta: sanitizePushMeta(&PushMeta{
+			EventType:    "error",
+			SessionTitle: sessionTitle,
+			ActionLabel:  errorKind,
+		}, redacted),
+		Localize: buildCopy,
+	}
+	if err := n.sendToAll(context.Background(), payload); err != nil {
+		n.dedup.Remove(dedupKey)
+	}
 }
 
 // NotifyCockpitAlert sends a notification when Cockpit Tools fails to respond after launch retries.
@@ -3025,6 +3128,31 @@ func (n *Notifier) OnCascadeAlertCleared(cascadeID, dismissKey, finalStatus stri
 		finalStatus = "COMPLETED"
 	}
 	n.EmitLiveEndImmediate(context.Background(), cascadeID, "", finalStatus, 0)
+}
+
+// OnCascadeRead implements proxy.CascadeReadSyncSink to immediately dismiss any retained
+// COMPLETED/FAILED Live Activity when the conversation is opened/read on another device.
+// Active/running Live Activities are untouched.
+func (n *Notifier) OnCascadeRead(cascadeID string, readAt time.Time) {
+	if n == nil {
+		return
+	}
+	cascadeID = strings.TrimSpace(cascadeID)
+	if cascadeID == "" {
+		return
+	}
+	n.mu.RLock()
+	la := n.liveActivity
+	readHook := n.hubCascadeRead
+	n.mu.RUnlock()
+	if la != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		la.DismissRetainedSession(ctx, cascadeID, readAt)
+		cancel()
+	}
+	if readHook != nil {
+		readHook(cascadeID, readAt)
+	}
 }
 
 func truncateString(s string, maxLen int) string {

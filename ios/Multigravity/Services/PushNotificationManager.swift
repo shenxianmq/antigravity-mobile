@@ -8,7 +8,9 @@ import UIKit
 import UserNotifications
 
 public struct GatewayAlertPreferences: Codable, Equatable, Sendable {
+    public var taskApproval: Bool
     public var taskCompletion: Bool
+    public var taskError: Bool
     public var taskStall: Bool
     public var cacheMiss: Bool
     public var cacheMissMode: String
@@ -20,6 +22,8 @@ public struct GatewayAlertPreferences: Codable, Equatable, Sendable {
     public var desktopIdleSeconds: Int
     public var desktopActiveMuteApprovals: Bool
     public var desktopApprovalDelaySeconds: Int
+    public var supportsTaskApproval: Bool
+    public var supportsTaskError: Bool
     public var supportsDesktopActiveMute: Bool
     public var supportsDesktopApprovalDelay: Bool
     public var desktopPresenceSupported: Bool
@@ -34,7 +38,9 @@ public struct GatewayAlertPreferences: Codable, Equatable, Sendable {
     public var supportsQuietHours: Bool
 
     public static let defaultValue = GatewayAlertPreferences(
+        taskApproval: true,
         taskCompletion: true,
+        taskError: true,
         taskStall: true,
         cacheMiss: true,
         cacheMissMode: "shadow",
@@ -46,6 +52,8 @@ public struct GatewayAlertPreferences: Codable, Equatable, Sendable {
         desktopIdleSeconds: 60,
         desktopActiveMuteApprovals: false,
         desktopApprovalDelaySeconds: 30,
+        supportsTaskApproval: true,
+        supportsTaskError: true,
         supportsDesktopActiveMute: true,
         supportsDesktopApprovalDelay: true,
         desktopPresenceSupported: true,
@@ -65,11 +73,21 @@ public struct GatewayAlertPreferences: Codable, Equatable, Sendable {
     }
 
     public var visibleTotalCount: Int {
-        isCacheMissLive ? 6 : 5
+        var total = 5
+        if supportsTaskApproval { total += 1 }
+        if supportsTaskError { total += 1 }
+        if isCacheMissLive { total += 1 }
+        return total
     }
 
     public var enabledCount: Int {
         var flags = [taskCompletion, taskStall, quotaLow, quotaBonusReset, quotaAnomaly]
+        if supportsTaskApproval {
+            flags.append(taskApproval)
+        }
+        if supportsTaskError {
+            flags.append(taskError)
+        }
         if isCacheMissLive {
             flags.append(cacheMiss)
         }
@@ -78,7 +96,9 @@ public struct GatewayAlertPreferences: Codable, Equatable, Sendable {
 
     public mutating func apply(key: String, value: Bool) {
         switch key {
+        case "task_approval": taskApproval = value
         case "task_completion": taskCompletion = value
+        case "task_error": taskError = value
         case "task_stall": taskStall = value
         case "cache_miss": cacheMiss = value
         case "quota_low": quotaLow = value
@@ -100,7 +120,9 @@ public struct GatewayAlertPreferences: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
+        case taskApproval = "task_approval"
         case taskCompletion = "task_completion"
+        case taskError = "task_error"
         case taskStall = "task_stall"
         case cacheMiss = "cache_miss"
         case cacheMissMode = "cache_miss_mode"
@@ -123,7 +145,9 @@ public struct GatewayAlertPreferences: Codable, Equatable, Sendable {
     }
 
     public init(
+        taskApproval: Bool = true,
         taskCompletion: Bool,
+        taskError: Bool = true,
         taskStall: Bool,
         cacheMiss: Bool,
         cacheMissMode: String = "shadow",
@@ -135,6 +159,8 @@ public struct GatewayAlertPreferences: Codable, Equatable, Sendable {
         desktopIdleSeconds: Int = 60,
         desktopActiveMuteApprovals: Bool = false,
         desktopApprovalDelaySeconds: Int = 30,
+        supportsTaskApproval: Bool = true,
+        supportsTaskError: Bool = true,
         supportsDesktopActiveMute: Bool = true,
         supportsDesktopApprovalDelay: Bool = true,
         desktopPresenceSupported: Bool = true,
@@ -148,7 +174,9 @@ public struct GatewayAlertPreferences: Codable, Equatable, Sendable {
         quietHoursTZ: String = "",
         supportsQuietHours: Bool = true
     ) {
+        self.taskApproval = taskApproval
         self.taskCompletion = taskCompletion
+        self.taskError = taskError
         self.taskStall = taskStall
         self.cacheMiss = cacheMiss
         self.cacheMissMode = cacheMissMode
@@ -160,6 +188,8 @@ public struct GatewayAlertPreferences: Codable, Equatable, Sendable {
         self.desktopIdleSeconds = desktopIdleSeconds
         self.desktopActiveMuteApprovals = desktopActiveMuteApprovals
         self.desktopApprovalDelaySeconds = desktopApprovalDelaySeconds
+        self.supportsTaskApproval = supportsTaskApproval
+        self.supportsTaskError = supportsTaskError
         self.supportsDesktopActiveMute = supportsDesktopActiveMute
         self.supportsDesktopApprovalDelay = supportsDesktopApprovalDelay
         self.desktopPresenceSupported = desktopPresenceSupported
@@ -176,7 +206,13 @@ public struct GatewayAlertPreferences: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let hasTaskApprovalKey = c.contains(.taskApproval)
+        let hasTaskErrorKey = c.contains(.taskError)
+        self.supportsTaskApproval = hasTaskApprovalKey
+        self.supportsTaskError = hasTaskErrorKey
+        self.taskApproval = try c.decodeIfPresent(Bool.self, forKey: .taskApproval) ?? true
         self.taskCompletion = try c.decodeIfPresent(Bool.self, forKey: .taskCompletion) ?? true
+        self.taskError = try c.decodeIfPresent(Bool.self, forKey: .taskError) ?? self.taskCompletion
         self.taskStall = try c.decodeIfPresent(Bool.self, forKey: .taskStall) ?? true
         self.cacheMiss = try c.decodeIfPresent(Bool.self, forKey: .cacheMiss) ?? true
         self.cacheMissMode = try c.decodeIfPresent(String.self, forKey: .cacheMissMode) ?? "shadow"
@@ -211,7 +247,9 @@ public struct GatewayAlertPreferences: Codable, Equatable, Sendable {
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(taskApproval, forKey: .taskApproval)
         try c.encode(taskCompletion, forKey: .taskCompletion)
+        try c.encode(taskError, forKey: .taskError)
         try c.encode(taskStall, forKey: .taskStall)
         try c.encode(cacheMiss, forKey: .cacheMiss)
         try c.encode(cacheMissMode, forKey: .cacheMissMode)
@@ -296,6 +334,7 @@ public final class PushNotificationManager: NSObject {
     public enum NotificationRoute: Equatable, Sendable {
         case cascade(cascadeId: String, gatewayId: String? = nil)
         case quota(gatewayId: String? = nil)
+        case notificationCenter(highlightCascadeId: String? = nil, gatewayId: String? = nil)
         case deepLink(URL)
     }
 
@@ -1446,10 +1485,17 @@ public final class PushNotificationManager: NSObject {
             let (respData, response) = try await NetworkTransport.shared.send(request: request)
             if let httpResp = response as? HTTPURLResponse, (200...299).contains(httpResp.statusCode) {
                 if let decoded = try? JSONDecoder().decode(GatewayAlertPreferences.self, from: respData) {
+                    let hasTaskApprovalKey = fields["task_approval"] != nil
+                    let hasTaskErrorKey = fields["task_error"] != nil
                     let hasDesktopKey = fields.keys.contains { $0.hasPrefix("desktop_") }
                     let hasDelayKey = fields["desktop_approval_delay_seconds"] != nil
                     let hasMuteExternalKey = fields["mute_app_push_when_external_active"] != nil
                     let hasQuietHoursKey = fields.keys.contains { $0.hasPrefix("quiet_hours_") }
+                    if (hasTaskApprovalKey && !decoded.supportsTaskApproval) || (hasTaskErrorKey && !decoded.supportsTaskError) {
+                        self.alertPreferences = previous
+                        self.alertPreferencesSyncError = String(localized: "当前网关版本暂不支持此选项，请升级网关")
+                        return
+                    }
                     if hasDesktopKey && !decoded.supportsDesktopActiveMute {
                         self.alertPreferences = previous
                         self.alertPreferencesSyncError = String(localized: "当前网关版本暂不支持此选项，请升级网关")
@@ -1515,7 +1561,7 @@ public final class PushNotificationManager: NSObject {
         _ = try? await NetworkTransport.shared.send(request: request)
     }
 
-    nonisolated private static func extractCascadeId(from userInfo: [AnyHashable: Any]) -> String? {
+    nonisolated public static func extractCascadeId(from userInfo: [AnyHashable: Any]) -> String? {
         if let raw = userInfo["cascadeId"] as? String {
             let cid = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if CacheManager.isValidCascadeId(cid) {
@@ -2021,6 +2067,10 @@ extension PushNotificationManager: UNUserNotificationCenterDelegate {
             : ((userInfo["category"] as? String)
                 ?? ((userInfo["aps"] as? [AnyHashable: Any])?["category"] as? String)
                 ?? "")
+        let notifTitle = content.title
+        let notifSubtitle = content.subtitle
+        let notifBody = content.body
+        let notifDate = notification.date
 
         DispatchQueue.main.async {
             let activeProfile = GatewayProfileStore.shared.activeProfile
@@ -2037,6 +2087,18 @@ extension PushNotificationManager: UNUserNotificationCenterDelegate {
                 activeViewingCascadeId: PushNotificationManager.shared.activeViewingCascadeId,
                 hasBlockingModalPresented: PushNotificationManager.shared.hasBlockingModalPresented
             )
+            if AppSettings.shared.isPaired {
+                DuoNotificationStore.shared.ingestRemotePush(
+                    title: notifTitle,
+                    subtitle: notifSubtitle,
+                    body: notifBody,
+                    categoryIdentifier: rawCategory,
+                    cascadeId: cid,
+                    gatewayId: gwId,
+                    timestamp: notifDate,
+                    isRead: isViewingSame
+                )
+            }
             if isViewingSame {
                 if let cid, let hapticType = Self.foregroundHapticType(for: rawCategory) {
                     PushNotificationManager.shared.triggerForegroundCompletionHapticIfNeeded(
@@ -2088,8 +2150,38 @@ extension PushNotificationManager: UNUserNotificationCenterDelegate {
             from: content.userInfo,
             categoryIdentifier: content.categoryIdentifier
         )
+        let tappedCascadeId = Self.extractCascadeId(from: content.userInfo)
+        let tappedTitle = content.title
+        let tappedSubtitle = content.subtitle
+        let tappedBody = content.body
+        let tappedDate = response.notification.date
 
         DispatchQueue.main.async {
+            let shouldOpenNotifCenter = DuoNotificationFeedEngine.shouldRoutePushTapToNotificationCenter(
+                isPhoneDuoHardware: NavigationPopWorkaround.isPhoneDuoHardware,
+                hasVerticalEdge: NavigationPopWorkaround.hasActivePortraitVerticalBarSafeAreaInset(),
+                tapBehavior: AppSettings.shared.duoNotificationTapBehavior,
+                isQuickAction: false
+            )
+            if AppSettings.shared.isPaired {
+                DuoNotificationStore.shared.ingestRemotePush(
+                    title: tappedTitle,
+                    subtitle: tappedSubtitle,
+                    body: tappedBody,
+                    categoryIdentifier: rawCategory,
+                    cascadeId: tappedCascadeId,
+                    gatewayId: gwId,
+                    timestamp: tappedDate,
+                    isRead: !shouldOpenNotifCenter
+                )
+            }
+            if shouldOpenNotifCenter {
+                PushNotificationManager.shared.route(
+                    .notificationCenter(highlightCascadeId: tappedCascadeId, gatewayId: gwId)
+                )
+                completionHandler()
+                return
+            }
             if rawCategory == Self.categoryError {
                 AppReviewManager.shared.recordFriction()
             } else if rawCategory == Self.categoryComplete,

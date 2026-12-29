@@ -384,16 +384,19 @@ fun WorkspaceSectionsToolbar(
     onSelectSortOrder: (String) -> Unit,
     onToggleGrouping: () -> Unit,
     conversationGroupBy: ConversationGroupBy = if (isGroupedByWorkspace) ConversationGroupBy.PROJECT else ConversationGroupBy.NONE,
-    sortProjectFoldersByRecentActivity: Boolean = false,
+    sortProjectFoldersByRecentActivity: Boolean = true,
+    hasMultipleSections: Boolean = sectionCount > 1,
     onSelectGroupBy: ((ConversationGroupBy) -> Unit)? = null,
     onToggleSortProjectsByRecentActivity: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = AntigravityTheme.colors
     val isCreation = conversationSortOrder == PreferencesManager.SORT_ORDER_CREATED
+    val isLastPrompt = conversationSortOrder == PreferencesManager.SORT_ORDER_LAST_PROMPT
+    val isRecent = !isCreation && !isLastPrompt
     var sortMenuExpanded by remember { mutableStateOf(false) }
     val countLabel = if (conversationGroupBy == ConversationGroupBy.PROJECT) {
-        "%d 个工作区".loc(sectionCount)
+        if (sectionCount == 0) "已固定".loc else "%d 个工作区".loc(sectionCount)
     } else {
         "%d 个分组".loc(sectionCount)
     }
@@ -423,7 +426,7 @@ fun WorkspaceSectionsToolbar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (isGroupedByWorkspace && sectionCount > 1) {
+                if (isGroupedByWorkspace && hasMultipleSections) {
                     Row(
                         modifier = Modifier
                             .clip(CircleShape)
@@ -526,13 +529,21 @@ fun WorkspaceSectionsToolbar(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
-                            imageVector = if (isCreation) Icons.Default.SwapVert else Icons.Default.Schedule,
+                            imageVector = when {
+                                isCreation -> Icons.Default.SwapVert
+                                isLastPrompt -> Icons.Default.ChatBubbleOutline
+                                else -> Icons.Default.Schedule
+                            },
                             contentDescription = null,
                             tint = colors.textSecondary,
                             modifier = Modifier.size(12.dp)
                         )
                         Text(
-                            text = if (isCreation) "创建时间".loc else "最近活动".loc,
+                            text = when {
+                                isCreation -> "手动排序".loc
+                                isLastPrompt -> "最近提问".loc
+                                else -> "最近更新".loc
+                            },
                             color = colors.textSecondary,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -556,7 +567,7 @@ fun WorkspaceSectionsToolbar(
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = "会话列表排序".loc,
+                                        text = "排序方式".loc,
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = colors.textSecondary
@@ -568,7 +579,51 @@ fun WorkspaceSectionsToolbar(
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = "创建时间（支持拖动排序）".loc,
+                                        text = "最近更新".loc,
+                                        color = if (isRecent) colors.accentIndigo else colors.textPrimary,
+                                        fontWeight = if (isRecent) FontWeight.SemiBold else FontWeight.Normal,
+                                        fontSize = 14.sp
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (isRecent) Icons.Default.Check else Icons.Default.Schedule,
+                                        contentDescription = null,
+                                        tint = if (isRecent) colors.accentIndigo else colors.textSecondary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                },
+                                onClick = {
+                                    sortMenuExpanded = false
+                                    onSelectSortOrder(PreferencesManager.SORT_ORDER_RECENT)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "最近提问".loc,
+                                        color = if (isLastPrompt) colors.accentIndigo else colors.textPrimary,
+                                        fontWeight = if (isLastPrompt) FontWeight.SemiBold else FontWeight.Normal,
+                                        fontSize = 14.sp
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (isLastPrompt) Icons.Default.Check else Icons.Default.ChatBubbleOutline,
+                                        contentDescription = null,
+                                        tint = if (isLastPrompt) colors.accentIndigo else colors.textSecondary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                },
+                                onClick = {
+                                    sortMenuExpanded = false
+                                    onSelectSortOrder(PreferencesManager.SORT_ORDER_LAST_PROMPT)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "手动排序".loc,
                                         color = if (isCreation) colors.accentIndigo else colors.textPrimary,
                                         fontWeight = if (isCreation) FontWeight.SemiBold else FontWeight.Normal,
                                         fontSize = 14.sp
@@ -585,28 +640,6 @@ fun WorkspaceSectionsToolbar(
                                 onClick = {
                                     sortMenuExpanded = false
                                     onSelectSortOrder(PreferencesManager.SORT_ORDER_CREATED)
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "最近活动".loc,
-                                        color = if (!isCreation) colors.accentIndigo else colors.textPrimary,
-                                        fontWeight = if (!isCreation) FontWeight.SemiBold else FontWeight.Normal,
-                                        fontSize = 14.sp
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = if (!isCreation) Icons.Default.Check else Icons.Default.Schedule,
-                                        contentDescription = null,
-                                        tint = if (!isCreation) colors.accentIndigo else colors.textSecondary,
-                                        modifier = Modifier.size(17.dp)
-                                    )
-                                },
-                                onClick = {
-                                    sortMenuExpanded = false
-                                    onSelectSortOrder(PreferencesManager.SORT_ORDER_RECENT)
                                 }
                             )
                             if (conversationGroupBy == ConversationGroupBy.PROJECT && !isCreation && onToggleSortProjectsByRecentActivity != null) {
@@ -723,10 +756,10 @@ fun WorkspaceSectionsToolbar(
             if (backgroundTaskCount > 0) {
                 add(Tier(2, compactDrawer = false, compactBg = true, iconOnlyCollapse = showCollapseToggle))
             }
-            if (isGroupedByWorkspace && sectionCount > 1 && backgroundTaskCount > 0) {
+            if (isGroupedByWorkspace && hasMultipleSections && backgroundTaskCount > 0) {
                 add(Tier(3, compactDrawer = true, compactBg = false, iconOnlyCollapse = showCollapseToggle))
             }
-            if (isGroupedByWorkspace && sectionCount > 1) {
+            if (isGroupedByWorkspace && hasMultipleSections) {
                 add(Tier(4, compactDrawer = true, compactBg = backgroundTaskCount > 0, iconOnlyCollapse = showCollapseToggle))
             }
         }
@@ -1055,7 +1088,7 @@ fun WorkspaceFolderHeaderRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            val useMonospace = (section.groupBy == ConversationGroupBy.PROJECT && !section.isPureChat) ||
+            val useMonospace = (section.groupBy == ConversationGroupBy.PROJECT && !section.isPureChat && !section.isPinnedSection) ||
                 (section.groupBy == ConversationGroupBy.REPO && section.folderId != "repo:none")
             Text(
                 text = section.displayName,
@@ -1141,32 +1174,38 @@ internal fun groupByIcon(groupBy: ConversationGroupBy): ImageVector = when (grou
     ConversationGroupBy.NONE -> Icons.Default.Menu
 }
 
-internal fun sectionGroupIcon(section: WorkspaceSection): ImageVector = when (section.groupBy) {
-    ConversationGroupBy.PROJECT -> if (section.isPureChat) Icons.Default.ChatBubbleOutline else Icons.Default.Folder
-    ConversationGroupBy.REPO -> if (section.folderId == "repo:none") Icons.Default.ChatBubbleOutline else Icons.AutoMirrored.Filled.CallSplit
-    ConversationGroupBy.ENVIRONMENT -> if (section.folderId.startsWith("env:cloud")) Icons.Default.Cloud else Icons.Default.LaptopMac
-    ConversationGroupBy.STATUS -> when (section.folderId) {
-        "status:action" -> Icons.Default.NotificationsActive
-        "status:running" -> Icons.Default.PlayArrow
-        "status:error" -> Icons.Default.Warning
-        "status:unread" -> Icons.Default.MarkChatUnread
-        else -> Icons.Default.CheckCircle
+internal fun sectionGroupIcon(section: WorkspaceSection): ImageVector {
+    if (section.isPinnedSection) return Icons.Default.PushPin
+    return when (section.groupBy) {
+        ConversationGroupBy.PROJECT -> if (section.isPureChat) Icons.Default.ChatBubbleOutline else Icons.Default.Folder
+        ConversationGroupBy.REPO -> if (section.folderId == "repo:none") Icons.Default.ChatBubbleOutline else Icons.AutoMirrored.Filled.CallSplit
+        ConversationGroupBy.ENVIRONMENT -> if (section.folderId.startsWith("env:cloud")) Icons.Default.Cloud else Icons.Default.LaptopMac
+        ConversationGroupBy.STATUS -> when (section.folderId) {
+            "status:action" -> Icons.Default.NotificationsActive
+            "status:running" -> Icons.Default.PlayArrow
+            "status:error" -> Icons.Default.Warning
+            "status:unread" -> Icons.Default.MarkChatUnread
+            else -> Icons.Default.CheckCircle
+        }
+        ConversationGroupBy.NONE -> Icons.Default.Folder
     }
-    ConversationGroupBy.NONE -> Icons.Default.Folder
 }
 
-internal fun sectionGroupTint(section: WorkspaceSection, colors: AntigravityColors): Color = when (section.groupBy) {
-    ConversationGroupBy.PROJECT -> if (section.isPinned) colors.accentOrange else colors.accentIndigo
-    ConversationGroupBy.REPO -> if (section.folderId == "repo:none") colors.textSecondary else colors.accentIndigo
-    ConversationGroupBy.ENVIRONMENT -> if (section.folderId.startsWith("env:cloud")) colors.accentBlue else colors.accentIndigo
-    ConversationGroupBy.STATUS -> when (section.folderId) {
-        "status:action" -> colors.accentBlue
-        "status:running" -> colors.accentGreen
-        "status:error" -> colors.accentRed
-        "status:unread" -> colors.accentBlue
-        else -> colors.textSecondary
+internal fun sectionGroupTint(section: WorkspaceSection, colors: AntigravityColors): Color {
+    if (section.isPinnedSection) return colors.accentOrange
+    return when (section.groupBy) {
+        ConversationGroupBy.PROJECT -> if (section.isPinned) colors.accentOrange else colors.accentIndigo
+        ConversationGroupBy.REPO -> if (section.folderId == "repo:none") colors.textSecondary else colors.accentIndigo
+        ConversationGroupBy.ENVIRONMENT -> if (section.folderId.startsWith("env:cloud")) colors.accentBlue else colors.accentIndigo
+        ConversationGroupBy.STATUS -> when (section.folderId) {
+            "status:action" -> colors.accentBlue
+            "status:running" -> colors.accentGreen
+            "status:error" -> colors.accentRed
+            "status:unread" -> colors.accentBlue
+            else -> colors.textSecondary
+        }
+        ConversationGroupBy.NONE -> colors.accentIndigo
     }
-    ConversationGroupBy.NONE -> colors.accentIndigo
 }
 
 /**

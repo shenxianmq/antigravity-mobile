@@ -115,6 +115,7 @@
     warm: "暖沙纸",
   };
   let activeSettingsSubpage = null; // null | "compact"
+  let aiAssistReturnSubpage = null; // null | "alerts"
 
   function getNormalizedUserBubbleStyle() {
     try {
@@ -251,9 +252,31 @@
     });
   }
 
-  function openSettingsSubpage(kind) {
+  function resolveSettingsSubpageParent(page) {
+    if (page === "aiAssistEngine" || page === "aiAssistDictation" || page === "hooks") {
+      return "aiAssist";
+    }
+    if (page === "smartTranslateEngine") {
+      return "smartTranslate";
+    }
+    if (page === "aiAssist" && aiAssistReturnSubpage === "alerts") {
+      return "alerts";
+    }
+    return null;
+  }
+
+  function resolveSettingsBackLabelKey(page) {
+    const parent = resolveSettingsSubpageParent(page);
+    if (parent === "aiAssist") return "智能辅助";
+    if (parent === "smartTranslate") return "智能翻译";
+    if (parent === "alerts") return "提醒内容";
+    return "设置";
+  }
+
+  function openSettingsSubpage(kind, opts = null) {
     const prevSubpage = activeSettingsSubpage;
     activeSettingsSubpage =
+      kind === "fontSize" ||
       kind === "homeList" ||
       kind === "chatInterface" ||
       kind === "inputInteraction" ||
@@ -269,11 +292,23 @@
       kind === "hostUpdates"
         ? kind
         : null;
+    if (activeSettingsSubpage === "aiAssist" && opts && Object.prototype.hasOwnProperty.call(opts, "returnTo")) {
+      aiAssistReturnSubpage = opts.returnTo === "alerts" ? "alerts" : null;
+    } else if (
+      !activeSettingsSubpage ||
+      (activeSettingsSubpage !== "aiAssist" &&
+        activeSettingsSubpage !== "aiAssistEngine" &&
+        activeSettingsSubpage !== "aiAssistDictation" &&
+        activeSettingsSubpage !== "hooks")
+    ) {
+      aiAssistReturnSubpage = null;
+    }
     const headerMain = document.getElementById("settings-header-main");
     const headerSub = document.getElementById("settings-header-sub");
     const viewport = document.getElementById("settings-pages-viewport");
     const mainBody = document.getElementById("settings-main-body");
     const subBody = document.getElementById("settings-sub-body");
+    const subFontSize = document.getElementById("settings-sub-font-size");
     const subHomeList = document.getElementById("settings-sub-home-list");
     const subChatInterface = document.getElementById("settings-sub-chat-interface");
     const subInputInteraction = document.getElementById("settings-sub-input-interaction");
@@ -319,11 +354,13 @@
       headerMain?.classList.remove("hidden");
       headerSub?.classList.add("hidden");
       viewport?.classList.remove("subpage-active");
+      subBody?.classList.remove("font-size-subpage-active");
       hostRefreshBtn?.classList.add("hidden");
       subCloseBtn?.classList.remove("hidden");
       return;
     }
 
+    subFontSize?.classList.add("hidden");
     subHomeList?.classList.add("hidden");
     subChatInterface?.classList.add("hidden");
     subInputInteraction?.classList.add("hidden");
@@ -344,16 +381,19 @@
     headerMain?.classList.add("hidden");
     headerSub?.classList.remove("hidden");
     viewport?.classList.add("subpage-active");
+    subBody?.classList.toggle("font-size-subpage-active", activeSettingsSubpage === "fontSize");
     if (subBody) subBody.scrollTop = 0;
 
     if (subBackLabel) {
-      const backKey = (activeSettingsSubpage === "aiAssistEngine" || activeSettingsSubpage === "aiAssistDictation" || activeSettingsSubpage === "hooks")
-        ? "智能辅助"
-        : (activeSettingsSubpage === "smartTranslateEngine" ? "智能翻译" : "设置");
+      const backKey = resolveSettingsBackLabelKey(activeSettingsSubpage);
       subBackLabel.textContent = typeof t === "function" ? t(backKey) : backKey;
     }
 
-    if (activeSettingsSubpage === "homeList") {
+    if (activeSettingsSubpage === "fontSize") {
+      if (subTitle) subTitle.textContent = typeof t === "function" ? t("字号缩放") : "字号缩放";
+      subFontSize?.classList.remove("hidden");
+      window.MgyFontScale?.syncUI?.();
+    } else if (activeSettingsSubpage === "homeList") {
       if (subTitle) subTitle.textContent = typeof t === "function" ? t("首页界面") : "首页界面";
       subHomeList?.classList.remove("hidden");
     } else if (activeSettingsSubpage === "chatInterface") {
@@ -369,10 +409,19 @@
       if (subTitle) subTitle.textContent = typeof t === "function" ? t("提醒内容") : "提醒内容";
       subAlerts?.classList.remove("hidden");
       if (window.PushAlertPrefs?.refresh) window.PushAlertPrefs.refresh();
+      if (window.AIAssist?.refresh) window.AIAssist.refresh();
     } else if (activeSettingsSubpage === "aiAssist") {
       if (subTitle) subTitle.textContent = typeof t === "function" ? t("智能辅助") : "智能辅助";
       subAiAssist?.classList.remove("hidden");
       if (window.AIAssist?.refresh) window.AIAssist.refresh();
+      if (opts?.focusAutoCompact) {
+        requestAnimationFrame(() => {
+          const modeEl = document.getElementById("settings-ai-auto-compact-mode");
+          const cardEl = modeEl?.closest(".ios-grouped-section") || modeEl;
+          cardEl?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+          try { modeEl?.focus?.({ preventScroll: true }); } catch (_) {}
+        });
+      }
     } else if (activeSettingsSubpage === "aiAssistEngine") {
       if (subTitle) subTitle.textContent = typeof t === "function" ? t("推理引擎") : "推理引擎";
       subAiAssistEngine?.classList.remove("hidden");
@@ -419,13 +468,12 @@
     const subBackLabel = document.getElementById("settings-sub-back-label");
     const trLocal = (s) => (typeof t === "function" ? t(s) : s);
     if (subBackLabel) {
-      const backKey = (activeSettingsSubpage === "aiAssistEngine" || activeSettingsSubpage === "aiAssistDictation" || activeSettingsSubpage === "hooks")
-        ? "智能辅助"
-        : (activeSettingsSubpage === "smartTranslateEngine" ? "智能翻译" : "设置");
+      const backKey = resolveSettingsBackLabelKey(activeSettingsSubpage);
       subBackLabel.textContent = trLocal(backKey);
     }
     if (subTitle) {
       const titleMap = {
+        fontSize: "字号缩放",
         homeList: "首页界面",
         chatInterface: "对话界面",
         inputInteraction: "输入与交互",
@@ -462,6 +510,10 @@
 
     subBody.addEventListener("touchstart", (e) => {
       if (!activeSettingsSubpage || e.touches.length !== 1) return;
+      if (e.target && typeof e.target.closest === "function" && e.target.closest(".font-scale-slider-dock")) {
+        rejected = true;
+        return;
+      }
       const touch = e.touches[0];
       startX = touch.clientX;
       startY = touch.clientY;
@@ -506,10 +558,7 @@
       mainBody.style.transition = "";
       subBody.style.transition = "";
       if (shouldPop) {
-        const parentPage = (activeSettingsSubpage === "aiAssistEngine" || activeSettingsSubpage === "aiAssistDictation" || activeSettingsSubpage === "hooks")
-          ? "aiAssist"
-          : (activeSettingsSubpage === "smartTranslateEngine" ? "smartTranslate" : null);
-        openSettingsSubpage(parentPage);
+        openSettingsSubpage(resolveSettingsSubpageParent(activeSettingsSubpage));
       } else {
         mainBody.style.transform = "";
         subBody.style.transform = "";
@@ -579,6 +628,7 @@
         if (mode) applyTheme(mode);
       });
     });
+    document.getElementById("btn-open-font-size-settings")?.addEventListener("click", () => openSettingsSubpage("fontSize"));
     document.getElementById("btn-open-home-list-settings")?.addEventListener("click", () => openSettingsSubpage("homeList"));
     document.getElementById("btn-open-hidden-workspaces")?.addEventListener("click", async () => {
       if (typeof window.fetchHiddenWorkspacesFromGateway === "function") {
@@ -592,7 +642,8 @@
     document.getElementById("btn-open-input-interaction-settings")?.addEventListener("click", () => openSettingsSubpage("inputInteraction"));
     document.getElementById("btn-open-files-storage-settings")?.addEventListener("click", () => openSettingsSubpage("filesStorage"));
     document.getElementById("btn-open-alerts-settings")?.addEventListener("click", () => openSettingsSubpage("alerts"));
-    document.getElementById("btn-open-ai-assist-settings")?.addEventListener("click", () => openSettingsSubpage("aiAssist"));
+    document.getElementById("btn-alert-auto-compact")?.addEventListener("click", () => openSettingsSubpage("aiAssist", { returnTo: "alerts", focusAutoCompact: true }));
+    document.getElementById("btn-open-ai-assist-settings")?.addEventListener("click", () => openSettingsSubpage("aiAssist", { returnTo: null }));
     document.getElementById("btn-open-ai-assist-engine")?.addEventListener("click", () => openSettingsSubpage("aiAssistEngine"));
     document.getElementById("btn-open-ai-assist-stt")?.addEventListener("click", () => openSettingsSubpage("aiAssistDictation"));
     document.getElementById("btn-open-smart-translate-settings")?.addEventListener("click", () => openSettingsSubpage("smartTranslate"));
@@ -601,10 +652,7 @@
     document.getElementById("btn-open-lifecycle-hooks")?.addEventListener("click", () => openSettingsSubpage("hooks"));
     document.getElementById("btn-open-permissions-settings")?.addEventListener("click", () => openSettingsSubpage("permissions"));
     document.getElementById("btn-settings-sub-back")?.addEventListener("click", () => {
-      const parentPage = (activeSettingsSubpage === "aiAssistEngine" || activeSettingsSubpage === "aiAssistDictation" || activeSettingsSubpage === "hooks")
-        ? "aiAssist"
-        : (activeSettingsSubpage === "smartTranslateEngine" ? "smartTranslate" : null);
-      openSettingsSubpage(parentPage);
+      openSettingsSubpage(resolveSettingsSubpageParent(activeSettingsSubpage));
     });
     document.getElementById("btn-settings-host-refresh")?.addEventListener("click", () => {
       if (window.Phase4?.refreshHostUpdatesSubpage) {
@@ -648,12 +696,14 @@
   }
 
   function highlightRCode(rawCode) {
+    const src = String(rawCode || "");
+    if (src.length > 60000) return escapeHtmlLocal(src);
     const tokenRe = /(#[^\n]*)|("(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`[^`\n]+`)|(<<-|->|->>|<-|%>%|\|>|%[A-Za-z0-9_.]+%|:::?|\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?[Li]?\b|\b(?:0x[0-9a-fA-F]+)\b)|(\b[A-Za-z_.][A-Za-z0-9_.]*)(?=\s*\()|(\b[A-Za-z_.][A-Za-z0-9_.]*\b)/g;
     let out = "";
     let last = 0;
     let m;
-    while ((m = tokenRe.exec(rawCode)) !== null) {
-      if (m.index > last) out += escapeHtmlLocal(rawCode.slice(last, m.index));
+    while ((m = tokenRe.exec(src)) !== null) {
+      if (m.index > last) out += escapeHtmlLocal(src.slice(last, m.index));
       const [full, cmt, str, opOrNum, fnName, ident] = m;
       if (cmt) {
         out += `<span style="color:var(--tok-cmt);">${escapeHtmlLocal(cmt)}</span>`;
@@ -677,12 +727,14 @@
       }
       last = tokenRe.lastIndex;
     }
-    if (last < rawCode.length) out += escapeHtmlLocal(rawCode.slice(last));
+    if (last < src.length) out += escapeHtmlLocal(src.slice(last));
     return out;
   }
 
   function highlightRmdCode(rawCode) {
-    const lines = String(rawCode || "").split("\n");
+    const src = String(rawCode || "");
+    if (src.length > 60000) return escapeHtmlLocal(src);
+    const lines = src.split("\n");
     let inChunk = false;
     let inYaml = false;
     const out = [];
@@ -727,7 +779,7 @@
   function installRHighlighter() {
     if (typeof window.highlightCodeHtml !== "function" || window.highlightCodeHtml.__v233Wrapped) return;
     const orig = window.highlightCodeHtml;
-    const wrapped = function (rawCode, langClean) {
+    const wrapped = function (rawCode, langClean, skipCache) {
       const lang = String(langClean || "").trim().toLowerCase();
       if (lang === "rmd" || lang === "rmarkdown") {
         return highlightRmdCode(rawCode);
@@ -735,7 +787,7 @@
       if (R_LANGS.has(lang)) {
         return highlightRCode(rawCode);
       }
-      return orig(rawCode, langClean);
+      return orig(rawCode, langClean, skipCache);
     };
     wrapped.__v233Wrapped = true;
     window.highlightCodeHtml = wrapped;
@@ -947,7 +999,13 @@
 
   function initTrustBanner() {
     document.getElementById("btn-dismiss-trust")?.addEventListener("click", () => {
-      if (currentTrustPayload?.workspaceUri) dismissedTrust.add(currentTrustPayload.workspaceUri);
+      if (currentTrustPayload?.workspaceUri) {
+        if (dismissedTrust.size >= 128 && !dismissedTrust.has(currentTrustPayload.workspaceUri)) {
+          const oldest = dismissedTrust.values().next().value;
+          if (oldest !== undefined) dismissedTrust.delete(oldest);
+        }
+        dismissedTrust.add(currentTrustPayload.workspaceUri);
+      }
       document.getElementById("workspace-trust-banner")?.classList.add("hidden");
     });
 
@@ -2275,6 +2333,27 @@
         const uri = attCard.getAttribute("data-uri") || "";
         const name = attCard.getAttribute("data-name") || "";
         const ext = fileExt(name || uri);
+        if (
+          typeof window.isRasterImagePath === "function" &&
+          window.isRasterImagePath(name || uri) &&
+          typeof ImageViewerManager !== "undefined" &&
+          typeof ImageViewerManager.open === "function" &&
+          typeof window.resolveMediaRawUrl === "function"
+        ) {
+          const rawImgUrl = window.resolveMediaRawUrl(uri);
+          if (rawImgUrl) {
+            e.preventDefault();
+            e.stopPropagation();
+            const fullImgUrl = typeof window.resolveImageOriginalUrl === "function"
+              ? window.resolveImageOriginalUrl(rawImgUrl)
+              : rawImgUrl;
+            const thumbImgUrl = typeof window.withImagePreviewUrl === "function"
+              ? window.withImagePreviewUrl(rawImgUrl, "thumb")
+              : rawImgUrl;
+            ImageViewerManager.open(fullImgUrl, name || uri, thumbImgUrl);
+            return;
+          }
+        }
         if (AUDIO_EXTS.has(ext) || VIDEO_EXTS.has(ext) || ext === "pdf") {
           e.preventDefault();
           e.stopPropagation();

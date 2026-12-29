@@ -58,6 +58,7 @@ data class TrajectorySummary(
     val summary: String? = null,
     val stepCount: Int? = null,
     val lastModifiedTime: String? = null,
+    val lastUserInputTime: String? = null,
     val createdTime: String? = null,
     val trajectoryId: String? = null,
     val status: String? = null,
@@ -99,6 +100,11 @@ data class TrajectorySummary(
     val triageBucket: String? = null,
     val activeTier: Int? = null,
     val queuedCount: Int? = null,
+    val scheduledCount: Int? = null,
+    val scheduledNextAtMs: Long? = null,
+    val scheduledErrorCount: Int? = null,
+    val scheduledErrorKind: String? = null,
+    val scheduledErrorMessage: String? = null,
     val cloud: Boolean? = null,
     val remoteControlHost: String? = null,
     val repoName: String? = null,
@@ -226,6 +232,7 @@ data class ConversationItem(
     val workspaceName: String = "Chat",
     val isScheduledTask: Boolean = false,
     val lastModifiedTime: String? = null,
+    val lastUserInputTime: String? = null,
     val createdTime: String? = null,
     val isSubagent: Boolean = false,
     val isUnread: Boolean = false,
@@ -255,6 +262,11 @@ data class ConversationItem(
     val proceedDismissed: Boolean = false,
     val actionKind: String? = null,
     val queuedCount: Int = 0,
+    val scheduledCount: Int = 0,
+    val scheduledNextAtMs: Long? = null,
+    val scheduledErrorCount: Int = 0,
+    val scheduledErrorKind: String? = null,
+    val scheduledErrorMessage: String? = null,
     val isCloud: Boolean = false,
     val remoteControlHost: String? = null,
     val repoName: String? = null,
@@ -361,6 +373,9 @@ data class ConversationItem(
 
     @Transient
     val lastModifiedEpochMs: Long = parseIsoDate(lastModifiedTime)
+
+    @Transient
+    val lastUserInputEpochMs: Long = parseIsoDate(lastUserInputTime).takeIf { it > 0L } ?: lastModifiedEpochMs
 
     @Transient
     val createdAtEpochMs: Long = parseIsoDate(createdTime).takeIf { it > 0L } ?: lastModifiedEpochMs
@@ -541,6 +556,7 @@ data class ConversationItem(
             val procDismissed = summary.proceedDismissed == true
             val anyDismissed = summary.attentionDismissed == true || errDismissed || interDismissed || procDismissed
 
+            val hasScheduledError = (summary.scheduledErrorCount ?: 0) > 0
             val rawUpper = summary.status?.trim()?.uppercase(Locale.US).orEmpty()
             val resolvedUpper = summary.resolvedStatus?.trim()?.uppercase(Locale.US).orEmpty()
             val status = when {
@@ -551,7 +567,7 @@ data class ConversationItem(
                 resolvedUpper == "IDLE" -> ConversationStatus.IDLE
                 summary.needsInput == true || rawUpper.contains("WAITING") -> ConversationStatus.ACTION
                 rawUpper == "CASCADE_RUN_STATUS_RUNNING" || rawUpper == "RUNNING" || hasRunningTasks || hasRunningSubagents || swarmWorkingCount > 0 -> ConversationStatus.RUNNING
-                !errDismissed && (summary.hasError == true || rawUpper == "CASCADE_RUN_STATUS_ERROR" || rawUpper == "ERROR" || rawUpper == "CASCADE_RUN_STATUS_FAILED" || terminationIsError) -> ConversationStatus.ERROR
+                hasScheduledError || (!errDismissed && (summary.hasError == true || rawUpper == "CASCADE_RUN_STATUS_ERROR" || rawUpper == "ERROR" || rawUpper == "CASCADE_RUN_STATUS_FAILED" || terminationIsError)) -> ConversationStatus.ERROR
                 rawUpper == "CASCADE_RUN_STATUS_CANCELED" || rawUpper == "CASCADE_RUN_STATUS_CANCELLED" || rawUpper == "CANCELED" || rawUpper == "CANCELLED" -> ConversationStatus.CANCELLED
                 rawUpper == "CASCADE_RUN_STATUS_IDLE" || rawUpper == "IDLE" || rawUpper == "CASCADE_RUN_STATUS_DONE" || rawUpper == "CASCADE_RUN_STATUS_COMPLETED" || errDismissed -> ConversationStatus.IDLE
                 else -> ConversationStatus.UNKNOWN
@@ -574,6 +590,8 @@ data class ConversationItem(
             val resolvedTime = summary.lastModifiedTime?.takeIf { it.isNotBlank() }
                 ?: summary.annotations?.lastUserViewTime?.takeIf { it.isNotBlank() }
                 ?: summary.trajectoryMetadata?.createdAt?.takeIf { it.isNotBlank() }
+
+            val resolvedLastUserInputTime = summary.lastUserInputTime?.takeIf { it.isNotBlank() }
 
             val resolvedCreatedTime = summary.createdTime?.takeIf { it.isNotBlank() }
                 ?: summary.trajectoryMetadata?.createdAt?.takeIf { it.isNotBlank() }
@@ -622,6 +640,7 @@ data class ConversationItem(
                 workspaceName = workspaceName,
                 isScheduledTask = summary.isScheduledTask == true,
                 lastModifiedTime = resolvedTime,
+                lastUserInputTime = resolvedLastUserInputTime,
                 createdTime = resolvedCreatedTime,
                 isSubagent = summary.isSubagent,
                 isUnread = unread,
@@ -650,6 +669,11 @@ data class ConversationItem(
                 proceedDismissed = procDismissed,
                 actionKind = summary.actionKind?.trim()?.takeIf { it.isNotEmpty() },
                 queuedCount = (summary.queuedCount ?: 0).coerceAtLeast(0),
+                scheduledCount = (summary.scheduledCount ?: 0).coerceAtLeast(0),
+                scheduledNextAtMs = summary.scheduledNextAtMs?.takeIf { it > 0L },
+                scheduledErrorCount = (summary.scheduledErrorCount ?: 0).coerceAtLeast(0),
+                scheduledErrorKind = summary.scheduledErrorKind?.trim()?.takeIf { it.isNotEmpty() },
+                scheduledErrorMessage = summary.scheduledErrorMessage?.trim()?.takeIf { it.isNotEmpty() },
                 isCloud = summary.cloud == true,
                 remoteControlHost = summary.remoteControlHost?.trim()?.takeIf { it.isNotEmpty() },
                 repoName = summary.repoName?.trim()?.takeIf { it.isNotEmpty() },

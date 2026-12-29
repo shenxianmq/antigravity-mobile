@@ -30,6 +30,7 @@ type sessionTrackingState struct {
 	lastStatus            string
 	lastSteps             int
 	lastSummaryModNano    int64
+	lastSummaryReadNano   int64
 	runStartSteps         int
 	title                 string
 	waitingForBackground  bool
@@ -516,6 +517,8 @@ func (w *Watcher) run(ctx context.Context) {
 		}()
 	}
 
+	w.notifier.reopenDeferredApprovals()
+
 	cleanupTicker := time.NewTicker(15 * time.Minute)
 	defer cleanupTicker.Stop()
 	defer w.notifier.CloseDeferredApprovals()
@@ -544,7 +547,6 @@ func (w *Watcher) run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			w.notifier.CloseDeferredApprovals()
 			slog.Info("[Watcher] Session watcher stopped")
 			return
 		case <-cleanupTicker.C:
@@ -622,6 +624,9 @@ func (w *Watcher) resolveCompactTerminalOutcome(
 	if inFlight {
 		_, _ = w.proxy.CompleteAutoCompactInFlight(id, details, w.proxy.FetchContextMeter(id), effectiveFailed, now)
 	}
+	w.mu.Lock()
+	delete(w.autoCompactMeterCache, id)
+	w.mu.Unlock()
 
 	if !effectiveFailed {
 		return compactTerminalOutcome{
@@ -749,6 +754,9 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 	if !w.hasInitialSync {
 		var deferred []func()
 		for id, s := range summaries {
+			if w.proxy != nil && w.proxy.IsEphemeralWarmupCascade(id) {
+				continue
+			}
 			status, _ := s["status"].(string)
 			steps := extractStepCount(s["stepCount"])
 			title := extractTitle(s)
@@ -832,7 +840,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 								} else if isCanceledRunStatus(details.Status) || isCanceledRunStatus(summaryStatus) {
 									finalStatus = "CANCELLED"
 								}
-								la.EndSession(context.Background(), cid, details.Title, finalStatus, details.TotalSteps)
+								la.EndSessionImmediate(context.Background(), cid, details.Title, finalStatus, details.TotalSteps)
 								return
 							}
 							fallbackStatus := "COMPLETED"
@@ -841,7 +849,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 							} else if summaryStatus == "CASCADE_RUN_STATUS_FAILED" || summaryStatus == "CASCADE_RUN_STATUS_ERROR" {
 								fallbackStatus = "FAILED"
 							}
-							la.EndSession(context.Background(), cid, dTitle, fallbackStatus, st)
+							la.EndSessionImmediate(context.Background(), cid, dTitle, fallbackStatus, st)
 						})
 					}
 				}
@@ -871,12 +879,17 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 	hasAlert := w.notifier.IsEnabled()
 	hasLive := w.notifier.HasLiveActivityTargets()
 	hasLiveEnd := w.notifier.HasLiveEndTargets()
+	hasHubReadHook := w.notifier.HasHubCascadeReadHook()
+	localLA := w.notifier.LiveActivity()
 	hasCacheAudit := w.notifier.IsCacheMissMonitoringActive() && (hasAlert || hasLive || w.hasPersistentCacheAudit())
 
 	var jobs []watcherDetailJob
 
 	// 2. Pass 1: fast state scan & collect active/transitioning sessions requiring detail fetch
 	for id, s := range summaries {
+		if w.proxy != nil && w.proxy.IsEphemeralWarmupCascade(id) {
+			continue
+		}
 		status, _ := s["status"].(string)
 		steps := extractStepCount(s["stepCount"])
 		title := extractTitle(s)
@@ -922,8 +935,35 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			continue
 		}
 
+		// Cross-device read-sync dismissal via reactive summaries stream: if this conversation
+		// holds a retained COMPLETED/FAILED Live Activity and upstream annotations report a read
+		// timestamp at/after completion (and not markedAsUnread), dismiss immediately.
+		summaryReadTime, summaryHasRead := extractSummaryReadTime(s)
+		dispatchedLocalRead := false
+		if localLA != nil && summaryHasRead {
+			if completedAt, retained := localLA.RetainedCompletedAt(id); retained &&
+				!summaryReadTime.Before(completedAt.Add(-liveActivityReadSyncClockSkewTolerance)) {
+				cid, rt := id, summaryReadTime
+				dispatchedLocalRead = true
+				_ = w.dispatchAlert(func() {
+					w.notifier.OnCascadeRead(cid, rt)
+				})
+			}
+		}
+
+		dispatchHubRead := false
 		w.mu.Lock()
 		prev, exists := w.knownSessions[id]
+		if exists && hasHubReadHook && summaryHasRead {
+			readNano := summaryReadTime.UnixNano()
+			prevReadNano := prev.lastSummaryReadNano
+			if readNano > prevReadNano {
+				prev.lastSummaryReadNano = readNano
+				if !dispatchedLocalRead && (prevReadNano > 0 || (!prev.idleSince.IsZero() && !summaryReadTime.Before(prev.idleSince.Add(-liveActivityReadSyncClockSkewTolerance)))) {
+					dispatchHubRead = true
+				}
+			}
+		}
 		freshPostSyncSideQ := false
 		if !exists {
 			// Do not re-insert unchanged idle/evicted historical sessions into knownSessions;
@@ -1038,6 +1078,11 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			}
 			if status != "CASCADE_RUN_STATUS_RUNNING" && hasSubagent {
 				prev.waitingForBackground = true
+			} else {
+				prev.waitingForBackground = false
+				prev.waitingBgSince = time.Time{}
+				prev.wasWaitingSwarm = false
+				prev.swarmIdleSince = time.Time{}
 			}
 			if !exists || prevStatus != status || prevSteps != steps || (status == "CASCADE_RUN_STATUS_RUNNING" && !prevBaselineStaleRunning) || hasSubagent {
 				prev.lastUpdated = now
@@ -1058,9 +1103,21 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 				prev.title = title
 			}
 			w.mu.Unlock()
+			if dispatchHubRead {
+				cid, rt := id, summaryReadTime
+				_ = w.dispatchAlert(func() {
+					w.notifier.OnCascadeRead(cid, rt)
+				})
+			}
 			continue
 		}
 		w.mu.Unlock()
+		if dispatchHubRead {
+			cid, rt := id, summaryReadTime
+			_ = w.dispatchAlert(func() {
+				w.notifier.OnCascadeRead(cid, rt)
+			})
+		}
 
 		jobs = append(jobs, watcherDetailJob{
 			id:                       id,
@@ -2838,6 +2895,24 @@ func parseWatcherTimestamp(raw string) time.Time {
 		return t
 	}
 	return time.Time{}
+}
+
+func extractSummaryReadTime(s map[string]interface{}) (time.Time, bool) {
+	if s == nil {
+		return time.Time{}, false
+	}
+	ann, ok := s["annotations"].(map[string]interface{})
+	if !ok || ann == nil {
+		return time.Time{}, false
+	}
+	if marked, ok := ann["markedAsUnread"].(bool); ok && marked {
+		return time.Time{}, false
+	}
+	raw, _ := ann["lastUserViewTime"].(string)
+	if t := parseWatcherTimestamp(raw); !t.IsZero() {
+		return t, true
+	}
+	return time.Time{}, false
 }
 
 // latestTrajectoryStepTimestamp returns the newest non-zero timestamp across details.Steps

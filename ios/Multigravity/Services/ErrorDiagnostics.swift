@@ -22,6 +22,8 @@ public nonisolated struct FriendlyErrorGuide: Identifiable, Sendable, Equatable 
         case rateLimited = "rate_limited"
         case gatewayTimeout = "gateway_timeout"
         case networkUnavailable = "network_unavailable"
+        case upstreamStreamTimeout = "upstream_stream_timeout"
+        case upstreamModelNetwork = "upstream_model_network"
         case upstreamOverloaded = "upstream_overloaded"
         case accountSwitchFailed = "account_switch_failed"
         case generic = "generic"
@@ -181,6 +183,8 @@ public nonisolated enum ErrorDiagnostics {
         "upstream_failed_precondition",
         "upstream_not_found",
         "upstream_proxy_error",
+        "upstream_stream_timeout",
+        "upstream_model_network",
         "invalid_auth",
         "invalid_attachments",
         "invalid_image",
@@ -689,6 +693,20 @@ public nonisolated enum ErrorDiagnostics {
             lower.contains("圖片") && (lower.contains("損壞") || lower.contains("截斷")) ||
             lower.contains("invalid_attachments") {
             let strippedReason = stripLeadingErrorCodeTag(cleanRaw)
+            if ImageAttachmentRecoveryPolicy.isMissingInboxAttachmentMessage(cleanRaw) {
+                let copy = Self.localizedExpiredAttachmentCopy()
+                return FriendlyErrorGuide(
+                    category: .attachmentInvalid,
+                    severity: .warning,
+                    title: copy.title,
+                    summary: !strippedReason.isEmpty ? "\(copy.summary)\n\(strippedReason)" : copy.summary,
+                    checks: copy.checks,
+                    primaryAction: .retry,
+                    secondaryAction: .dismiss,
+                    technicalDetail: techDetail,
+                    showsLinkDiagnostics: false
+                )
+            }
             let reasonLine = !strippedReason.isEmpty && !strippedReason.lowercased().hasPrefix("http ") && strippedReason.lowercased() != code
                 ? strippedReason
                 : String(localized: "本条消息附带的图片、文件或斜杠命令未通过网关校验。")
@@ -1191,6 +1209,16 @@ public nonisolated enum ErrorDiagnostics {
             )
         }
 
+        // 11.5. Upstream model stream idle timeout / upstream model API network errors
+        // Must run BEFORE generic HTTP 5xx gatewayTimeout and local TLS / networkUnavailable
+        // so Antigravity <-> cloud model stream failures never blame local port 58900 / LAN reachability.
+        if hasUpstreamStreamTimeoutSignal(lower, statusCode: statusCode, code: code) {
+            return upstreamStreamTimeoutGuide(technicalDetail: techDetail)
+        }
+        if hasUpstreamModelNetworkSignal(lower, statusCode: statusCode, code: code) {
+            return upstreamModelNetworkGuide(technicalDetail: techDetail)
+        }
+
         // 12. Gateway / Upstream timeout or bad gateway (HTTP 500 / 502 / 504 / 52x)
         if let sc = statusCode, (sc == 500 || sc == 502 || sc == 504 || (520...524).contains(sc)) ||
             code == "gateway_unreachable" || code == "upstream_proxy_error" {
@@ -1473,28 +1501,149 @@ public nonisolated enum ErrorDiagnostics {
             )
         }
 
+        if kind == "upstream_stream_timeout" ||
+            lower.contains("stream idle timeout") ||
+            lower.contains("context deadline exceeded") {
+            return upstreamStreamTimeoutGuide(technicalDetail: tech)
+        }
+
         if kind == "network_error" ||
+            kind == "upstream_model_network" ||
             lower.contains("connection refused") ||
             lower.contains("dial tcp") ||
-            lower.contains("context deadline exceeded") ||
-            lower.contains("tls handshake timeout") {
-            return FriendlyErrorGuide(
-                category: .networkUnavailable,
-                severity: .warning,
-                title: String(localized: "电脑端访问模型网络异常"),
-                summary: String(localized: "电脑上的 Antigravity 连接云端模型接口超时或被中断。"),
-                checks: [
-                    String(localized: "检查电脑端网络与代理节点是否可用（如切换节点后重试）"),
-                    String(localized: "确认电脑未进入休眠或网络切换状态")
-                ],
-                primaryAction: .dismiss,
-                secondaryAction: nil,
-                technicalDetail: tech,
-                showsLinkDiagnostics: false
-            )
+            lower.contains("tls handshake timeout") ||
+            lower.contains("connection reset") ||
+            lower.contains(": eof") ||
+            lower.hasSuffix(" eof") ||
+            lower.contains("unexpected eof") ||
+            lower.contains("no such host") ||
+            lower.contains("network error") {
+            return upstreamModelNetworkGuide(technicalDetail: tech)
         }
 
         return nil
+    }
+
+    /// Diagnoses an error displayed in chat banners, troubleshoot sheets, or empty-chat error views.
+    /// When `isTrajectoryError` is true (or `errorKind` is provided), prefers `diagnoseChatBubbleError`
+    /// so upstream model execution errors never masquerade as local phone-to-gateway transport failures,
+    /// while preserving iOS version metadata in `FriendlyErrorGuide.technicalDetail`.
+    public static func diagnoseChatError(
+        message: String,
+        isTrajectoryError: Bool = false,
+        errorKind: String? = nil,
+        action: String? = nil
+    ) -> FriendlyErrorGuide {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedKind = (errorKind ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if isTrajectoryError || !normalizedKind.isEmpty,
+           let bubbleGuide = diagnoseChatBubbleError(errorKind: normalizedKind.isEmpty ? nil : normalizedKind, content: trimmed) {
+            let detail = buildTechnicalDetail(
+                statusCode: extractHTTPStatusCode(from: trimmed),
+                code: normalizedKind,
+                action: action,
+                raw: sanitizeSnippet(trimmed)
+            )
+            return FriendlyErrorGuide(
+                category: bubbleGuide.category,
+                severity: bubbleGuide.severity,
+                title: bubbleGuide.title,
+                summary: bubbleGuide.summary,
+                checks: bubbleGuide.checks,
+                primaryAction: bubbleGuide.primaryAction,
+                secondaryAction: bubbleGuide.secondaryAction,
+                technicalDetail: detail,
+                showsLinkDiagnostics: bubbleGuide.showsLinkDiagnostics,
+                canLaunchUpstream: bubbleGuide.canLaunchUpstream,
+                launchTarget: bubbleGuide.launchTarget,
+                upstreamReason: bubbleGuide.upstreamReason
+            )
+        }
+        return diagnose(message: trimmed, action: action)
+    }
+
+    private static func isUpstreamModelApiError(_ lower: String) -> Bool {
+        lower.contains("api error (attempt") ||
+            lower.contains("api error:") ||
+            lower.contains("api error：") ||
+            lower.contains("streamgeneratecontent") ||
+            lower.contains("cloudcode-pa.googleapis.com") ||
+            lower.contains("oauth2.googleapis.com") ||
+            lower.contains("generativelanguage.googleapis.com")
+    }
+
+    private static func hasUpstreamStreamTimeoutSignal(_ lower: String, statusCode: Int?, code: String) -> Bool {
+        if code == "upstream_stream_timeout" { return true }
+        if code == "gateway_unreachable" || code == "upstream_proxy_error" { return false }
+        if lower.contains("stream idle timeout") { return true }
+        if lower.contains("上游模型流式响应超时") { return true }
+        if isUpstreamModelApiError(lower) &&
+            (lower.contains("context deadline exceeded") ||
+                lower.contains("deadline exceeded") ||
+                lower.contains("stream idle") ||
+                lower.contains("stream timeout")) {
+            return true
+        }
+        if statusCode == nil && code.isEmpty &&
+            lower.contains("request failed:") &&
+            lower.contains("context deadline exceeded") {
+            return true
+        }
+        return false
+    }
+
+    private static func hasUpstreamModelNetworkSignal(_ lower: String, statusCode: Int?, code: String) -> Bool {
+        if code == "upstream_model_network" { return true }
+        if code == "gateway_unreachable" || code == "upstream_proxy_error" { return false }
+        if lower.contains("电脑端访问模型网络异常") { return true }
+        guard isUpstreamModelApiError(lower) else { return false }
+        return lower.contains("timeout") ||
+            lower.contains("timed out") ||
+            lower.contains("connection refused") ||
+            lower.contains("dial tcp") ||
+            lower.contains("tls handshake") ||
+            lower.contains("connection reset") ||
+            lower.contains(": eof") ||
+            lower.hasSuffix(" eof") ||
+            lower.contains("unexpected eof") ||
+            lower.contains("no such host") ||
+            lower.contains("network error") ||
+            lower.contains("broken pipe")
+    }
+
+    private static func upstreamStreamTimeoutGuide(technicalDetail: String) -> FriendlyErrorGuide {
+        FriendlyErrorGuide(
+            category: .upstreamStreamTimeout,
+            severity: .warning,
+            title: String(localized: "上游模型流式响应超时"),
+            summary: String(localized: "设备与电脑端网关连接正常，但电脑端 Antigravity 等待云端模型流式输出超时。"),
+            checks: [
+                String(localized: "检查电脑端网络与代理设置（使用代理时建议开启 TUN 模式或切换更稳定节点后重试）"),
+                String(localized: "若当前对话较长或推理档位较高，建议发送 /compact、拆小上下文、降低推理档位或开启新会话"),
+                String(localized: "确认电脑未进入休眠或网络切换状态")
+            ],
+            primaryAction: .retry,
+            secondaryAction: .newSession,
+            technicalDetail: technicalDetail,
+            showsLinkDiagnostics: false
+        )
+    }
+
+    private static func upstreamModelNetworkGuide(technicalDetail: String) -> FriendlyErrorGuide {
+        FriendlyErrorGuide(
+            category: .upstreamModelNetwork,
+            severity: .warning,
+            title: String(localized: "电脑端访问模型网络异常"),
+            summary: String(localized: "电脑上的 Antigravity 连接云端模型接口超时或被中断。"),
+            checks: [
+                String(localized: "检查电脑端网络与代理节点是否可用（如切换节点后重试）"),
+                String(localized: "确认电脑未进入休眠或网络切换状态")
+            ],
+            primaryAction: .retry,
+            secondaryAction: .dismiss,
+            technicalDetail: technicalDetail,
+            showsLinkDiagnostics: false
+        )
     }
 
     // MARK: - Helpers
@@ -1623,6 +1772,8 @@ public nonisolated enum ErrorDiagnostics {
             "upstream_failed_precondition",
             "upstream_not_found",
             "upstream_proxy_error",
+            "upstream_stream_timeout",
+            "upstream_model_network",
             "invalid_attachments",
             "invalid_image",
             "invalid_slash_command",
@@ -1671,6 +1822,131 @@ public nonisolated enum ErrorDiagnostics {
             s = String(s.prefix(260)) + "…"
         }
         return s
+    }
+
+    private static func localizedExpiredAttachmentCopy() -> (title: String, summary: String, checks: [String]) {
+        switch AppUILanguage.current {
+        case .zhHans:
+            return (
+                "附件缓存已过期或电脑端文件已清理",
+                "本条消息引用的已上传图片或文件已不在电脑端收件箱中（并非文件格式错误）。",
+                ["点击重试或移除该图片/文件后重新添加再发送", "若刚切换过电脑主机或清理过 ~/Multigravity/Inbox，重新选择附件即可恢复"]
+            )
+        case .zhHant:
+            return (
+                "附件快取已過期或電腦端檔案已清理",
+                "本則訊息引用的已上傳圖片或檔案已不在電腦端收件匣中（並非檔案格式錯誤）。",
+                ["點擊重試或移除該圖片／檔案後重新加入再傳送", "若剛切換過電腦主機或清理過 ~/Multigravity/Inbox，重新選擇附件即可恢復"]
+            )
+        case .ja:
+            return (
+                "添付キャッシュが期限切れか PC 側で削除されました",
+                "このメッセージが参照するアップロード済み画像・ファイルは PC 側の受信トレイに存在しません（ファイル形式エラーではありません）。",
+                ["再試行するか、添付を一度外して選び直してから送信してください", "接続先 PC の切替や ~/Multigravity/Inbox の削除後は添付を選び直してください"]
+            )
+        case .ru:
+            return (
+                "Кэш вложения устарел или файл удалён на ПК",
+                "Файл или скриншот, на который ссылается это сообщение, больше не найден во входящих на компьютере (это не ошибка формата файла).",
+                ["Нажмите «Повторить» или удалите вложение и прикрепите его заново", "Если вы очищали ~/Multigravity/Inbox или меняли хост, просто выберите вложения повторно"]
+            )
+        case .ko:
+            return (
+                "첨부 파일 캐시가 만료되었거나 PC에서 삭제되었습니다",
+                "이 메시지가 참조하는 업로드된 이미지나 파일이 PC 받은 파일함에 더 이상 없습니다(파일 형식 오류가 아닙니다).",
+                ["다시 시도하거나 첨부 파일을 제거한 뒤 다시 선택해 전송해 주세요", "~/Multigravity/Inbox를 비웠거나 호스트를 전환했다면 첨부 파일을 다시 선택해 주세요"]
+            )
+        case .de:
+            return (
+                "Anhang-Cache abgelaufen oder auf dem PC gelöscht",
+                "Das hochgeladene Bild bzw. die Datei befindet sich nicht mehr im Posteingang des Computers (kein Dateiformatfehler).",
+                ["Tippe auf „Erneut versuchen“ oder entferne den Anhang und wähle ihn neu aus", "Nach dem Leeren von ~/Multigravity/Inbox oder Hostwechsel bitte neu anhängen"]
+            )
+        case .fr:
+            return (
+                "Cache de pièce jointe expiré sur l'ordinateur",
+                "L'image ou le fichier référencé n'est plus dans la boîte de réception du PC (il ne s'agit pas d'une erreur de format).",
+                ["Réessayez ou retirez puis rajoutez la pièce jointe avant d'envoyer", "Si ~/Multigravity/Inbox a été nettoyé ou l'hôte changé, sélectionnez à nouveau le fichier"]
+            )
+        case .es:
+            return (
+                "Caché del adjunto caducada en el equipo",
+                "La imagen o archivo referenciado ya no está en la bandeja de entrada del ordenador (no es un error de formato).",
+                ["Pulsa Reintentar o quita el adjunto y vuelve a seleccionarlo", "Si vaciaste ~/Multigravity/Inbox o cambiaste de equipo, adjúntalo de nuevo"]
+            )
+        case .ptBR:
+            return (
+                "Cache do anexo expirado no computador",
+                "A imagem ou arquivo referenciado não está mais na caixa de entrada do computador (não é erro de formato).",
+                ["Toque em Tentar novamente ou remova e selecione o anexo de novo", "Se ~/Multigravity/Inbox foi limpo ou o host trocado, anexe novamente"]
+            )
+        case .tr:
+            return (
+                "Ek önbelleği bilgisayarda süresi dolmuş veya silinmiş",
+                "Bu mesajın başvurduğu yüklenmiş görsel veya dosya artık bilgisayar gelen kutusunda yok (dosya biçimi hatası değildir).",
+                ["Yeniden deneyin veya eki kaldırıp tekrar seçerek gönderin", "~/Multigravity/Inbox temizlendiyse veya ana bilgisayar değiştiyse eki yeniden seçin"]
+            )
+        case .vi:
+            return (
+                "Bộ nhớ đệm tệp đính kèm đã hết hạn trên máy tính",
+                "Ảnh hoặc tệp được tham chiếu không còn trong hộp thư đến trên máy tính (không phải lỗi định dạng tệp).",
+                ["Nhấn Thử lại hoặc gỡ tệp đính kèm rồi chọn lại để gửi", "Nếu bạn vừa dọn ~/Multigravity/Inbox hoặc đổi máy chủ, hãy chọn lại tệp"]
+            )
+        case .id:
+            return (
+                "Cache lampiran kedaluwarsa di komputer",
+                "Gambar atau file yang direferensikan sudah tidak ada di kotak masuk komputer (bukan kesalahan format file).",
+                ["Ketuk Coba lagi atau hapus lalu pilih ulang lampiran sebelum mengirim", "Jika ~/Multigravity/Inbox baru dibersihkan atau host diganti, pilih ulang lampiran"]
+            )
+        case .th:
+            return (
+                "แคชไฟล์แนบหมดอายุหรือถูกลบบนคอมพิวเตอร์แล้ว",
+                "รูปภาพหรือไฟล์ที่อ้างอิงไม่อยู่ในกล่องขาเข้าบนคอมพิวเตอร์แล้ว (ไม่ใช่ข้อผิดพลาดของรูปแบบไฟล์)",
+                ["แตะลองอีกครั้ง หรือลบไฟล์แนบแล้วเลือกใหม่ก่อนส่ง", "หากเพิ่งล้าง ~/Multigravity/Inbox หรือเปลี่ยนโฮสต์ ให้เลือกไฟล์แนบใหม่อีกครั้ง"]
+            )
+        case .it:
+            return (
+                "Cache dell'allegato scaduta sul computer",
+                "L'immagine o il file indicato non è più nella casella in arrivo del computer (non è un errore di formato).",
+                ["Tocca Riprova oppure rimuovi e riseleziona l'allegato prima di inviare", "Se ~/Multigravity/Inbox è stata svuotata o hai cambiato host, allega di nuovo il file"]
+            )
+        case .pl:
+            return (
+                "Pamięć podręczna załącznika wygasła na komputerze",
+                "Obraz lub plik wskazywany przez wiadomość nie znajduje się już w skrzynce odbiorczej komputera (to nie błąd formatu).",
+                ["Dotknij Ponów lub usuń załącznik i dodaj go ponownie przed wysłaniem", "Jeśli wyczyszczono ~/Multigravity/Inbox lub zmieniono hosta, wybierz plik ponownie"]
+            )
+        case .ar:
+            return (
+                "انتهت صلاحية ذاكرة المرفق أو تم حذفه على الكمبيوتر",
+                "الصورة أو الملف المشار إليه لم يعد موجوداً في صندوق الوارد على الكمبيوتر (ليس خطأ في تنسيق الملف).",
+                ["اضغط إعادة المحاولة أو أزل المرفق وأعد إضافته قبل الإرسال", "إذا تم تنظيف ~/Multigravity/Inbox أو تغيير المضيف، أعد اختيار المرفق"]
+            )
+        case .uk:
+            return (
+                "Кеш вкладення застарів або файл видалено на ПК",
+                "Зображення чи файл, на який посилається повідомлення, більше немає у вхідних на комп'ютері (це не помилка формату).",
+                ["Натисніть «Повторити» або видаліть вкладення й додайте його знову", "Якщо очищали ~/Multigravity/Inbox або змінювали хост, виберіть файли повторно"]
+            )
+        case .he:
+            return (
+                "מטמון הקובץ המצורף פג תוקף או נמחק במחשב",
+                "התמונה או הקובץ שההודעה מפנה אליהם כבר אינם בתיבת הדואר הנכנס במחשב (זו אינה שגיאת פורמט).",
+                ["הקש נסה שוב או הסר את הקובץ המצורף ובחר אותו מחדש לפני השליחה", "אם ניקית את ~/Multigravity/Inbox או החלפת מארח, פשוט צרף שוב"]
+            )
+        case .ms:
+            return (
+                "Cache lampiran telah tamat tempoh pada komputer",
+                "Imej atau fail yang dirujuk tiada lagi dalam peti masuk komputer (bukan ralat format fail).",
+                ["Ketik Cuba semula atau buang dan pilih semula lampiran sebelum menghantar", "Jika ~/Multigravity/Inbox dibersihkan atau hos ditukar, pilih semula lampiran"]
+            )
+        case .en:
+            return (
+                "Cached attachment expired on desktop",
+                "An uploaded screenshot or file referenced by this message is no longer in the desktop inbox (this is not a file format error).",
+                ["Tap Retry, or remove and re-attach the screenshot/file before sending", "If ~/Multigravity/Inbox was cleaned or you switched hosts, simply re-select the attachment"]
+            )
+        }
     }
 
     private static func localizedDictationRateLimitedTitle() -> String {
@@ -1972,6 +2248,18 @@ public enum LinkDiagnosticRunner {
                 "Check `mgy service status`, `curl -s http://127.0.0.1:58900/healthz`, and `mgy lan status` to confirm local reachability and firewall rules for port 58900.",
                 "Inspect `mgy service logs` for relay disconnects, proxy/VPN interference, or computer sleep interruptions."
             ]
+        case .upstreamStreamTimeout:
+            return [
+                "This is an upstream model stream timeout between desktop Antigravity and the cloud model API (e.g. `stream idle timeout` / `context deadline exceeded`), NOT a local `mgy` gateway connectivity or pairing failure (no need to troubleshoot local gateway reachability, firewall ports, or re-pair).",
+                "Check the computer's network and proxy/VPN setup: if using a local proxy, enable TUN mode or switch to a more stable node that supports long-lived HTTP/2 and SSE streams to `*.googleapis.com`, and verify the computer did not sleep or switch networks mid-response.",
+                "Long stream idle timeouts (such as 5m0s) also occur with very large contexts or high reasoning effort; advise running `/compact`, splitting the context/task smaller, lowering reasoning effort, or starting a new conversation."
+            ]
+        case .upstreamModelNetwork:
+            return [
+                "This is an upstream network error between desktop Antigravity and the cloud model API, NOT a local `mgy` gateway connectivity or pairing failure (no need to troubleshoot local gateway reachability, firewall ports, or re-pair).",
+                "Check the computer's internet connection and proxy/VPN setup: if using a local proxy, enable TUN mode or switch to a healthier node that can reach `*.googleapis.com` and `oauth2.googleapis.com`, and verify the computer did not sleep or drop its network.",
+                "If the error persists across nodes, inspect desktop Antigravity logs to verify whether upstream TLS/DNS/proxy requests are failing."
+            ]
         case .gatewayValidation:
             return [
                 "This HTTP 400 was rejected by the local `mgy` gateway's parameter validation (NOT upstream Antigravity). Do NOT run `mgy clear` or re-pair.",
@@ -2019,15 +2307,17 @@ public enum LinkDiagnosticRunner {
 
     private static let reportSanitizeRules: [(regex: NSRegularExpression, replacement: String)] = [
         ("(?i)(Bearer\\s+)[A-Za-z0-9._~+/=-]+", "$1[REDACTED]"),
-        ("(?i)((?:Authorization|X-Mgy-Token|X-Mgy-E2EE-Device|CF-Access-Client-Id|CF-Access-Client-Secret)\\s*:\\s*)[^\\r\\n]+", "$1[REDACTED]"),
-        ("(?i)([?&]|\\b)(token|t|pk|secret|key|auth|csrf|password|authorization)=([^&\\s,;]+)", "$1$2=[REDACTED]"),
+        ("(?i)((?:Authorization|X-Mgy-Token|X-Mgy-E2EE-Device|X-Antigravity-Token|X-Device-Token|X-Auth-Token|CF-Access-Client-Id|CF-Access-Client-Secret|Cookie|Set-Cookie)\\s*:\\s*)[^\\r\\n]+", "$1[REDACTED]"),
+        ("(?i)(/__mgy_app_boot\\?[^\\s\"']*\\bs=)([^&\\s\"']+)", "$1[REDACTED]"),
+        ("(?i)([?&]|\\b)(token|ticket|t|pk|secret|key|auth|csrf|password|authorization|__mgy_loopback_sid)=([^&\\s,;\"']+)", "$1$2=[REDACTED]"),
+        ("(?<![A-Za-z0-9_])(?:mgyr1\\.[A-Za-z0-9._\\-+/=]{8,}|tok_[A-Za-z0-9._\\-]{8,}|eyJ[A-Za-z0-9_\\-]{6,}\\.[A-Za-z0-9_\\-]{6,}\\.[A-Za-z0-9_\\-]{6,})", "[REDACTED]"),
         ("(?i)\\br-[a-f0-9]{6,}\\.", "r-[REDACTED].")
     ].compactMap { pattern, replacement in
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
         return (regex, replacement)
     }
 
-    private static func sanitizeForReport(_ input: String) -> String {
+    static func sanitizeForReport(_ input: String) -> String {
         guard !input.isEmpty else { return input }
         var out = input
         for (regex, replacement) in reportSanitizeRules {
@@ -2041,7 +2331,7 @@ public enum LinkDiagnosticRunner {
         var lines: [String] = []
         lines.append("[Multigravity Network Diagnostic]")
         if !routeSummary.isEmpty {
-            lines.append("Route: \(routeSummary)")
+            lines.append("Route: \(sanitizeForReport(routeSummary))")
         }
         if !hops.isEmpty {
             lines.append("Link Probe:")
@@ -2054,7 +2344,7 @@ public enum LinkDiagnosticRunner {
                 case .running, .pending: mark = "SKIP"
                 }
                 let lat = hop.latencyMs.map { " (\($0)ms)" } ?? ""
-                lines.append("- [\(mark)] \(hop.title)\(lat): \(hop.detail)")
+                lines.append("- [\(mark)] \(hop.title)\(lat): \(sanitizeForReport(hop.detail))")
             }
         }
         return lines.joined(separator: "\n")

@@ -19,6 +19,8 @@ public final class ModelSlidePickerState {
     public var isPresented: Bool = false
     public var isInteractiveTapMode: Bool = false
     public var anchorRect: CGRect = .zero
+    @ObservationIgnored public weak var rootCoordinateView: UIView?
+    @ObservationIgnored public weak var anchorView: UIView?
     public var containerSize: CGSize = .zero
     public var providerKind: ModelProviderKind = .gemini
     public var rows: [ModelPickerRow] = []
@@ -55,6 +57,25 @@ public final class ModelSlidePickerState {
     }
 
     public init() {}
+
+    /// On-demand live chip frame in the `"chatRoot"` overlay coordinate space.
+    /// Avoids per-frame `.onGeometryChange` writes while scrolling the horizontal chip bar.
+    public func currentAnchorRectInRoot() -> CGRect {
+        guard let chipView = anchorView,
+              let rootView = rootCoordinateView,
+              chipView.window != nil,
+              rootView.window != nil,
+              chipView.bounds.width > 0 else {
+            return anchorRect
+        }
+        let r = chipView.convert(chipView.bounds, to: rootView)
+        return CGRect(
+            x: r.origin.x.rounded(),
+            y: r.origin.y.rounded(),
+            width: r.size.width.rounded(),
+            height: r.size.height.rounded()
+        )
+    }
 
     /// 长按打开全模型一级菜单：按 Gemini(蓝) -> Claude(橙) -> Orchestrator(钛灰) -> 其他 列出全部可用模型。
     public func open(activeModel: String) {
@@ -626,12 +647,17 @@ public struct ModelSlidePickerOverlay: View {
                         onSelectModel(only.id)
                         state.dismiss()
                     } else if state.hoveredRowIndex == index {
-                        // Second tap on same family keeps current active variant if present, otherwise picks default
-                        let targetIdx = state.preferredVariantIndex(for: row)
-                        if row.variantsTopToBottom.indices.contains(targetIdx) {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            onSelectModel(row.variantsTopToBottom[targetIdx].id)
+                        if isCurrentActive {
+                            // Keep currently active effort tier instead of downgrading to default
                             state.dismiss()
+                        } else {
+                            // Second tap on another family picks its default tier (e.g. Medium)
+                            let defIdx = min(max(0, row.defaultVariantIndex), row.variantsTopToBottom.count - 1)
+                            if row.variantsTopToBottom.indices.contains(defIdx) {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                onSelectModel(row.variantsTopToBottom[defIdx].id)
+                                state.dismiss()
+                            }
                         }
                     } else {
                         UISelectionFeedbackGenerator().selectionChanged()
@@ -690,6 +716,7 @@ public struct ModelSlidePickerOverlay: View {
                             .frame(height: 0.75)
                             .padding(.horizontal, 6)
                             .offset(y: -(state.leftRowSpacing / 2))
+                            .allowsHitTesting(false)
                     }
                 }
             }
@@ -706,7 +733,12 @@ public struct ModelSlidePickerOverlay: View {
             }
         }
         .frame(width: size.width, height: size.height)
-        .background(cardSurface(tint: nil))
+        .background(
+            cardSurface(tint: nil)
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .onTapGesture {}
+                .accessibilityHidden(true)
+        )
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -773,7 +805,12 @@ public struct ModelSlidePickerOverlay: View {
                     .frame(width: size.width)
             }
         }
-        .background(cardSurface(tint: rowColor))
+        .background(
+            cardSurface(tint: rowColor)
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .onTapGesture {}
+                .accessibilityHidden(true)
+        )
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -889,6 +926,7 @@ public struct ModelSwitchChipButton: View {
     let onSelectModel: (String) -> Void
     var onChipInteracted: (() -> Void)? = nil
     var onLongPressUsed: (() -> Void)? = nil
+    var onAnchorMounted: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -906,7 +944,8 @@ public struct ModelSwitchChipButton: View {
         onToggle: @escaping () -> Void,
         onSelectModel: @escaping (String) -> Void,
         onChipInteracted: (() -> Void)? = nil,
-        onLongPressUsed: (() -> Void)? = nil
+        onLongPressUsed: (() -> Void)? = nil,
+        onAnchorMounted: (() -> Void)? = nil
     ) {
         self.displayName = displayName
         self.foregroundColor = foregroundColor
@@ -920,6 +959,7 @@ public struct ModelSwitchChipButton: View {
         self.onSelectModel = onSelectModel
         self.onChipInteracted = onChipInteracted
         self.onLongPressUsed = onLongPressUsed
+        self.onAnchorMounted = onAnchorMounted
     }
 
     private var isXHighActive: Bool {
@@ -974,22 +1014,24 @@ public struct ModelSwitchChipButton: View {
             .scaleEffect(isPressing ? 0.96 : 1.0)
             .animation(.easeOut(duration: 0.12), value: isPressing)
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .onGeometryChange(for: CGRect.self) { proxy in
-                let r = proxy.frame(in: .named("chatRoot"))
-                return CGRect(x: r.origin.x.rounded(), y: r.origin.y.rounded(), width: r.size.width.rounded(), height: r.size.height.rounded())
-            } action: { newRect in
-                guard pickerState.anchorRect != newRect else { return }
-                DispatchQueue.main.async {
-                    if pickerState.anchorRect != newRect {
-                        pickerState.anchorRect = newRect
-                    }
-                }
-            }
             .overlay {
                 ChipLongPressSlideGestureOverlay(
                     isLongPressEnabled: true,
+                    deferPressFeedbackInScrollView: true,
                     minimumPressDuration: 0.22,
-                    anchorRectProvider: { pickerState.anchorRect },
+                    anchorRectProvider: { pickerState.currentAnchorRectInRoot() },
+                    coordinateSpaceViewProvider: { pickerState.rootCoordinateView },
+                    onHostViewAttached: { view in
+                        pickerState.anchorView = view
+                        if let onAnchorMounted {
+                            DispatchQueue.main.async {
+                                onAnchorMounted()
+                            }
+                        }
+                    },
+                    onLongPressAnchorResolved: { rect in
+                        pickerState.anchorRect = rect
+                    },
                     onPressingChanged: { pressing in
                         isPressing = pressing
                         if pressing {

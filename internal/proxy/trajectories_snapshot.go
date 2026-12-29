@@ -66,16 +66,18 @@ type cachedRawSummary struct {
 	hasTitle            bool
 	hasAnnTitle         bool
 	archived            bool
-	isSubagent          bool
-	isSideQuestion      bool
-	isHiddenAlways      bool
-	isDefaultCLISession bool
-	annProjectID        string
-	parentID            string
-	rootID              string
-	permissionPreset    string
-	sideChildIDs        []string
-	sideTitles          map[string]string
+	isSubagent             bool
+	isSideQuestion         bool
+	isHiddenAlways         bool
+	isDefaultCLISession    bool
+	isInteractivelyResumed bool
+	annProjectID           string
+	metaProjectID          string
+	parentID               string
+	rootID                 string
+	permissionPreset       string
+	sideChildIDs           []string
+	sideTitles             map[string]string
 }
 
 const maxRawSummaryParsedCacheEntries = 4096
@@ -97,17 +99,19 @@ func decodeSingleRawSummary(id string, raw json.RawMessage, rawHash uint64) *cac
 		return nil
 	}
 	cs := &cachedRawSummary{
-		rawHash:             rawHash,
-		data:                m,
-		isSubagent:          isSubagentTrajectoryMap(m, id),
-		isSideQuestion:      isSideQuestionTrajectoryMap(m, id),
-		isHiddenAlways:      isHiddenConversationMap(m, id),
-		isDefaultCLISession: isDefaultCLISessionMap(m, id),
-		annProjectID:        summaryAnnotationProjectID(m),
-		parentID:            extractSummaryParentID(m),
-		rootID:              extractSummaryRootID(m),
-		archived:            isSummaryArchived(m),
-		stepCount:           summaryStepCount(m["stepCount"]),
+		rawHash:                rawHash,
+		data:                   m,
+		isSubagent:             isSubagentTrajectoryMap(m, id),
+		isSideQuestion:         isSideQuestionTrajectoryMap(m, id),
+		isHiddenAlways:         isHiddenConversationMap(m, id),
+		isDefaultCLISession:    isDefaultCLISessionMap(m, id),
+		isInteractivelyResumed: isSummaryInteractivelyResumed(m),
+		annProjectID:           summaryAnnotationProjectID(m),
+		metaProjectID:          summaryMetaProjectID(m),
+		parentID:               extractSummaryParentID(m),
+		rootID:                 extractSummaryRootID(m),
+		archived:               isSummaryArchived(m),
+		stepCount:              summaryStepCount(m["stepCount"]),
 	}
 	if st, ok := m["status"].(string); ok {
 		cs.status = st
@@ -1046,6 +1050,9 @@ func isRawSummaryFresher(candidate, existing json.RawMessage) bool {
 		diskTitleMatchesUpstreamSummary(cur.annTitle(), candSum) {
 		return true
 	}
+	if cand.Annotations != nil && cand.Annotations.Pinned != nil && *cand.Annotations.Pinned != cur.pinned() {
+		return true
+	}
 	if !curViewStrictlyNewer {
 		if cand.annTitle() == "" && cur.annTitle() == "" {
 			if candSum := cand.summaryTitle(); candSum != "" && candSum != cur.summaryTitle() {
@@ -1224,6 +1231,8 @@ func (p *Proxy) fetchAllTrajectoriesComplete(ctx context.Context, port int, toke
 				}
 				if len(env.TrajectorySummaries) > 0 {
 					isCLIUpstream := p.isCLIUpstreamForVisibility()
+					annCandidates := p.antigravityHomeCandidates()
+					annPrefix := candidatesCachePrefix(annCandidates)
 					var promoted map[string]json.RawMessage
 					for id, raw := range env.TrajectorySummaries {
 						if IsCascadeDeletedOrEvicted(id) {
@@ -1231,7 +1240,7 @@ func (p *Proxy) fetchAllTrajectoriesComplete(ctx context.Context, port int, toke
 							continue
 						}
 						prev, exists := hubEntries[id]
-						if !exists && isHiddenRawSummaryForMode(id, raw, isCLIUpstream) {
+						if !exists && p.isHiddenRawSummaryForModeWithDisk(id, raw, isCLIUpstream, annCandidates, annPrefix) {
 							// Do not resurrect hidden / one-shot CLI tasks from GetAllCascadeTrajectories
 							// when upstream JetboxSubscribeToSummaries intentionally omitted them.
 							continue
@@ -1422,15 +1431,40 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 		hCtx = context.Background()
 	}
 	// Resolve hierarchy metadata from cached hierarchyCache/SQLite without mutating shared cached maps.
-	// Only copy an entry map if hierarchy needs to attach parentConversationId/nestingDepth.
+	// Only copy an entry map if hierarchy needs to attach parentConversationId/nestingDepth or run a SQLite lookup.
 	needHierarchyCopy := make(map[string]map[string]interface{})
+	var hierarchyOverridden map[string]bool
+	hierarchyMu.RLock()
 	for id, cs := range parsedEntries {
-		if cs.parentID == "" {
+		if cs.parentID != "" {
+			continue
+		}
+		if h, ok := hierarchyCache[id]; ok {
+			isNonSub := cs.isSideQuestion || isKnownStandaloneCascade(id) || isStandaloneForkSummaryMap(cs.data) || h.isStandaloneFork
+			if !isNonSub && (h.parentID != "" || h.depth > 0) {
+				enriched := shallowCopySummaryMap(cs.data)
+				if h.parentID != "" {
+					enriched["parentConversationId"] = h.parentID
+				}
+				if h.depth > 0 {
+					enriched["nestingDepth"] = h.depth
+				}
+				if hierarchyOverridden == nil {
+					hierarchyOverridden = make(map[string]bool)
+				}
+				hierarchyOverridden[id] = true
+				summariesView[id] = enriched
+				continue
+			}
+			if cs.status == "CASCADE_RUN_STATUS_RUNNING" {
+				needHierarchyCopy[id] = shallowCopySummaryMap(cs.data)
+			}
+		} else {
 			needHierarchyCopy[id] = shallowCopySummaryMap(cs.data)
 		}
 	}
+	hierarchyMu.RUnlock()
 	candidates := p.antigravityHomeCandidates()
-	var hierarchyOverridden map[string]bool
 	if len(needHierarchyCopy) > 0 {
 		EnrichSummariesHierarchyForDB(hCtx, p.getAntigravityDBPathInDirs(candidates), needHierarchyCopy)
 		for id, enriched := range needHierarchyCopy {
@@ -1578,6 +1612,8 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 	defaultTrajCache.trajCacheMu.RUnlock()
 
 	isCLIUpstream := p.isCLIUpstreamForVisibility()
+	archivedProjectIDs, _ := p.archivedProjectIDsAndSig()
+	var resolveWorkspaceFn func(string, []string, map[string]interface{}) resolvedWorkspaceInfo
 	out := &GatewaySummary{}
 	for id, rawS := range summariesView {
 		if rawS == nil || IsCascadeDeletedOrEvicted(id) || subagentIDs[id] {
@@ -1594,21 +1630,25 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 		hierarchyMu.RLock()
 		hMeta := hierarchyCache[id]
 		hierarchyMu.RUnlock()
-		if hMeta.hasSubagentOrScript || hMeta.hiddenAlways {
+		isStandalone := isKnownStandaloneCascade(id) || isStandaloneForkSummaryMap(rawS) || hMeta.isStandaloneFork
+		resumed := (cs != nil && !hierarchyOverridden[id] && cs.isInteractivelyResumed) || isSummaryInteractivelyResumed(rawS) || hMeta.interactivelyResumed
+		if !isStandalone && (hMeta.hasSubagentOrScript || (!resumed && hMeta.hiddenAlways)) {
 			continue
 		}
 		summaryDefCLI := isDefaultCLISessionMap(rawS, id)
 		summaryAnnPID := summaryAnnotationProjectID(rawS)
+		summaryMetaPID := summaryMetaProjectID(rawS)
 		if cs != nil && !hierarchyOverridden[id] {
 			summaryDefCLI = cs.isDefaultCLISession
 			summaryAnnPID = cs.annProjectID
+			summaryMetaPID = cs.metaProjectID
 		}
-		if !isCLIUpstream && (summaryDefCLI || hMeta.defaultCLIProject) {
+		if !isCLIUpstream && !isStandalone && !resumed && (summaryDefCLI || hMeta.defaultCLIProject) {
 			diskPID := ""
 			if summaryAnnPID == "" && !isCloudSummaryMap(rawS) && !p.IsCloudCascade(id) && !p.IsRemoteControlCascade(id) {
 				diskPID = readAnnotationFieldsInDirs(candidates, id).projectID
 			}
-			if isDefaultCLISessionWithOverrides(summaryDefCLI, hMeta.defaultCLIProject, summaryAnnPID, diskPID) {
+			if isDefaultCLISessionWithOverrides(summaryDefCLI, hMeta.defaultCLIProject, summaryAnnPID, diskPID, summaryMetaPID) {
 				continue
 			}
 		}
@@ -1626,6 +1666,32 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 		}
 		if archived {
 			continue
+		}
+		if len(archivedProjectIDs) > 0 {
+			effAnnPID := summaryAnnPID
+			if effAnnPID == "" && !isCloudSummaryMap(rawS) && !p.IsCloudCascade(id) && !p.IsRemoteControlCascade(id) {
+				effAnnPID = readAnnotationFieldsInDirs(candidates, id).projectID
+			}
+			if effAnnPID != "outside-of-project" {
+				effPID := effAnnPID
+				if effPID == "" && summaryMetaPID != "outside-of-project" {
+					effPID = summaryMetaPID
+				}
+				if effPID == "" {
+					if resolveWorkspaceFn == nil {
+						resolveWorkspaceFn = p.BuildWorkspaceResolver()
+					}
+					var sourceMeta map[string]interface{}
+					if meta, _ := rawS["trajectoryMetadata"].(map[string]interface{}); meta != nil {
+						sourceMeta, _ = meta["sourceMetadata"].(map[string]interface{})
+					}
+					wsURIs := extractSummaryWorkspaceURIsFast(rawS)
+					effPID = resolveWorkspaceFn("", wsURIs, sourceMeta).ProjectID
+				}
+				if effPID != "" && archivedProjectIDs[effPID] {
+					continue
+				}
+			}
 		}
 
 		status := rawStatuses[id]
@@ -1740,6 +1806,7 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 		if qCount > 0 {
 			out.QueuedCount += qCount
 		}
+		p.ApplyScheduledSummaryFields(id, s, "")
 		cState := ComputeCanonicalSummaryState(s, qCount, now)
 		switch cState.ResolvedStatus {
 		case ResolvedStatusAction:
