@@ -684,9 +684,18 @@ public struct AccountQuotaSheet: View {
                 HStack(spacing: 2) {
                     ForEach(QuotaSummaryFamily.allCases, id: \.self) { family in
                         let isSelected = summaryFamily == family
-                        let tint: Color = family == .gemini
-                            ? Color(red: 37.0 / 255.0, green: 99.0 / 255.0, blue: 235.0 / 255.0)
-                            : Color(red: 217.0 / 255.0, green: 119.0 / 255.0, blue: 6.0 / 255.0)
+                        let selectedTextColor: Color = {
+                            switch family {
+                            case .gemini:
+                                return colorScheme == .dark
+                                    ? Color(red: 96.0 / 255.0, green: 165.0 / 255.0, blue: 250.0 / 255.0)
+                                    : Color(red: 37.0 / 255.0, green: 99.0 / 255.0, blue: 235.0 / 255.0)
+                            case .claude:
+                                return colorScheme == .dark
+                                    ? Color(red: 251.0 / 255.0, green: 191.0 / 255.0, blue: 36.0 / 255.0)
+                                    : Color(red: 217.0 / 255.0, green: 119.0 / 255.0, blue: 6.0 / 255.0)
+                            }
+                        }()
                         Button {
                             guard summaryFamily != family else { return }
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -695,94 +704,170 @@ public struct AccountQuotaSheet: View {
                             }
                         } label: {
                             Text(family.rawValue)
-                                .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                                .foregroundColor(isSelected ? tint : .secondary)
-                                .padding(.horizontal, 9)
+                                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                                .foregroundColor(isSelected ? selectedTextColor : .secondary)
+                                .padding(.horizontal, 10)
                                 .padding(.vertical, 4)
                                 .background(
                                     Capsule(style: .continuous)
-                                        .fill(isSelected ? tint.opacity(colorScheme == .dark ? 0.24 : 0.14) : Color.clear)
+                                        .fill(
+                                            isSelected
+                                                ? (colorScheme == .dark
+                                                    ? Color.white.opacity(0.14)
+                                                    : Color(uiColor: .secondarySystemGroupedBackground))
+                                                : Color.clear
+                                        )
+                                        .shadow(
+                                            color: isSelected && colorScheme != .dark
+                                                ? Color.black.opacity(0.08)
+                                                : Color.clear,
+                                            radius: 2,
+                                            x: 0,
+                                            y: 1
+                                        )
                                 )
                                 .contentShape(Capsule(style: .continuous))
                         }
                         .buttonStyle(SummaryCapsuleButtonStyle())
                     }
                 }
-                .padding(2)
+                .padding(2.5)
                 .background(
                     Capsule(style: .continuous)
                         .fill(Color(uiColor: .tertiarySystemFill))
                 )
                 .fixedSize()
             }
+            .padding(.horizontal, 4)
 
-            Divider()
-                .opacity(0.6)
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(Array(summaries.enumerated()), id: \.element.id) { index, item in
+                    if index > 0 {
+                        Divider()
+                            .opacity(0.5)
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            summaryTierBadge(item)
+                            Text("×\(item.accountCount)")
+                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                .foregroundColor(.secondary)
+                            Spacer(minLength: 4)
+                        }
 
-            VStack(spacing: 8) {
-                ForEach(summaries) { item in
-                    HStack(spacing: 8) {
-                        summaryTierBadge(item)
-                        Spacer(minLength: 4)
-                        HStack(spacing: 14) {
-                            summaryMetricPair(label: "5h", text: item.shortText, average: item.shortAverage)
-                            summaryMetricPair(label: "周", text: item.weekText, average: item.weekAverage)
+                        HStack(spacing: 10) {
+                            summaryMetricTile(
+                                label: String(localized: "5小时"),
+                                text: item.shortText,
+                                average: item.shortAverage
+                            )
+                            summaryMetricTile(
+                                label: String(localized: "每周"),
+                                text: item.weekText,
+                                average: item.weekAverage
+                            )
                         }
                     }
                 }
             }
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                    .shadow(color: Color.black.opacity(0.03), radius: 4, x: 0, y: 1)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
+            )
         }
-        .padding(14)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                .shadow(color: Color.black.opacity(0.03), radius: 4, x: 0, y: 1)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
-        )
     }
 
     @ViewBuilder
     private func summaryTierBadge(_ item: TierQuotaSummary) -> some View {
-        let tint: Color = switch item.tier {
+        switch item.tier {
         case .pro:
-            Color(red: 29.0 / 255.0, green: 78.0 / 255.0, blue: 216.0 / 255.0)
-        case .ultra5x, .ultra20x:
-            Color(red: 217.0 / 255.0, green: 119.0 / 255.0, blue: 6.0 / 255.0)
-        }
-        HStack(spacing: 4) {
             Text(item.tier.displayName)
-                .font(.system(size: 10.5, weight: .bold))
-                .tracking(0.3)
-            Text("×\(item.accountCount)")
-                .font(.system(size: 10.5, weight: .semibold))
-                .monospacedDigit()
-                .opacity(0.85)
+                .font(.system(size: 9.5, weight: .bold))
+                .tracking(0.4)
+                .foregroundColor(.white)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2.5)
+                .background(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 29.0 / 255.0, green: 78.0 / 255.0, blue: 216.0 / 255.0),
+                            Color(red: 14.0 / 255.0, green: 165.0 / 255.0, blue: 165.0 / 255.0)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .fixedSize()
+        case .ultra5x, .ultra20x:
+            Text(item.tier.displayName)
+                .font(.system(size: 9.5, weight: .heavy))
+                .tracking(0.5)
+                .foregroundColor(.white)
+                .shadow(color: Color(red: 124.0 / 255.0, green: 45.0 / 255.0, blue: 18.0 / 255.0).opacity(0.35), radius: 1, x: 0, y: 0.8)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2.5)
+                .background(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 217.0 / 255.0, green: 119.0 / 255.0, blue: 6.0 / 255.0),
+                            Color(red: 245.0 / 255.0, green: 158.0 / 255.0, blue: 11.0 / 255.0),
+                            Color(red: 234.0 / 255.0, green: 88.0 / 255.0, blue: 12.0 / 255.0)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .fixedSize()
         }
-        .foregroundColor(colorScheme == .dark ? tint.opacity(0.95) : tint)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3.5)
-        .background(
-            Capsule(style: .continuous)
-                .fill(tint.opacity(colorScheme == .dark ? 0.20 : 0.12))
-        )
-        .fixedSize()
     }
 
     @ViewBuilder
-    private func summaryMetricPair(label: String, text: String, average: Double?) -> some View {
-        HStack(spacing: 4) {
-            Text(label)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundColor(.secondary)
-            Text(text)
-                .font(.system(size: 14, weight: .semibold))
-                .monospacedDigit()
-                .foregroundColor(average.map { colorForPercent($0) } ?? .secondary)
+    private func summaryMetricTile(label: String, text: String, average: Double?) -> some View {
+        let accentColor = average.map { colorForPercent($0) } ?? .secondary
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 4) {
+                Text(label)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(text)
+                    .font(.system(size: 13.5, weight: .bold, design: .monospaced))
+                    .foregroundColor(accentColor)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.primary.opacity(0.08))
+                    if let avg = average {
+                        let ratio = max(0, min(1, avg / 100.0))
+                        Capsule()
+                            .fill(accentColor)
+                            .frame(width: geo.size.width * CGFloat(ratio))
+                    }
+                }
+            }
+            .frame(height: 4)
+            .environment(\.layoutDirection, .leftToRight)
         }
-        .fixedSize()
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color(uiColor: .tertiarySystemGroupedBackground))
+        )
     }
 
     @ViewBuilder
