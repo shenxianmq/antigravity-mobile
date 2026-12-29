@@ -16,7 +16,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png?v=4" />
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=4" />
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=4" />
-  <link rel="stylesheet" href="/style.css?v=151" />
+  <link rel="stylesheet" href="/style.css?v=152" />
   <link rel="stylesheet" href="/js/vendor/katex/katex.min.css?v=1" data-mgy-katex-css="1" />
 </head>
 <body>
@@ -536,6 +536,10 @@
 
             <button id="btn-workflow-templates" class="chip-pill" type="button" title="单击打开 Workflow 模板，长按上滑快捷输入">
               <span>Workflow</span>
+            </button>
+
+            <button id="btn-prompts" class="chip-pill" type="button" title="打开 AGY Plus 常用提示词锦囊">
+              <span>锦囊</span>
             </button>
 
             <button id="btn-changes" class="chip-pill hidden" type="button" data-feature="changes" title="本会话改动">
@@ -2123,6 +2127,19 @@ const codeSize = 13.0 * codeScale;</code></pre>
       </div>
     </div>
 
+    <!-- iOS Bottom Sheet: AGY Plus 锦囊（js/prompts.js） -->
+    <div id="sheet-prompts" class="ios-sheet-overlay hidden" role="dialog" aria-modal="true" aria-label="锦囊">
+      <div class="ios-sheet-card tall-sheet-card">
+        <div class="sheet-grabber"></div>
+        <div class="sheet-header">
+          <button id="btn-prompts-refresh" class="sheet-header-btn" type="button" aria-label="刷新">刷新</button>
+          <h2 id="prompts-title" class="sheet-title">锦囊</h2>
+          <button id="btn-prompts-close" class="sheet-header-btn primary" type="button">完成</button>
+        </div>
+        <div id="prompts-body" class="sheet-body prompts-sheet-body"></div>
+      </div>
+    </div>
+
     <!-- iOS Bottom Sheet: Git 提交（js/git.js） -->
     <div id="sheet-git" class="ios-sheet-overlay hidden" role="dialog" aria-modal="true" aria-label="提交改动">
       <div class="ios-sheet-card tall-sheet-card">
@@ -2925,6 +2942,7 @@ const codeSize = 13.0 * codeScale;</code></pre>
   <script defer src="/js/media.js?v=70"></script>
   <script defer src="/js/msgmenu.js?v=18"></script>
   <script defer src="/js/slash.js?v=13"></script>
+  <script defer src="/js/prompts.js?v=1"></script>
   <script defer src="/js/models.js?v=12"></script>
   <script defer src="/js/subagents.js?v=9"></script>
   <script defer src="/js/swarm.js?v=17"></script>

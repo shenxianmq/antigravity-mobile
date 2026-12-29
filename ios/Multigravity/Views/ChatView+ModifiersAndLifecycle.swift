@@ -860,6 +860,7 @@ extension ChatView {
         showSwarmSheet = false
         showContextAuditSheet = false
         showWorkflowTemplateSheet = false
+        showPromptsSheet = false
         workflowSheetStartInEditMode = false
         showCameraPicker = false
         showDocumentScanner = false

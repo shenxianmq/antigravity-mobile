@@ -381,7 +381,10 @@ def _drive_conversations_search(page: Any, out_dir: Path) -> dict[str, Any]:
 
     search = page.locator("#conv-search")
     search.fill("沈府")
-    page.wait_for_timeout(350)
+    page.wait_for_function(
+        "() => document.querySelectorAll('#conversations-list .conv-card').length === 1",
+        timeout=3000,
+    )
     matched_titles = [t.strip() for t in page.locator("#conversations-list .conv-card").all_inner_texts()]
     clear_visible = page.locator("#btn-search-clear").is_visible()
     page.screenshot(path=str(out_dir / "conversations-search-02-match.png"))
@@ -394,7 +397,9 @@ def _drive_conversations_search(page: Any, out_dir: Path) -> dict[str, Any]:
     })
 
     search.fill("不存在的火山关键字xyz")
-    page.wait_for_timeout(350)
+    # Wait past the 350ms content-search debounce + SearchConversations RPC settle so
+    # syncNoMatchState(false) unhides #conversations-list .no-match-state cleanly.
+    page.wait_for_selector("#conversations-list .no-match-state:not(.hidden)", state="visible", timeout=4000)
     empty_count = page.locator("#conversations-list .conv-card").count()
     list_text = page.locator("#conversations-list").inner_text().strip()
     page.screenshot(path=str(out_dir / "conversations-search-03-empty.png"))
@@ -406,7 +411,10 @@ def _drive_conversations_search(page: Any, out_dir: Path) -> dict[str, Any]:
     })
 
     page.locator("#btn-search-clear").click()
-    page.wait_for_timeout(350)
+    page.wait_for_function(
+        f"() => document.querySelectorAll('#conversations-list .conv-card').length === {initial_count}",
+        timeout=3000,
+    )
     restored_count = page.locator("#conversations-list .conv-card").count()
     search_val = search.input_value()
     page.screenshot(path=str(out_dir / "conversations-search-04-cleared.png"))

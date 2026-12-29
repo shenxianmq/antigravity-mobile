@@ -1,0 +1,140 @@
+/* AGY Plus Prompts Sheet (只读同步桌面端锦囊) */
+.prompts-sheet-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px 20px;
+}
+
+.prompts-search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.prompts-search-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--ios-separator);
+  border-radius: 10px;
+  background: var(--ios-secondary-bg);
+  color: var(--ios-label);
+  font-size: 14px;
+  padding: 8px 12px;
+  outline: none;
+}
+
+.prompts-search-input:focus {
+  border-color: var(--ios-blue);
+}
+
+.prompts-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+
+.prompts-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.prompts-tab {
+  flex: 0 0 auto;
+  border: 1px solid var(--ios-separator);
+  background: var(--ios-secondary-bg);
+  color: var(--ios-secondary-label, var(--ios-label));
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.prompts-tab.active {
+  background: var(--ios-blue);
+  border-color: var(--ios-blue);
+  color: #fff;
+}
+
+.prompts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prompts-card {
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--ios-separator);
+  border-radius: 12px;
+  background: var(--ios-secondary-bg);
+  color: var(--ios-label);
+  padding: 11px 13px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: transform 0.12s ease, border-color 0.12s ease;
+}
+
+.prompts-card:active {
+  transform: scale(0.99);
+}
+
+.prompts-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.prompts-card-name {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ios-label);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prompts-card-cat {
+  flex: 0 0 auto;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(120, 120, 128, 0.14);
+  color: var(--ios-secondary-label, var(--ios-label));
+}
+
+.prompts-card-note {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ios-blue);
+}
+
+.prompts-card-preview {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ios-secondary-label, var(--ios-label));
+  opacity: 0.85;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.prompts-empty {
+  text-align: center;
+  padding: 36px 16px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ios-secondary-label, var(--ios-label));
+  opacity: 0.78;
+}

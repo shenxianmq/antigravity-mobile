@@ -613,6 +613,16 @@ extension APIClient {
         )
     }
 
+    /// 获取桌面端 AGY Plus 锦囊列表（GET /gateway/prompts，只读同步）。
+    public func fetchAgyPlusPrompts(baseURL: URL) async throws -> AgyPlusPromptsResponse {
+        try await gatewayJSONRequest(
+            method: "GET",
+            path: "gateway/prompts",
+            baseURL: baseURL,
+            failurePrefix: String(localized: "获取锦囊失败")
+        )
+    }
+
     /// 保存新建对话 2×2 快捷指令配置（PUT /gateway/launchpad-shortcuts）。
     public func saveLaunchpadShortcuts(_ items: [LaunchpadShortcutItem], customized: Bool, baseURL: URL) async throws -> LaunchpadShortcutsResponse {
         let body = try JSONEncoder().encode(LaunchpadShortcutsUpdateRequest(customized: customized, items: items))

@@ -1064,6 +1064,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.HandleWorkflowTemplates(w, r)
 		return
 	}
+	if r.URL.Path == "/gateway/prompts" {
+		p.HandlePrompts(w, r)
+		return
+	}
 	if r.URL.Path == "/gateway/launchpad-shortcuts" {
 		p.HandleLaunchpadShortcuts(w, r)
 		return

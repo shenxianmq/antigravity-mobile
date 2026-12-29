@@ -66,6 +66,7 @@ public struct ChatView: View {
     @State var showContextAuditSheet = false
     @State var showErrorTroubleshootSheet = false
     @State var showWorkflowTemplateSheet = false
+    @State var showPromptsSheet = false
     @State var showDraftWorkspaceSwitcher = false
     @State var showSettingsSheet = false
     @State var pendingAddGatewayAfterSettings = false

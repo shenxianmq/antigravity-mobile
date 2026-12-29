@@ -941,6 +941,14 @@
       "android": "supported",
       "note": "New-chat launchpad shortcuts shared across PWA, iOS, and Android."
     },
+    "/gateway/prompts": {
+      "category": "prompts",
+      "desktop_web": "native_upstream",
+      "web_pwa": "supported",
+      "ios": "supported",
+      "android": "exempt",
+      "note": "Read-only mirror of local agy-plus prompts.json for Web PWA and iOS (Android skipped per workspace rule)."
+    },
     "/gateway/marketplace": {
       "category": "plugins",
       "desktop_web": "native_upstream",

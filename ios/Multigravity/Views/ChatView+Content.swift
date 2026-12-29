@@ -202,6 +202,12 @@ extension ChatView {
                 viewModel.ensureSlashCommands()
             }
         }
+        .sheet(isPresented: $showPromptsSheet) {
+            AgyPlusPromptsSheet { item in
+                viewModel.applyWorkflowTemplate(item.content)
+                isInputFocused = true
+            }
+        }
         .sheet(isPresented: $showDraftWorkspaceSwitcher) {
             NewConversationSheet(onSelectProject: { project in
                 viewModel.switchDraftProject(project)

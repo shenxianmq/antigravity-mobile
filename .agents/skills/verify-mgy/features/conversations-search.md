@@ -31,5 +31,5 @@ Preconditions:
 ## Gotchas
 
 - The search input ID is `#conv-search` (not `#search-input`).
-- Filtering debounces briefly after input; wait for the rendered cards to settle rather than asserting synchronously on the same tick.
+- Filtering debounces briefly (120ms local filter + 350ms `scheduleContentSearch()` RPC debounce); while content search is loading, `syncNoMatchState(true)` temporarily hides `#conversations-list .no-match-state`, so always wait for `.no-match-state:not(.hidden)` to become visible rather than using a fixed 350ms sleep.
 - Full-text content search hits from live `SearchConversations` RPC are not populated in offline mock mode; only title/workspace list filtering is covered offline.

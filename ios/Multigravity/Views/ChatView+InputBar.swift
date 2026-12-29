@@ -526,6 +526,16 @@ extension ChatView {
                         }
                     )
 
+                    // 2c. 锦囊：只读同步桌面端 AGY Plus prompts.json
+                    PromptsChipButton {
+                        isInputFocused = false
+                        if modelPickerState.isPresented { modelPickerState.dismiss() }
+                        if permissionPickerState.isPresented { permissionPickerState.dismiss() }
+                        if workflowPickerState.isPresented { workflowPickerState.dismiss() }
+                        if commitPickerState.isPresented { commitPickerState.dismiss() }
+                        showPromptsSheet = true
+                    }
+
                     // 3. Commit：打开 Git 提交浮窗（长按上滑快捷填充 Commit 命令，仅在有工作区变动时可上滑）
                     if viewModel.hasGitChanges {
                         CommitChipButton(
@@ -1018,6 +1028,15 @@ extension ChatView {
                                     }
                                 }
                             )
+
+                            PromptsChipButton {
+                                isInputFocused = false
+                                if modelPickerState.isPresented { modelPickerState.dismiss() }
+                                if permissionPickerState.isPresented { permissionPickerState.dismiss() }
+                                if workflowPickerState.isPresented { workflowPickerState.dismiss() }
+                                if commitPickerState.isPresented { commitPickerState.dismiss() }
+                                showPromptsSheet = true
+                            }
 
                             if viewModel.hasGitChanges {
                                 CommitChipButton(
