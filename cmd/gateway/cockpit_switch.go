@@ -130,6 +130,9 @@ func classifyCockpitSwitchError(uiLang string, err error) (status int, code stri
 	case errors.Is(err, cockpit.ErrSwitchKeychainWriteFailed):
 		return http.StatusInternalServerError, "KEYCHAIN_WRITE_FAILED", i18n.CatFor(uiLang, "gateway.cockpit_switch.failed_to_update_the_system_credenti")
 
+	case errors.Is(err, cockpit.ErrSwitchGravitySwitchUnavailable):
+		return http.StatusConflict, "COCKPIT_REQUIRED", strings.ReplaceAll(i18n.CatFor(uiLang, "gateway.cockpit_switch.cannot_read_local_power_tools_accoun"), "Power Tools", "GravitySwitch")
+
 	case errors.Is(err, cockpit.ErrSwitchPowerToolsUnavailable):
 		return http.StatusConflict, "COCKPIT_REQUIRED", i18n.CatFor(uiLang, "gateway.cockpit_switch.cannot_read_local_power_tools_accoun")
 

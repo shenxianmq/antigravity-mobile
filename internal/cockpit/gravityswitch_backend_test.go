@@ -3,10 +3,12 @@ package cockpit
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -155,5 +157,226 @@ func TestGravitySwitch_ParseAndGetQuotas(t *testing.T) {
 	if teamAcc.Gemini5h != nil || teamAcc.GeminiWeekly != nil || teamAcc.Claude5h != nil || teamAcc.ClaudeWeekly != nil {
 		t.Fatalf("teamAcc shared quota should keep nil buckets, got g5=%+v gw=%+v c5=%+v cw=%+v",
 			teamAcc.Gemini5h, teamAcc.GeminiWeekly, teamAcc.Claude5h, teamAcc.ClaudeWeekly)
+	}
+}
+
+func TestGravitySwitch_TopLevelDispatch(t *testing.T) {
+	f80 := 0.8
+	now := time.Date(2026, 12, 29, 2, 0, 0, 0, time.UTC)
+	cfDate := float64(now.Unix()) - appleReferenceEpochOffsetSec
+
+	entries := []gravitySwitchEntry{
+		{
+			ID: "gs-main",
+			Snapshot: &gravitySwitchSnapshot{
+				Email: "gs-main@example.com",
+				Tier:  "PRO",
+				Date:  cfDate,
+				Buckets: []gravitySwitchBucket{
+					{BucketID: "gemini-5h", RemainingFraction: &f80},
+				},
+			},
+		},
+		{
+			ID: "gs-backup",
+			Snapshot: &gravitySwitchSnapshot{
+				Email: "gs-backup@example.com",
+				Tier:  "PRO",
+				Date:  cfDate,
+				Buckets: []gravitySwitchBucket{
+					{BucketID: "gemini-5h", RemainingFraction: &f80},
+				},
+			},
+		},
+	}
+
+	tmpDir := t.TempDir()
+	plistFile := filepath.Join(tmpDir, "com.shenxian.GravitySwitch.plist")
+	if err := os.WriteFile(plistFile, buildTestGravitySwitchXML(t, "gs-main", entries), 0o600); err != nil {
+		t.Fatalf("write plist: %v", err)
+	}
+	emptyProfilesDir := filepath.Join(tmpDir, "empty-profiles")
+	if err := os.MkdirAll(emptyProfilesDir, 0o700); err != nil {
+		t.Fatalf("mkdir profiles: %v", err)
+	}
+
+	// Point COCKPIT_DATA_DIR to a non-existent dir while GRAVITYSWITCH_PLIST_PATH is explicitly set,
+	// so auto mode deterministically activates GravitySwitch and any accidental Cockpit fallback fails loudly.
+	t.Setenv("MGY_ACCOUNT_BACKEND", "auto")
+	t.Setenv("GRAVITYSWITCH_PLIST_PATH", plistFile)
+	t.Setenv("GRAVITYSWITCH_PROFILES_DIR", emptyProfilesDir)
+	t.Setenv("COCKPIT_DATA_DIR", filepath.Join(tmpDir, "nonexistent-cockpit"))
+	InvalidateQuotaCache()
+	t.Cleanup(InvalidateQuotaCache)
+
+	if got := ActiveAccountBackendKind(); got != BackendGravitySwitch {
+		t.Fatalf("ActiveAccountBackendKind() = %q, want %q", got, BackendGravitySwitch)
+	}
+
+	// 1. Top-level GetQuotas must dispatch to GravitySwitch.
+	quotas, err := GetQuotas("gs-main@example.com")
+	if err != nil {
+		t.Fatalf("GetQuotas() error = %v", err)
+	}
+	if len(quotas.Accounts) != 2 || quotas.Accounts[0].Email != "gs-main@example.com" {
+		t.Fatalf("GetQuotas() unexpected accounts: %+v", quotas.Accounts)
+	}
+
+	// 2. Top-level RefreshBackupQuotas must dispatch to GravitySwitch (never Cockpit WS).
+	refreshed, outcome := RefreshBackupQuotas(RefreshModeManual, "gs-main@example.com")
+	if outcome.Status != RefreshStatusRefreshed || refreshed == nil || len(refreshed.Accounts) != 2 {
+		t.Fatalf("RefreshBackupQuotas() = (%+v, %+v), want refreshed with 2 accounts", refreshed, outcome)
+	}
+
+	// 3. EnsureCockpitAntigravityConfig must be a no-op under GravitySwitch.
+	if err := EnsureCockpitAntigravityConfig(); err != nil {
+		t.Fatalf("EnsureCockpitAntigravityConfig() error = %v, want nil", err)
+	}
+
+	// 4. Top-level SwitchAccount must dispatch to switchAccountViaGravitySwitch:
+	//    - Missing profile token for a known GravitySwitch entry returns ErrSwitchOAuthUnavailable (not Cockpit WS error).
+	//    - Unknown account ID returns ACCOUNT_NOT_FOUND from GravitySwitch lookup.
+	if err := SwitchAccount("gs-backup"); !errors.Is(err, ErrSwitchOAuthUnavailable) {
+		t.Fatalf("SwitchAccount(gs-backup) err = %v, want ErrSwitchOAuthUnavailable", err)
+	}
+	if err := SwitchAccount("gs-missing"); err == nil || !strings.Contains(err.Error(), "ACCOUNT_NOT_FOUND") {
+		t.Fatalf("SwitchAccount(gs-missing) err = %v, want ACCOUNT_NOT_FOUND", err)
+	}
+}
+
+func writeTestGravitySwitchSession(t *testing.T, profilesDir, profileID, refreshToken string) {
+	t.Helper()
+	sessionPath := filepath.Join(profilesDir, profileID, "home", ".gemini", "antigravity-cli", "antigravity-oauth-token-unified")
+	if err := os.MkdirAll(filepath.Dir(sessionPath), 0o700); err != nil {
+		t.Fatalf("mkdir session dir: %v", err)
+	}
+	payload := fmt.Sprintf(`{"token":{"refresh_token":%q}}`, refreshToken)
+	if err := os.WriteFile(sessionPath, []byte(payload), 0o600); err != nil {
+		t.Fatalf("write session file: %v", err)
+	}
+}
+
+func TestGravitySwitch_SwitchRollbackOnVerificationMismatch(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("HOME", tmpDir)
+	profilesDir := filepath.Join(tmpDir, "profiles")
+	writeTestGravitySwitchSession(t, profilesDir, "gs-orig", "refresh-orig-token")
+	writeTestGravitySwitchSession(t, profilesDir, "gs-target", "refresh-target-token")
+
+	entries := []gravitySwitchEntry{
+		{ID: "gs-orig", Snapshot: &gravitySwitchSnapshot{Email: "orig@example.com", Tier: "PRO"}},
+		{ID: "gs-target", Snapshot: &gravitySwitchSnapshot{Email: "target@example.com", Tier: "PRO"}},
+	}
+	plistFile := filepath.Join(tmpDir, "com.shenxian.GravitySwitch.plist")
+	if err := os.WriteFile(plistFile, buildTestGravitySwitchXML(t, "gs-orig", entries), 0o600); err != nil {
+		t.Fatalf("write plist: %v", err)
+	}
+
+	t.Setenv("MGY_ACCOUNT_BACKEND", "gravityswitch")
+	t.Setenv("GRAVITYSWITCH_PLIST_PATH", plistFile)
+	t.Setenv("GRAVITYSWITCH_PROFILES_DIR", profilesDir)
+
+	origQuit := quitAntigravityBeforeSwitch
+	origLaunch := launchAntigravityFn
+	origWait := waitLiveUserEmailFn
+	origWriteKeychain := gravitySwitchWriteKeychainFn
+	origWriteActive := gravitySwitchWriteActiveFn
+	origDelay := relaunchSettleDelay
+	t.Cleanup(func() {
+		quitAntigravityBeforeSwitch = origQuit
+		launchAntigravityFn = origLaunch
+		waitLiveUserEmailFn = origWait
+		gravitySwitchWriteKeychainFn = origWriteKeychain
+		gravitySwitchWriteActiveFn = origWriteActive
+		relaunchSettleDelay = origDelay
+	})
+
+	relaunchSettleDelay = 0
+	quitCount := 0
+	launchCount := 0
+	waitCount := 0
+	var writtenSecrets []string
+	var writtenActiveIDs []string
+
+	quitAntigravityBeforeSwitch = func() error { quitCount++; return nil }
+	launchAntigravityFn = func() error { launchCount++; return nil }
+	gravitySwitchWriteKeychainFn = func(_, _, secret string) error {
+		writtenSecrets = append(writtenSecrets, secret)
+		return nil
+	}
+	gravitySwitchWriteActiveFn = func(id string) error {
+		writtenActiveIDs = append(writtenActiveIDs, id)
+		return nil
+	}
+	waitLiveUserEmailFn = func(time.Duration) (string, error) {
+		waitCount++
+		if waitCount == 1 {
+			return "wrong@example.com", nil // triggers rollback
+		}
+		return "orig@example.com", nil // rollback verification succeeds
+	}
+
+	err := SwitchAccount("gs-target")
+	if !errors.Is(err, ErrSwitchVerificationMismatch) {
+		t.Fatalf("SwitchAccount err = %v, want ErrSwitchVerificationMismatch", err)
+	}
+	if quitCount != 2 || launchCount != 2 {
+		t.Fatalf("quitCount=%d launchCount=%d, want 2 and 2 (switch + rollback)", quitCount, launchCount)
+	}
+	if len(writtenActiveIDs) != 2 || writtenActiveIDs[0] != "gs-target" || writtenActiveIDs[1] != "gs-orig" {
+		t.Fatalf("writtenActiveIDs = %v, want [gs-target gs-orig]", writtenActiveIDs)
+	}
+	if len(writtenSecrets) != 2 || writtenSecrets[0] == writtenSecrets[1] {
+		t.Fatalf("expected 2 distinct keychain writes (target then orig), got %d", len(writtenSecrets))
+	}
+	decodedOrig, decErr := base64.StdEncoding.DecodeString(strings.TrimPrefix(writtenSecrets[1], "go-keyring-base64:"))
+	if decErr != nil || !strings.Contains(string(decodedOrig), "refresh-orig-token") {
+		t.Fatalf("rollback secret did not restore original token: %q (err=%v)", string(decodedOrig), decErr)
+	}
+}
+
+func TestGravitySwitch_SwitchReopensAppOnKeychainWriteFailure(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("HOME", tmpDir)
+	profilesDir := filepath.Join(tmpDir, "profiles")
+	writeTestGravitySwitchSession(t, profilesDir, "gs-target", "refresh-target-token")
+
+	entries := []gravitySwitchEntry{
+		{ID: "gs-target", Snapshot: &gravitySwitchSnapshot{Email: "target@example.com", Tier: "PRO"}},
+	}
+	plistFile := filepath.Join(tmpDir, "com.shenxian.GravitySwitch.plist")
+	if err := os.WriteFile(plistFile, buildTestGravitySwitchXML(t, "gs-target", entries), 0o600); err != nil {
+		t.Fatalf("write plist: %v", err)
+	}
+
+	t.Setenv("MGY_ACCOUNT_BACKEND", "gravityswitch")
+	t.Setenv("GRAVITYSWITCH_PLIST_PATH", plistFile)
+	t.Setenv("GRAVITYSWITCH_PROFILES_DIR", profilesDir)
+
+	origQuit := quitAntigravityBeforeSwitch
+	origLaunch := launchAntigravityFn
+	origWriteKeychain := gravitySwitchWriteKeychainFn
+	origDelay := relaunchSettleDelay
+	t.Cleanup(func() {
+		quitAntigravityBeforeSwitch = origQuit
+		launchAntigravityFn = origLaunch
+		gravitySwitchWriteKeychainFn = origWriteKeychain
+		relaunchSettleDelay = origDelay
+	})
+
+	relaunchSettleDelay = 0
+	launchCount := 0
+	quitAntigravityBeforeSwitch = func() error { return nil }
+	launchAntigravityFn = func() error { launchCount++; return nil }
+	gravitySwitchWriteKeychainFn = func(_, _, _ string) error {
+		return errors.New("simulated keychain lock")
+	}
+
+	err := SwitchAccount("gs-target")
+	if !errors.Is(err, ErrSwitchKeychainWriteFailed) {
+		t.Fatalf("SwitchAccount err = %v, want ErrSwitchKeychainWriteFailed", err)
+	}
+	if launchCount != 1 {
+		t.Fatalf("launchCount = %d, want 1 (must reopen Antigravity after write failure)", launchCount)
 	}
 }

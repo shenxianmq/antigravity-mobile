@@ -1709,6 +1709,9 @@ func GetQuotas(activeEmails ...string) (*CockpitQuotaResponse, error) {
 	if IsAccountBackendDisabled() {
 		return nil, ErrAccountBackendDisabled
 	}
+	if ConfiguredAccountBackendMode() == AccountBackendModeGravitySwitch || ActiveAccountBackendKind() == BackendGravitySwitch {
+		return getGravitySwitchQuotas(activeEmails...)
+	}
 	if ConfiguredAccountBackendMode() == AccountBackendModePowerTools || ActiveAccountBackendKind() == BackendPowerTools {
 		return getPowerToolsQuotas(activeEmails...)
 	}
@@ -2280,6 +2283,9 @@ func RefreshBackupQuotas(mode RefreshMode, activeEmails ...string) (*CockpitQuot
 	if config.StrictAntigravityDataDirEnabled() || IsAccountBackendDisabled() {
 		return nil, RefreshOutcome{Status: RefreshStatusNoBackups}
 	}
+	if ConfiguredAccountBackendMode() == AccountBackendModeGravitySwitch || ActiveAccountBackendKind() == BackendGravitySwitch {
+		return defaultGravitySwitchBackend.RefreshBackups(mode, activeEmails...)
+	}
 	if ConfiguredAccountBackendMode() == AccountBackendModePowerTools || ActiveAccountBackendKind() == BackendPowerTools {
 		return defaultPowerToolsBackend.RefreshBackups(mode, activeEmails...)
 	}
@@ -2360,6 +2366,9 @@ func EnsureCockpitAntigravityConfig() error {
 
 func ensureCockpitAntigravityConfigInternal() (restarted bool, err error) {
 	if config.StrictAntigravityDataDirEnabled() || IsAccountBackendDisabled() {
+		return false, nil
+	}
+	if ConfiguredAccountBackendMode() == AccountBackendModeGravitySwitch || ActiveAccountBackendKind() == BackendGravitySwitch {
 		return false, nil
 	}
 	if ConfiguredAccountBackendMode() == AccountBackendModePowerTools || ActiveAccountBackendKind() == BackendPowerTools {

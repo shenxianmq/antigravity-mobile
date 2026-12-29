@@ -930,7 +930,11 @@ func buildRouterWithOptions(
 			doneCLISwitch := opts.CLIProxy.BeginOwnedAccountSwitch()
 			defer doneCLISwitch()
 		}
-		slog.Info(fmt.Sprintf("[Cockpit] Switching account to: %s (quit Antigravity first, then Cockpit inject+relaunch)", logx.MaskEmail(targetID)))
+		backendName := cockpit.ActiveAccountBackendDisplayName()
+		if backendName == "" {
+			backendName = "Cockpit"
+		}
+		slog.Info(fmt.Sprintf("[Cockpit] Switching account to: %s (quit Antigravity first, then %s inject+relaunch)", logx.MaskEmail(targetID), backendName))
 		if err := cockpit.SwitchAccount(targetID); err != nil {
 			status, code, msg := classifyCockpitSwitchError(proxy.ResolveDesktopLang(r), err)
 			slog.Warn("[Cockpit] SwitchAccount failed", "code", code, "err", err)

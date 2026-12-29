@@ -141,6 +141,14 @@ func TestClassifyCockpitSwitchError(t *testing.T) {
 			wantSubEN:  "Failed to switch account",
 		},
 		{
+			name:       "gravityswitch_unavailable",
+			err:        fmt.Errorf("%w: %s", cockpit.ErrSwitchGravitySwitchUnavailable, secretLeak),
+			wantStatus: http.StatusConflict,
+			wantCode:   "COCKPIT_REQUIRED",
+			wantSubZH:  "GravitySwitch",
+			wantSubEN:  "GravitySwitch",
+		},
+		{
 			name:       "powertools_unavailable",
 			err:        fmt.Errorf("%w: %s", cockpit.ErrSwitchPowerToolsUnavailable, secretLeak),
 			wantStatus: http.StatusConflict,

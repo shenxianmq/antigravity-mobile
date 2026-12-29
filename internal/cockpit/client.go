@@ -221,13 +221,16 @@ func switchAccountDirect(accountID string) (bool, error) {
 }
 
 // SwitchAccount switches active account via the active account backend
-// (Cockpit Tools direct local storage / WS fallback, or Power Tools OS credential vault).
+// (GravitySwitch, Cockpit Tools direct local storage / WS fallback, or Power Tools OS credential vault).
 func SwitchAccount(accountID string) (err error) {
 	if config.StrictAntigravityDataDirEnabled() {
 		return ErrSwitchProfileIsolated
 	}
 	if IsAccountBackendDisabled() {
 		return ErrAccountBackendDisabled
+	}
+	if ConfiguredAccountBackendMode() == AccountBackendModeGravitySwitch || ActiveAccountBackendKind() == BackendGravitySwitch {
+		return switchAccountViaGravitySwitch(accountID)
 	}
 	if ConfiguredAccountBackendMode() == AccountBackendModePowerTools || ActiveAccountBackendKind() == BackendPowerTools {
 		return switchAccountViaPowerTools(accountID)

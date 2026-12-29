@@ -105,6 +105,9 @@ var gravitySwitchLoadXMLFn = loadGravitySwitchPlistXML
 // gravitySwitchWriteActiveFn is a test seam for updating GravitySwitch's active account ID.
 var gravitySwitchWriteActiveFn = writeGravitySwitchActiveID
 
+// gravitySwitchWriteKeychainFn is a test seam for writing GravitySwitch's unified Keychain entry.
+var gravitySwitchWriteKeychainFn = writeMacKeychainGenericPassword
+
 type gravitySwitchAccountBackend struct{}
 
 func (gravitySwitchAccountBackend) Kind() AccountBackendKind { return BackendGravitySwitch }
@@ -619,6 +622,50 @@ func ensureUnifiedSessionMarkerFile() error {
 	return os.WriteFile(markerPath, nil, 0o600)
 }
 
+func publishGravitySwitchLogin(sessionRaw []byte, email, accountID string) error {
+	if err := ensureUnifiedSessionMarkerFile(); err != nil {
+		return fmt.Errorf("%w: ensure unified session marker: %v", ErrSwitchKeychainWriteFailed, err)
+	}
+	secret := "go-keyring-base64:" + base64.StdEncoding.EncodeToString(sessionRaw)
+	if err := gravitySwitchWriteKeychainFn("gemini", geminiUnifiedKeyringAccount, secret); err != nil {
+		return fmt.Errorf("%w: write unified keychain entry: %v", ErrSwitchKeychainWriteFailed, err)
+	}
+	syncGeminiGoogleAccounts(email)
+	syncAntigravityAppStorageOnboarding(email, nil)
+	if err := gravitySwitchWriteActiveFn(accountID); err != nil {
+		slog.Warn("[GravitySwitch] failed to sync active account id in preferences", "err", err)
+	}
+	return nil
+}
+
+func restoreGravitySwitchOriginalAccount(origID, origEmail string, origSession []byte) error {
+	slog.Warn(fmt.Sprintf("[GravitySwitch] attempting to restore original account %s (ID: %s)...", logx.MaskEmail(origEmail), origID))
+	if err := quitAntigravityBeforeSwitch(); err != nil {
+		return fmt.Errorf("quit Antigravity for rollback: %w", err)
+	}
+	if relaunchSettleDelay > 0 {
+		time.Sleep(relaunchSettleDelay)
+	}
+	if err := publishGravitySwitchLogin(origSession, origEmail, origID); err != nil {
+		return fmt.Errorf("restore keychain credentials: %w", err)
+	}
+	BumpAccountEpoch()
+	InvalidateQuotaCache()
+	if err := launchAntigravityFn(); err != nil {
+		return fmt.Errorf("relaunch Antigravity for rollback: %w", err)
+	}
+	invalidateLanguageServerCache()
+	if live, err := waitLiveUserEmailFn(15 * time.Second); err != nil {
+		slog.Warn("[GravitySwitch] rollback verification timed out", "want", logx.MaskEmail(origEmail), "err", err)
+	} else if !strings.EqualFold(strings.TrimSpace(live), origEmail) {
+		return fmt.Errorf("rollback verification mismatch: got %s, want %s", logx.MaskEmail(live), logx.MaskEmail(origEmail))
+	}
+	BumpAccountEpoch()
+	InvalidateQuotaCache()
+	slog.Info(fmt.Sprintf("[GravitySwitch] restored original account %s", logx.MaskEmail(origEmail)))
+	return nil
+}
+
 func switchAccountViaGravitySwitch(accountID string) error {
 	if config.StrictAntigravityDataDirEnabled() {
 		return ErrSwitchProfileIsolated
@@ -644,11 +691,14 @@ func switchAccountViaGravitySwitch(accountID string) error {
 	}
 
 	var target *gravitySwitchEntry
+	var source *gravitySwitchEntry
 	for i := range state.Entries {
 		e := &state.Entries[i]
-		if strings.EqualFold(e.ID, accountID) || strings.EqualFold(e.normalizedEmail(), accountID) {
+		if target == nil && (strings.EqualFold(e.ID, accountID) || strings.EqualFold(e.normalizedEmail(), accountID)) {
 			target = e
-			break
+		}
+		if source == nil && state.ActiveID != "" && strings.EqualFold(e.ID, state.ActiveID) {
+			source = e
 		}
 	}
 	if target == nil || target.normalizedEmail() == "" {
@@ -659,6 +709,21 @@ func switchAccountViaGravitySwitch(accountID string) error {
 	defer clearBytes(sessionRaw)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrSwitchOAuthUnavailable, err)
+	}
+
+	// Best-effort snapshot of the previous active account's credentials so we can roll back
+	// cleanly if relaunch or post-switch login verification fails (mirroring GravitySwitch Session.swift).
+	var origID, origEmail string
+	var origSession []byte
+	if source != nil && !strings.EqualFold(source.ID, target.ID) && source.normalizedEmail() != "" {
+		if raw, rErr := readGravitySwitchProfileSession(source.ID); rErr == nil {
+			origID = source.ID
+			origEmail = source.normalizedEmail()
+			origSession = raw
+			defer clearBytes(origSession)
+		} else {
+			slog.Warn("[GravitySwitch] previous active account lacks rollback session; proceeding without rollback", "id", source.ID, "err", rErr)
+		}
 	}
 
 	targetEmail := target.normalizedEmail()
@@ -675,27 +740,25 @@ func switchAccountViaGravitySwitch(accountID string) error {
 		time.Sleep(relaunchSettleDelay)
 	}
 
-	// 2. Write unified login token into macOS Keychain (same format as GravitySwitch Session.swift).
-	if err := ensureUnifiedSessionMarkerFile(); err != nil {
-		return fmt.Errorf("%w: ensure unified session marker: %v", ErrSwitchKeychainWriteFailed, err)
-	}
-	secret := "go-keyring-base64:" + base64.StdEncoding.EncodeToString(sessionRaw)
-	if err := writeMacKeychainGenericPassword("gemini", geminiUnifiedKeyringAccount, secret); err != nil {
-		return fmt.Errorf("%w: write unified keychain entry: %v", ErrSwitchKeychainWriteFailed, err)
-	}
-
-	// 3. Sync helper metadata so Antigravity 2.x won't show onboarding modal and GravitySwitch stays in sync.
-	syncGeminiGoogleAccounts(targetEmail)
-	syncAntigravityAppStorageOnboarding(targetEmail, nil)
-	if err := gravitySwitchWriteActiveFn(target.ID); err != nil {
-		slog.Warn("[GravitySwitch] failed to sync active account id in preferences", "err", err)
+	// 2. Write unified login token into macOS Keychain & sync helper metadata.
+	//    If writing fails, reopen Antigravity so the desktop app is not left closed.
+	if err := publishGravitySwitchLogin(sessionRaw, targetEmail, target.ID); err != nil {
+		if reopenErr := launchAntigravityFn(); reopenErr != nil {
+			slog.Warn("[GravitySwitch] failed to reopen Antigravity after keychain write error", "err", reopenErr)
+		}
+		return err
 	}
 
-	// 4. Bump epoch & invalidate caches both BEFORE and AFTER relaunch.
+	// 3. Bump epoch & invalidate caches both BEFORE and AFTER relaunch.
 	BumpAccountEpoch()
 	InvalidateQuotaCache()
 
 	if err := launchAntigravityFn(); err != nil {
+		if len(origSession) > 0 {
+			if rbErr := restoreGravitySwitchOriginalAccount(origID, origEmail, origSession); rbErr != nil {
+				slog.Error("[GravitySwitch] rollback after launch failure also failed", "err", rbErr)
+			}
+		}
 		return err
 	}
 	invalidateLanguageServerCache()
@@ -709,7 +772,15 @@ func switchAccountViaGravitySwitch(accountID string) error {
 		return nil
 	}
 	if !strings.EqualFold(strings.TrimSpace(live), targetEmail) {
-		return fmt.Errorf("%w: Antigravity still signed in as %s, expected %s", ErrSwitchVerificationMismatch, logx.MaskEmail(live), logx.MaskEmail(targetEmail))
+		mismatchErr := fmt.Errorf("%w: Antigravity still signed in as %s, expected %s", ErrSwitchVerificationMismatch, logx.MaskEmail(live), logx.MaskEmail(targetEmail))
+		if len(origSession) > 0 {
+			if rbErr := restoreGravitySwitchOriginalAccount(origID, origEmail, origSession); rbErr != nil {
+				slog.Error("[GravitySwitch] rollback after verification mismatch failed", "err", rbErr)
+				return fmt.Errorf("%w (rollback failed: %v)", mismatchErr, rbErr)
+			}
+			return fmt.Errorf("%w (restored original account)", mismatchErr)
+		}
+		return mismatchErr
 	}
 
 	BumpAccountEpoch()
