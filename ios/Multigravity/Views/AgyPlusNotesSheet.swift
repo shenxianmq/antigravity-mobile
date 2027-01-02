@@ -559,6 +559,8 @@ public struct AgyPlusNotesSheet: View {
                     .font(.system(size: 14.5))
                     .foregroundColor(item.isArchived ? .secondary : .primary)
                     .multilineTextAlignment(.leading)
+                    .lineLimit(4)
+                    .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 HStack(spacing: 6) {

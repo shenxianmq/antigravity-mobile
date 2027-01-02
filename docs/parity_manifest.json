@@ -957,6 +957,22 @@
       "android": "exempt",
       "note": "Atomically records lastUsedAt into local agy-plus prompts.json for bidirectional recent-prompts sync across desktop, Web PWA, and iOS."
     },
+    "/gateway/notes": {
+      "category": "notes",
+      "desktop_web": "native_upstream",
+      "web_pwa": "supported",
+      "ios": "supported",
+      "android": "exempt",
+      "note": "Bidirectional mirror of local agy-plus notes.json for Web PWA and iOS (Android skipped per workspace rule)."
+    },
+    "/gateway/notes/action": {
+      "category": "notes",
+      "desktop_web": "native_upstream",
+      "web_pwa": "supported",
+      "ios": "supported",
+      "android": "exempt",
+      "note": "Atomically mutates local agy-plus notes.json (use/update/pin/archive/restore/delete/clear_archived/set_settings) for Web PWA and iOS."
+    },
     "/gateway/marketplace": {
       "category": "plugins",
       "desktop_web": "native_upstream",
