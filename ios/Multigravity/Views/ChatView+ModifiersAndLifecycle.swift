@@ -861,6 +861,7 @@ extension ChatView {
         showContextAuditSheet = false
         showWorkflowTemplateSheet = false
         showPromptsSheet = false
+        showNotesSheet = false
         workflowSheetStartInEditMode = false
         showCameraPicker = false
         showDocumentScanner = false

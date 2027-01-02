@@ -638,6 +638,55 @@ extension APIClient {
         )
     }
 
+    /// 获取桌面端 AGY Plus 素笺列表（GET /gateway/notes）。
+    public func fetchAgyPlusNotes(baseURL: URL) async throws -> AgyPlusNotesResponse {
+        try await gatewayJSONRequest(
+            method: "GET",
+            path: "gateway/notes",
+            baseURL: baseURL,
+            failurePrefix: String(localized: "获取素笺失败")
+        )
+    }
+
+    /// 新增一条素笺（POST /gateway/notes），双向同步至桌面端 notes.json。
+    public func addAgyPlusNote(
+        content: String,
+        workspace: String? = nil,
+        conversationId: String? = nil,
+        baseURL: URL
+    ) async throws -> AgyPlusNotesResponse {
+        struct CreateRequest: Encodable {
+            let content: String
+            let workspace: String?
+            let conversationId: String?
+        }
+        let body = try JSONEncoder().encode(
+            CreateRequest(content: content, workspace: workspace, conversationId: conversationId)
+        )
+        return try await gatewayJSONRequest(
+            method: "POST",
+            path: "gateway/notes",
+            bodyData: body,
+            baseURL: baseURL,
+            failurePrefix: String(localized: "保存素笺失败")
+        )
+    }
+
+    /// 执行素笺操作（POST /gateway/notes/action）：用后归档、编辑、置顶、放回、删除、切换用后即清。
+    public func performAgyPlusNoteAction(
+        _ request: AgyPlusNoteActionRequest,
+        baseURL: URL
+    ) async throws -> AgyPlusNotesResponse {
+        let body = try JSONEncoder().encode(request)
+        return try await gatewayJSONRequest(
+            method: "POST",
+            path: "gateway/notes/action",
+            bodyData: body,
+            baseURL: baseURL,
+            failurePrefix: String(localized: "更新素笺失败")
+        )
+    }
+
     /// 保存新建对话 2×2 快捷指令配置（PUT /gateway/launchpad-shortcuts）。
     public func saveLaunchpadShortcuts(_ items: [LaunchpadShortcutItem], customized: Bool, baseURL: URL) async throws -> LaunchpadShortcutsResponse {
         let body = try JSONEncoder().encode(LaunchpadShortcutsUpdateRequest(customized: customized, items: items))

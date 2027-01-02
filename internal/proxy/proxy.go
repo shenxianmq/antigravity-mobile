@@ -1072,6 +1072,14 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.HandlePromptsUse(w, r)
 		return
 	}
+	if r.URL.Path == "/gateway/notes" {
+		p.HandleNotes(w, r)
+		return
+	}
+	if r.URL.Path == "/gateway/notes/action" {
+		p.HandleNotesAction(w, r)
+		return
+	}
 	if r.URL.Path == "/gateway/launchpad-shortcuts" {
 		p.HandleLaunchpadShortcuts(w, r)
 		return

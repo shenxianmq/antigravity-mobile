@@ -446,7 +446,26 @@ extension ChatView {
                         }
                     )
 
-                    // 2. 建议回复气泡（紧跟模型档位之后；短按填入输入框，长按 1.2 秒带进度条防呆直发）
+                    // 1c. 锦囊与素笺：直接排在预测提示词前面，永不被建议胶囊挤走
+                    PromptsChipButton {
+                        isInputFocused = false
+                        if modelPickerState.isPresented { modelPickerState.dismiss() }
+                        if permissionPickerState.isPresented { permissionPickerState.dismiss() }
+                        if workflowPickerState.isPresented { workflowPickerState.dismiss() }
+                        if commitPickerState.isPresented { commitPickerState.dismiss() }
+                        showPromptsSheet = true
+                    }
+
+                    NotesChipButton {
+                        isInputFocused = false
+                        if modelPickerState.isPresented { modelPickerState.dismiss() }
+                        if permissionPickerState.isPresented { permissionPickerState.dismiss() }
+                        if workflowPickerState.isPresented { workflowPickerState.dismiss() }
+                        if commitPickerState.isPresented { commitPickerState.dismiss() }
+                        showNotesSheet = true
+                    }
+
+                    // 2. 建议回复气泡（紧跟模型、锦囊、素笺之后；短按填入输入框，长按 1.2 秒带进度条防呆直发）
                     ChatSuggestedReplyChipsHost(
                         viewModel: viewModel,
                         isInputFocused: $isInputFocused,
@@ -487,7 +506,7 @@ extension ChatView {
                         )
                     }
 
-                    // 2a. 已选中的斜杠命令胶囊（按选择顺序排在模型与 Workflow 之间，样式同高对齐，右上角带小叉，轻点移除单个）
+                    // 2a. 已选中的斜杠命令胶囊（样式同高对齐，右上角带小叉，轻点移除单个）
                     ForEach(viewModel.selectedSlashCommands) { command in
                         SlashCommandChipView(command: command) {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -496,44 +515,6 @@ extension ChatView {
                             }
                         }
                         .transition(.scale(scale: 0.9).combined(with: .opacity))
-                    }
-
-                    // 2b. Workflow: 单击打开满屏模板页，长按上滑快捷输入（纯文字无 logo，视觉与 Commit/Changes 对齐）
-                    WorkflowChipButton(
-                        pickerState: workflowPickerState,
-                        onOpenSheet: {
-                            isInputFocused = false
-                            workflowSheetStartInEditMode = false
-                            showWorkflowTemplateSheet = true
-                        },
-                        onSelectTemplate: { templatePrompt in
-                            viewModel.applyWorkflowTemplate(templatePrompt)
-                            isInputFocused = true
-                        },
-                        onOpenSetup: {
-                            isInputFocused = false
-                            workflowSheetStartInEditMode = true
-                            showWorkflowTemplateSheet = true
-                        },
-                        onWillOpen: {
-                            viewModel.ensureSlashCommands()
-                            if modelPickerState.isPresented {
-                                modelPickerState.dismiss()
-                            }
-                            if permissionPickerState.isPresented {
-                                permissionPickerState.dismiss()
-                            }
-                        }
-                    )
-
-                    // 2c. 锦囊：只读同步桌面端 AGY Plus prompts.json
-                    PromptsChipButton {
-                        isInputFocused = false
-                        if modelPickerState.isPresented { modelPickerState.dismiss() }
-                        if permissionPickerState.isPresented { permissionPickerState.dismiss() }
-                        if workflowPickerState.isPresented { workflowPickerState.dismiss() }
-                        if commitPickerState.isPresented { commitPickerState.dismiss() }
-                        showPromptsSheet = true
                     }
 
                     // 3. Commit：打开 Git 提交浮窗（长按上滑快捷填充 Commit 命令，仅在有工作区变动时可上滑）
@@ -960,6 +941,24 @@ extension ChatView {
                                 }
                             )
 
+                            PromptsChipButton {
+                                isInputFocused = false
+                                if modelPickerState.isPresented { modelPickerState.dismiss() }
+                                if permissionPickerState.isPresented { permissionPickerState.dismiss() }
+                                if workflowPickerState.isPresented { workflowPickerState.dismiss() }
+                                if commitPickerState.isPresented { commitPickerState.dismiss() }
+                                showPromptsSheet = true
+                            }
+
+                            NotesChipButton {
+                                isInputFocused = false
+                                if modelPickerState.isPresented { modelPickerState.dismiss() }
+                                if permissionPickerState.isPresented { permissionPickerState.dismiss() }
+                                if workflowPickerState.isPresented { workflowPickerState.dismiss() }
+                                if commitPickerState.isPresented { commitPickerState.dismiss() }
+                                showNotesSheet = true
+                            }
+
                             if AppSettings.shared.showInputBarPermissionChip {
                                 PermissionChipButton(
                                     effectiveMode: viewModel.effectiveConversationPermissionMode,
@@ -1000,42 +999,6 @@ extension ChatView {
                                     }
                                 }
                                 .transition(.scale(scale: 0.9).combined(with: .opacity))
-                            }
-
-                            WorkflowChipButton(
-                                pickerState: workflowPickerState,
-                                onOpenSheet: {
-                                    isInputFocused = false
-                                    workflowSheetStartInEditMode = false
-                                    showWorkflowTemplateSheet = true
-                                },
-                                onSelectTemplate: { templatePrompt in
-                                    viewModel.applyWorkflowTemplate(templatePrompt)
-                                    isInputFocused = true
-                                },
-                                onOpenSetup: {
-                                    isInputFocused = false
-                                    workflowSheetStartInEditMode = true
-                                    showWorkflowTemplateSheet = true
-                                },
-                                onWillOpen: {
-                                    viewModel.ensureSlashCommands()
-                                    if modelPickerState.isPresented {
-                                        modelPickerState.dismiss()
-                                    }
-                                    if permissionPickerState.isPresented {
-                                        permissionPickerState.dismiss()
-                                    }
-                                }
-                            )
-
-                            PromptsChipButton {
-                                isInputFocused = false
-                                if modelPickerState.isPresented { modelPickerState.dismiss() }
-                                if permissionPickerState.isPresented { permissionPickerState.dismiss() }
-                                if workflowPickerState.isPresented { workflowPickerState.dismiss() }
-                                if commitPickerState.isPresented { commitPickerState.dismiss() }
-                                showPromptsSheet = true
                             }
 
                             if viewModel.hasGitChanges {

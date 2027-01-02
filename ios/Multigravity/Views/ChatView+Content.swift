@@ -208,6 +208,27 @@ extension ChatView {
                 isInputFocused = true
             }
         }
+        .sheet(isPresented: $showNotesSheet) {
+            AgyPlusNotesSheet(
+                currentMainDraft: viewModel.inputText,
+                workspaceName: viewModel.workspaceName.trimmingCharacters(in: .whitespacesAndNewlines),
+                conversationId: viewModel.cascadeId,
+                onCaptureMainDraft: {
+                    viewModel.inputText = ""
+                },
+                onSelectNote: { item, shouldSend in
+                    viewModel.applyWorkflowTemplate(item.content)
+                    if shouldSend {
+                        Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 40_000_000)
+                            handleSend()
+                        }
+                    } else {
+                        isInputFocused = true
+                    }
+                }
+            )
+        }
         .sheet(isPresented: $showDraftWorkspaceSwitcher) {
             NewConversationSheet(onSelectProject: { project in
                 viewModel.switchDraftProject(project)

@@ -520,11 +520,20 @@
               </button>
             </span>
 
-            <div id="suggested-responses-bar" class="suggest-chips hidden"></div>
-
             <button id="btn-model-switch" class="chip-pill chip-model-switch chip-gemini" type="button" title="短按快切首选与次选模型，长按或右键选择全部模型">
               <span id="model-switch-text" class="model-switch-text">Gemini</span>
             </button>
+
+            <button id="btn-prompts" class="chip-pill" type="button" title="打开 AGY Plus 常用提示词锦囊">
+              <span>锦囊</span>
+            </button>
+
+            <button id="btn-notes" class="chip-pill" type="button" title="打开 AGY Plus 素笺（随手暂存想法）">
+              <span>素笺</span>
+              <span id="notes-chip-badge" class="notes-chip-badge hidden"></span>
+            </button>
+
+            <div id="suggested-responses-bar" class="suggest-chips hidden"></div>
 
             <button id="btn-perm-chip" class="chip-pill chip-perm hidden" type="button" title="切换当前会话审核模式">
               <span id="perm-chip-icon" class="perm-chip-icon" aria-hidden="true"></span>
@@ -534,12 +543,8 @@
 
             <div id="slash-chip" class="slash-chips hidden" data-feature="slash"></div>
 
-            <button id="btn-workflow-templates" class="chip-pill" type="button" title="单击打开 Workflow 模板，长按上滑快捷输入">
+            <button id="btn-workflow-templates" class="chip-pill hidden" type="button" title="单击打开 Workflow 模板，长按上滑快捷输入" aria-hidden="true">
               <span>Workflow</span>
-            </button>
-
-            <button id="btn-prompts" class="chip-pill" type="button" title="打开 AGY Plus 常用提示词锦囊">
-              <span>锦囊</span>
             </button>
 
             <button id="btn-changes" class="chip-pill hidden" type="button" data-feature="changes" title="本会话改动">
@@ -2140,6 +2145,19 @@ const codeSize = 13.0 * codeScale;</code></pre>
       </div>
     </div>
 
+    <!-- iOS Bottom Sheet: AGY Plus 素笺（js/notes.js） -->
+    <div id="sheet-notes" class="ios-sheet-overlay hidden" role="dialog" aria-modal="true" aria-label="素笺">
+      <div class="ios-sheet-card tall-sheet-card">
+        <div class="sheet-grabber"></div>
+        <div class="sheet-header">
+          <button id="btn-notes-refresh" class="sheet-header-btn" type="button" aria-label="刷新">刷新</button>
+          <h2 id="notes-title" class="sheet-title">素笺</h2>
+          <button id="btn-notes-close" class="sheet-header-btn primary" type="button">完成</button>
+        </div>
+        <div id="notes-body" class="sheet-body notes-sheet-body"></div>
+      </div>
+    </div>
+
     <!-- iOS Bottom Sheet: Git 提交（js/git.js） -->
     <div id="sheet-git" class="ios-sheet-overlay hidden" role="dialog" aria-modal="true" aria-label="提交改动">
       <div class="ios-sheet-card tall-sheet-card">
@@ -2943,6 +2961,7 @@ const codeSize = 13.0 * codeScale;</code></pre>
   <script defer src="/js/msgmenu.js?v=18"></script>
   <script defer src="/js/slash.js?v=13"></script>
   <script defer src="/js/prompts.js?v=1"></script>
+  <script defer src="/js/notes.js?v=1"></script>
   <script defer src="/js/models.js?v=12"></script>
   <script defer src="/js/subagents.js?v=9"></script>
   <script defer src="/js/swarm.js?v=17"></script>
