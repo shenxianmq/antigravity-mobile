@@ -200,6 +200,22 @@ func TestIsNextPromptAvailable_ExplicitDirectMT(t *testing.T) {
 	}
 }
 
+func TestIsNextPromptSessionStale_24HourWindow(t *testing.T) {
+	makeRaw := func(age time.Duration) *upstreamTrajectoryResp {
+		var step TrajectoryStep
+		step.Metadata.CompletedAt = time.Now().Add(-age).UTC().Format(time.RFC3339)
+		r := &upstreamTrajectoryResp{}
+		r.Trajectory.Steps = []TrajectoryStep{step}
+		return r
+	}
+	if isNextPromptSessionStale(makeRaw(2 * time.Hour)) {
+		t.Fatal("expected 2h-old session to stay eligible within 24h stale cutoff")
+	}
+	if !isNextPromptSessionStale(makeRaw(25 * time.Hour)) {
+		t.Fatal("expected 25h-old session to be marked stale beyond 24h cutoff")
+	}
+}
+
 func TestSanitizeInjectedSuggestions(t *testing.T) {
 	cleaned := sanitizeInjectedSuggestions([]string{
 		"已经结束 輼\uFFFDWà輼_Wà_Wà_Wà_Wà_Wà",

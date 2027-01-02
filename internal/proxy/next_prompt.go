@@ -19,7 +19,7 @@ import (
 const (
 	nextPromptTimeout       = 12 * time.Second
 	nextPromptMaxCacheSize  = 48
-	nextPromptStaleCutoff   = 30 * time.Minute
+	nextPromptStaleCutoff   = 24 * time.Hour
 	nextPromptMaxUserRunes  = 600
 	nextPromptMaxAsstRunes  = 1200
 	nextPromptAsstTailRunes = 420
