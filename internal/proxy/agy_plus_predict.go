@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	agyPlusPredictTimeout      = 3 * time.Second
+	agyPlusPredictTimeout      = 5 * time.Second
 	agyPlusMaxSuggestions      = 6
 	agyPlusMaxSuggestionRunes  = 160
 	agyPlusMaxInjectBodyBytes  = 32 * 1024
@@ -109,44 +109,54 @@ func sanitizeInjectedSuggestions(raw []string) []string {
 	return out
 }
 
-func (p *Proxy) fetchAgyPlusSuggestions(ctx context.Context, cascadeID string) ([]string, error) {
+func (p *Proxy) fetchAgyPlusSuggestions(ctx context.Context, cascadeID string) ([]string, bool, error) {
 	info, ok := loadLiveAgyPlusPredictInfo()
 	if !ok {
-		return nil, fmt.Errorf("agy-plus predict bridge unavailable")
+		return nil, false, fmt.Errorf("agy-plus predict bridge unavailable")
 	}
 	endpoint := fmt.Sprintf("http://127.0.0.1:%d/predict?conversationId=%s", info.Port, url.QueryEscape(cascadeID))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(info.Token))
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := agyPlusHTTPClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("agy-plus predict HTTP %d", resp.StatusCode)
+		return nil, false, fmt.Errorf("agy-plus predict HTTP %d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 128*1024))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var payload struct {
-		Suggestions []string `json:"suggestions"`
+		Suggestions   []string `json:"suggestions"`
+		RefinePending bool     `json:"refinePending"`
+		Resolved      *bool    `json:"resolved"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return sanitizeInjectedSuggestions(payload.Suggestions), nil
+	cleaned := sanitizeInjectedSuggestions(payload.Suggestions)
+	resolved := len(cleaned) > 0
+	if payload.Resolved != nil {
+		resolved = *payload.Resolved
+	} else if payload.RefinePending {
+		resolved = false
+	}
+	return cleaned, resolved, nil
 }
 
 // HandleAIAssistNextPromptInject accepts POST /gateway/ai-assist/next-prompt/inject from local
 // external smart prompt providers (e.g. agy-plus) and immediately pushes updated suggestions to
-// active iOS/Web stream subscribers.
+// active iOS/Web stream subscribers. Sending clear=true or an explicit empty suggestions=[]
+// clears any previously injected suggestions for the cascade.
 func (p *Proxy) HandleAIAssistNextPromptInject(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
@@ -162,6 +172,7 @@ func (p *Proxy) HandleAIAssistNextPromptInject(w http.ResponseWriter, r *http.Re
 		CascadeID   string   `json:"cascadeId"`
 		Suggestions []string `json:"suggestions"`
 		Source      string   `json:"source"`
+		Clear       bool     `json:"clear"`
 	}
 	if err := json.Unmarshal(rawBody, &req); err != nil {
 		http.Error(w, "invalid JSON payload", http.StatusBadRequest)
@@ -170,6 +181,23 @@ func (p *Proxy) HandleAIAssistNextPromptInject(w http.ResponseWriter, r *http.Re
 	cascadeID := strings.TrimSpace(req.CascadeID)
 	if cascadeID == "" || !cascadeIDRe.MatchString(cascadeID) {
 		http.Error(w, "invalid cascadeId", http.StatusBadRequest)
+		return
+	}
+	isExplicitClear := req.Clear || (req.Suggestions != nil && len(req.Suggestions) == 0)
+	if isExplicitClear {
+		p.nextPrompt.clearInjected(cascadeID)
+		slog.Info("[NextPrompt] cleared injected smart prompts",
+			"cascade_id", shortCascadeID(cascadeID),
+		)
+		p.notifyStreamTouch(cascadeID)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":          true,
+			"cascadeId":   cascadeID,
+			"cleared":     true,
+			"count":       0,
+			"suggestions": []string{},
+		})
 		return
 	}
 	cleaned := sanitizeInjectedSuggestions(req.Suggestions)

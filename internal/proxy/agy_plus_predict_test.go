@@ -211,3 +211,151 @@ func TestSanitizeInjectedSuggestions(t *testing.T) {
 		t.Fatalf("sanitizeInjectedSuggestions failed to strip garbled items: %#v", cleaned)
 	}
 }
+
+func TestHandleAIAssistNextPromptInject_StaleTurnEvictionAndExplicitClear(t *testing.T) {
+	origOverride := agyPlusPredictInfoPathOverride
+	agyPlusPredictInfoPathOverride = filepath.Join(t.TempDir(), "nonexistent.json")
+	defer func() { agyPlusPredictInfoPathOverride = origOverride }()
+
+	t.Setenv("MULTIGRAVITY_DATA_DIR", t.TempDir())
+	p := NewProxy(inspector.NewInspector(time.Second))
+	cascadeID := "300915a7-7386-4711-9a29-5939f3642499"
+
+	// 1. Mid-turn suggestions injected while background pytest was running
+	injBody := `{"cascadeId":"` + cascadeID + `","suggestions":["跑完直接提交并推双端","看下现在跑到哪了"],"source":"predicted"}`
+	req := httptest.NewRequest(http.MethodPost, "/gateway/ai-assist/next-prompt/inject", strings.NewReader(injBody))
+	rec := httptest.NewRecorder()
+	p.HandleAIAssistNextPromptInject(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("inject status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Simulate injection having happened 2 minutes ago; conversation completed a newer turn 1 minute ago
+	// without phone ever polling during RUNNING.
+	injectedAt := time.Now().Add(-2 * time.Minute)
+	p.nextPrompt.mu.Lock()
+	entry := p.nextPrompt.injected[cascadeID]
+	entry.UpdatedAt = injectedAt
+	p.nextPrompt.injected[cascadeID] = entry
+	p.nextPrompt.mu.Unlock()
+
+	var newerStep TrajectoryStep
+	newerStep.Metadata.CompletedAt = time.Now().Add(-1 * time.Minute).UTC().Format(time.RFC3339)
+	newerDetails := &TrajectoryDetails{
+		CascadeID:  cascadeID,
+		Status:     "CASCADE_RUN_STATUS_IDLE",
+		TotalSteps: 48,
+		Steps:      []TrajectoryStep{newerStep},
+		AllMessages: []CascadeMessageItem{
+			{ID: "u1", Role: "user", Text: "收尾推仓"},
+			{ID: "a2", Role: "agent", Text: "已经推完双端了，今晚先歇着还是顺手给 NAS 滚一版？"},
+		},
+	}
+	if sugs, src := p.ResolveOrScheduleNextPrompt(cascadeID, newerDetails, nil, false); len(sugs) != 0 || src != "" {
+		t.Fatalf("expected stale injection from earlier step to be evicted, got %#v (%q)", sugs, src)
+	}
+
+	// 2. BoundTurnKey eviction when turn advances even without step timestamps
+	req2 := httptest.NewRequest(http.MethodPost, "/gateway/ai-assist/next-prompt/inject", strings.NewReader(injBody))
+	rec2 := httptest.NewRecorder()
+	p.HandleAIAssistNextPromptInject(rec2, req2)
+	turn1 := &TrajectoryDetails{
+		CascadeID:  cascadeID,
+		Status:     "CASCADE_RUN_STATUS_IDLE",
+		TotalSteps: 10,
+		AllMessages: []CascadeMessageItem{
+			{ID: "u1", Role: "user", Text: "跑测试"},
+			{ID: "a1", Role: "agent", Text: "后台正在跑测试"},
+		},
+	}
+	if sugs, _ := p.ResolveOrScheduleNextPrompt(cascadeID, turn1, nil, false); len(sugs) != 2 {
+		t.Fatalf("expected bound turn1 suggestions, got %#v", sugs)
+	}
+	turn2 := &TrajectoryDetails{
+		CascadeID:  cascadeID,
+		Status:     "CASCADE_RUN_STATUS_IDLE",
+		TotalSteps: 14,
+		AllMessages: []CascadeMessageItem{
+			{ID: "u1", Role: "user", Text: "跑测试"},
+			{ID: "a2", Role: "agent", Text: "测试跑完已推双端"},
+		},
+	}
+	if sugs, src := p.ResolveOrScheduleNextPrompt(cascadeID, turn2, nil, false); len(sugs) != 0 || src != "" {
+		t.Fatalf("expected BoundTurnKey mismatch to evict stale injection, got %#v (%q)", sugs, src)
+	}
+
+	// 3. Explicit clear via POST with suggestions=[] and clear=true evicts injected cache
+	req3 := httptest.NewRequest(http.MethodPost, "/gateway/ai-assist/next-prompt/inject", strings.NewReader(injBody))
+	rec3 := httptest.NewRecorder()
+	p.HandleAIAssistNextPromptInject(rec3, req3)
+	clearBody := `{"cascadeId":"` + cascadeID + `","suggestions":[],"clear":true,"source":"predicted"}`
+	reqClear := httptest.NewRequest(http.MethodPost, "/gateway/ai-assist/next-prompt/inject", strings.NewReader(clearBody))
+	recClear := httptest.NewRecorder()
+	p.HandleAIAssistNextPromptInject(recClear, reqClear)
+	if recClear.Code != http.StatusOK {
+		t.Fatalf("clear status=%d body=%s", recClear.Code, recClear.Body.String())
+	}
+	if sugs, src := p.ResolveOrScheduleNextPrompt(cascadeID, turn1, nil, false); len(sugs) != 0 || src != "" {
+		t.Fatalf("expected explicit clear to remove injected suggestions, got %#v (%q)", sugs, src)
+	}
+}
+
+func TestResolveOrScheduleNextPrompt_AgyPlusResolvedEmptyCachesAbstained(t *testing.T) {
+	const testToken = "agy_plus_quiet_token_1234567890"
+	const cascadeID = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"conversationId": cascadeID,
+			"suggestions":    []string{},
+			"refinePending":  false,
+			"resolved":       true,
+		})
+	}))
+	defer srv.Close()
+
+	parsedURL, _ := url.Parse(srv.URL)
+	port, _ := strconv.Atoi(parsedURL.Port())
+	infoPath := filepath.Join(t.TempDir(), "predict-http.json")
+	infoRaw, _ := json.Marshal(agyPlusPredictInfo{
+		Port:      port,
+		PID:       os.Getpid(),
+		Token:     testToken,
+		UpdatedAt: time.Now().UnixMilli(),
+	})
+	if err := os.WriteFile(infoPath, infoRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	origOverride := agyPlusPredictInfoPathOverride
+	agyPlusPredictInfoPathOverride = infoPath
+	defer func() { agyPlusPredictInfoPathOverride = origOverride }()
+
+	t.Setenv("MULTIGRAVITY_DATA_DIR", t.TempDir())
+	p := NewProxy(inspector.NewInspector(time.Second))
+	details := &TrajectoryDetails{
+		CascadeID:  cascadeID,
+		Status:     "CASCADE_RUN_STATUS_IDLE",
+		TotalSteps: 4,
+		AllMessages: []CascadeMessageItem{
+			{ID: "u1", Role: "user", Text: "收官了"},
+			{ID: "a1", Role: "agent", Text: "全部改完推双端了，公子早点歇着。"},
+		},
+	}
+
+	turnKey := computeNextPromptTurnKey(details)
+	p.ResolveOrScheduleNextPrompt(cascadeID, details, nil, true)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if entry, ok := p.nextPrompt.get(cascadeID, turnKey); ok {
+			if !entry.Abstained || !entry.External {
+				t.Fatalf("expected Abstained=true External=true, got %+v", entry)
+			}
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for agy-plus resolved-quiet cache entry")
+}

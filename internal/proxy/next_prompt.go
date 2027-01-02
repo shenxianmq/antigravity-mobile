@@ -54,9 +54,10 @@ func (e nextPromptCacheEntry) suggestions() []string {
 }
 
 type nextPromptInjectedEntry struct {
-	Suggestions []string
-	Source      string
-	UpdatedAt   time.Time
+	Suggestions  []string
+	Source       string
+	BoundTurnKey string
+	UpdatedAt    time.Time
 }
 
 type nextPromptEngine struct {
@@ -205,6 +206,19 @@ func (e *nextPromptEngine) putInjected(cascadeID string, suggestions []string, s
 	}
 }
 
+func (e *nextPromptEngine) clearInjected(cascadeID string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.injected != nil {
+		delete(e.injected, cascadeID)
+	}
+	if e.cache != nil {
+		if entry, ok := e.cache[cascadeID]; ok && entry.External && !entry.Abstained {
+			delete(e.cache, cascadeID)
+		}
+	}
+}
+
 func (e *nextPromptEngine) clearStaleInjected(cascadeID string, minAge time.Duration) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -217,14 +231,37 @@ func (e *nextPromptEngine) clearStaleInjected(cascadeID string, minAge time.Dura
 }
 
 func (e *nextPromptEngine) getInjected(cascadeID string) (nextPromptInjectedEntry, bool) {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
+	return e.getInjectedForTurn(cascadeID, "", time.Time{})
+}
+
+// getInjectedForTurn returns externally injected suggestions only if they still match the current
+// conversation turn. If a newer trajectory step occurred after injection (>2s grace) or the turnKey
+// changed after binding, the stale injection is evicted immediately so fresh predictions can run.
+func (e *nextPromptEngine) getInjectedForTurn(cascadeID, turnKey string, lastActivityAt time.Time) (nextPromptInjectedEntry, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if e.injected == nil {
 		return nextPromptInjectedEntry{}, false
 	}
 	entry, ok := e.injected[cascadeID]
 	if !ok || len(entry.Suggestions) == 0 || time.Since(entry.UpdatedAt) > nextPromptStaleCutoff {
+		if ok {
+			delete(e.injected, cascadeID)
+		}
 		return nextPromptInjectedEntry{}, false
+	}
+	if !lastActivityAt.IsZero() && lastActivityAt.After(entry.UpdatedAt.Add(2*time.Second)) {
+		delete(e.injected, cascadeID)
+		return nextPromptInjectedEntry{}, false
+	}
+	if turnKey != "" {
+		if entry.BoundTurnKey == "" {
+			entry.BoundTurnKey = turnKey
+			e.injected[cascadeID] = entry
+		} else if entry.BoundTurnKey != turnKey {
+			delete(e.injected, cascadeID)
+			return nextPromptInjectedEntry{}, false
+		}
 	}
 	cp := make([]string, len(entry.Suggestions))
 	copy(cp, entry.Suggestions)
@@ -527,21 +564,35 @@ func isBackgroundNotificationMessage(text string) bool {
 	return t == "" || reBGNotifPrefix.MatchString(t)
 }
 
+func extractNextPromptLastActivityTime(details *TrajectoryDetails, rawResp *upstreamTrajectoryResp) time.Time {
+	var raw string
+	if rawResp != nil && len(rawResp.Trajectory.Steps) > 0 {
+		raw = extractLastActivityAt(rawResp.Trajectory.Steps)
+	}
+	if raw == "" && details != nil && len(details.Steps) > 0 {
+		raw = extractLastActivityAt(details.Steps)
+	}
+	if raw == "" {
+		return time.Time{}
+	}
+	if parsed, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return parsed
+	}
+	if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
+		return parsed
+	}
+	return time.Time{}
+}
+
 func isNextPromptSessionStale(rawResp *upstreamTrajectoryResp) bool {
 	if rawResp == nil {
 		return false
 	}
-	lastAct := extractLastActivityAt(rawResp.Trajectory.Steps)
-	if lastAct == "" {
+	lastAct := extractNextPromptLastActivityTime(nil, rawResp)
+	if lastAct.IsZero() {
 		return false
 	}
-	if parsed, err := time.Parse(time.RFC3339Nano, lastAct); err == nil {
-		return time.Since(parsed) > nextPromptStaleCutoff
-	}
-	if parsed, err := time.Parse(time.RFC3339, lastAct); err == nil {
-		return time.Since(parsed) > nextPromptStaleCutoff
-	}
-	return false
+	return time.Since(lastAct) > nextPromptStaleCutoff
 }
 
 // shouldSkipNextPromptState checks turn/session state gates that must suppress
@@ -1110,8 +1161,10 @@ func (p *Proxy) ResolveOrScheduleNextPrompt(cascadeID string, details *Trajector
 	}
 
 	// 1. Prefer externally injected high-quality smart prompts (e.g. from local agy-plus predict bridge)
-	// regardless of whether MGY's built-in NextPromptEnabled toggle is enabled.
-	if inj, ok := p.nextPrompt.getInjected(cascadeID); ok {
+	// regardless of whether MGY's built-in NextPromptEnabled toggle is enabled, as long as they still
+	// belong to the current turn (not superseded by newer steps or a changed turnKey).
+	lastActivityAt := extractNextPromptLastActivityTime(details, rawResp)
+	if inj, ok := p.nextPrompt.getInjectedForTurn(cascadeID, turnKey, lastActivityAt); ok {
 		src := inj.Source
 		if src == "" {
 			src = SuggestionSourcePredicted
@@ -1199,7 +1252,7 @@ func (p *Proxy) ResolveOrScheduleNextPrompt(cascadeID string, details *Trajector
 
 		// 0. Prefer local agy-plus smart predictor when online (multi-chip context-aware suggestions).
 		if canAgyPlus {
-			agySugs, agyErr := p.fetchAgyPlusSuggestions(ctx, cascadeID)
+			agySugs, agyResolved, agyErr := p.fetchAgyPlusSuggestions(ctx, cascadeID)
 			if agyErr == nil && len(agySugs) > 0 {
 				p.nextPrompt.put(cascadeID, nextPromptCacheEntry{
 					TurnKey:     turnKey,
@@ -1216,6 +1269,26 @@ func (p *Proxy) ResolveOrScheduleNextPrompt(cascadeID string, details *Trajector
 					"took_ms", time.Since(startedAt).Milliseconds(),
 				)
 				p.notifyStreamTouch(cascadeID)
+				return
+			}
+			if agyErr == nil && agyResolved {
+				// agy-plus definitively decided this turn should stay quiet (0 chips);
+				// cache abstention and skip double-calling MGY's own LLM predictor.
+				p.nextPrompt.put(cascadeID, nextPromptCacheEntry{
+					TurnKey:   turnKey,
+					External:  true,
+					Abstained: true,
+					UpdatedAt: time.Now(),
+				})
+				slog.Info("[NextPrompt] agy-plus resolved quiet",
+					"cascade_id", shortCascadeID(cascadeID),
+					"took_ms", time.Since(startedAt).Milliseconds(),
+				)
+				return
+			}
+			if agyErr == nil && !agyResolved {
+				// agy-plus Flash refinement is still in flight; let its push callback deliver when ready
+				// instead of burning a parallel MGY LLM call.
 				return
 			}
 			if !canNative && !canPredict {

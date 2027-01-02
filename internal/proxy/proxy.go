@@ -1315,6 +1315,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case r.URL.Path == "/gateway/ai-assist/next-prompt/inject":
 		p.HandleAIAssistNextPromptInject(w, r)
+		return
 	case r.URL.Path == "/gateway/auto-compact/trigger":
 		p.HandleAutoCompactTrigger(w, r)
 		return
